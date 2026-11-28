@@ -23,6 +23,7 @@ import { notifyUnauthorized } from '../api'
 import {
   CAMPAIGN_PAGE_MAX_ITEMS,
   CampaignCreateRequestSchema,
+  CampaignDeleteRequestSchema,
   CampaignPageSchema,
   CampaignSchema,
   CONTRACT_VERSION,
@@ -44,6 +45,7 @@ import {
   type PlayerSeat,
 } from '../gm/contracts'
 import { isOpaqueId } from './workspaceFragment'
+import { tableReadRetryAt } from '../table/readResponse'
 
 const UNAUTHORIZED = 401
 const FORBIDDEN = 403
@@ -71,6 +73,38 @@ export type CampaignReadResult =
   /** 5xx, a network failure, an unreadable body: worth a retry. */
   | { readonly kind: 'failed' }
   | { readonly kind: 'unauthorized' }
+
+export type CampaignDeleteResult =
+  | { kind: 'ok' | 'unavailable' | 'conflict' | 'reauth_failed' | 'unauthorized' | 'failed' }
+  | { kind: 'throttled'; retryAt: number }
+
+/** Password stays in the request body. The caller checks the account and campaign scope
+ * before acting on a definitive response, including a signed-out response. */
+export async function deleteCampaign(
+  campaignId: string, password: string, fetchImpl: typeof fetch = fetch,
+): Promise<CampaignDeleteResult> {
+  if (!isOpaqueId(campaignId)) return { kind: 'unavailable' }
+  const request = CampaignDeleteRequestSchema.safeParse({ schema_version: CONTRACT_VERSION, password })
+  if (!request.success) return { kind: 'reauth_failed' }
+  const response = await send(fetchImpl, `/campaigns/${campaignId}/delete`, {
+    method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request.data),
+    signal: AbortSignal.timeout(15000),
+  })
+  if (!response || response.redirected) return { kind: 'failed' }
+  if (response.status === 204) return { kind: 'ok' }
+  if (response.status === 429) return { kind: 'throttled', retryAt: tableReadRetryAt(response) }
+  if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return { kind: 'failed' }
+  const body = await bodyOf(response)
+  if (response.status === 401 && z.object({ detail: z.literal('not signed in') }).strict().safeParse(body).success) {
+    return { kind: 'unauthorized' }
+  }
+  const code = ErrorBodySchema.safeParse(body).data?.detail.code
+  if (response.status === 404 && code === 'not_found') return { kind: 'unavailable' }
+  if (response.status === 403 && code === 'reauth_failed') return { kind: 'reauth_failed' }
+  if (response.status === 409 && code === 'conflict') return { kind: 'conflict' }
+  return { kind: 'failed' }
+}
 
 export type CampaignCreateResult =
   | { readonly kind: 'created'; readonly campaign: Campaign }
@@ -304,9 +338,16 @@ export type ThreadRenameResult =
 
 /** Background reconciliation is optional on older servers. A failed read or
  * bind has no UI or auth side effects, including if its account has since left. */
-export async function listOwnConversations(cursor: string | null, fetchImpl: typeof fetch) {
-  const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`
-  const response = await send(fetchImpl, `/conversations${query}`)
+export async function listOwnConversations(cursor: string | null, fetchImpl: typeof fetch, filter?: { campaignId: string; signal: AbortSignal }) {
+  const query = new URLSearchParams()
+  if (filter) {
+    if (!isOpaqueId(filter.campaignId)) return null
+    query.set('campaign_id', filter.campaignId)
+    query.set('include_archived', 'true')
+  }
+  if (cursor !== null) query.set('cursor', cursor)
+  const response = await send(fetchImpl, `/conversations${query.size ? `?${query}` : ''}`,
+    filter ? { signal: filter.signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' } : undefined)
   if (!response?.ok) return null
   const page = parseConversationPage(await bodyOf(response))
   return page.kind === 'ok' ? page.value : null

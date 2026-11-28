@@ -2171,6 +2171,9 @@ DOCUMENT_INDEXES = {
         "CREATE UNIQUE INDEX documents_command_uidx ON campaign.documents USING btree "
         "(campaign_id, created_command_id) WHERE (created_command_id IS NOT NULL)"
     ),
+    "documents_campaign_idx": (
+        "CREATE INDEX documents_campaign_idx ON campaign.documents USING btree (campaign_id)"
+    ),
     "documents_participant_uidx": (
         "CREATE UNIQUE INDEX documents_participant_uidx ON campaign.documents USING btree "
         "(linked_participant_id) WHERE (linked_participant_id IS NOT NULL)"
@@ -2198,7 +2201,7 @@ def _document_indexes(conn: Any) -> dict[str, str]:
 @needs_db
 def test_the_catalog_holds_every_document_index_exactly_as_defined(dsn: str) -> None:
     """B-15's catalog layer. The `EXPLAIN` test below proves one index is used;
-    this proves all seven are there, with the columns, collations and partial
+    this proves the expected indexes are there, with the columns, collations and partial
     predicates the store's statements and RQ-3 rely on — and that nothing else
     is, because a later non-partial unique index over a column the store
     updates would escalate every such UPDATE's lock."""

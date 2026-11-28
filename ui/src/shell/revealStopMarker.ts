@@ -73,6 +73,11 @@ export function clearPendingStop(account: string, campaignId: string, documentId
   store(account, readPendingStops(account).filter((held) => !sameJob(held, campaignId, documentId)))
 }
 
+export function clearCampaignPendingStops(account: string, campaignId: string): void {
+  const stops = readPendingStops(account)
+  if (stops.some(stop => stop.campaignId === campaignId)) store(account, stops.filter(stop => stop.campaignId !== campaignId))
+}
+
 /** Whether a marker may be replayed into `picture`: the same session, and an epoch that has not moved on. */
 export function replayable(stop: PendingStop, picture: RevealState | null): boolean {
   return picture !== null && picture.session_id === stop.sessionId && picture.reveal_epoch <= stop.epoch

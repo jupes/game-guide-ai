@@ -11,6 +11,7 @@ import { setUnauthorizedHandler } from '../api'
 import {
   concludeCampaign,
   createCampaign,
+  deleteCampaign,
   getCampaign,
   getConversation,
   listCampaigns,
@@ -80,6 +81,32 @@ const CONVERSATION = {
 }
 
 const REFUSAL = { detail: { code: 'not_found', message: 'secret server wording' } }
+
+describe('permanent campaign deletion', () => {
+  it('sends only the password and contract version to the same-origin campaign endpoint and rejects redirects', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }))
+    expect(await deleteCampaign('../cmp_A', 'secret', fetchImpl)).toEqual({ kind: 'unavailable' })
+    expect(await deleteCampaign('cmp_A', '', fetchImpl)).toEqual({ kind: 'reauth_failed' })
+    expect(await deleteCampaign('cmp_A', 'secret', fetchImpl)).toEqual({ kind: 'ok' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl).toHaveBeenCalledWith('/campaigns/cmp_A/delete', expect.objectContaining({
+      method: 'POST', mode: 'same-origin', credentials: 'include', redirect: 'error', cache: 'no-store',
+      body: JSON.stringify({ schema_version: 1, password: 'secret' }),
+    }))
+  })
+  it.each([
+    [403, 'reauth_failed', 'reauth_failed'], [404, 'not_found', 'unavailable'],
+    [409, 'conflict', 'conflict'], [403, 'forbidden', 'failed'], [404, 'conflict', 'failed'],
+  ])('checks the typed refusal for %s %s', async (status, code, kind) => {
+    const { fetchImpl } = recorder({ status: Number(status), body: { detail: { code, message: 'private', retryable: false } } })
+    expect(await deleteCampaign('cmp_A', 'password', fetchImpl)).toEqual({ kind })
+  })
+  it('accepts only a documented acknowledgement or authentication failure', async () => {
+    const { fetchImpl } = recorder({ status: 200, body: { ok: true } }, { status: 401, raw: '<html>Sign in</html>' },
+      { status: 401, body: { detail: 'not signed in' } })
+    for (const kind of ['failed', 'failed', 'unauthorized']) expect(await deleteCampaign('cmp_A', 'password', fetchImpl)).toEqual({ kind })
+  })
+})
 
 afterEach(() => {
   setUnauthorizedHandler(null)

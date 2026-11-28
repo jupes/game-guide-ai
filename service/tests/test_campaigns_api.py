@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 
 import psycopg
 import pytest
@@ -32,7 +33,7 @@ from service import campaigns_api
 from service.app import app, get_auth_store, get_timeline_database, require_session
 from service.audit_log import InMemoryAuditLog
 from service.auth_store import InMemoryAuthStore, User
-from service.campaign_store import InMemoryCampaignStore
+from service.campaign_store import InMemoryCampaignStore, MissingParent
 from service.campaign_summary_store import InMemoryCampaignSummaryStore, avatar_for
 from service.db import InMemoryDatabase
 from service.hashing import HashingCapacityError, hash_password
@@ -205,6 +206,50 @@ def _seats(client: TestClient, campaign: str, **params: str) -> list[dict[str, A
 
 
 # ── Campaigns ────────────────────────────────────────────────────────────────
+
+
+def test_campaign_deletion_checks_password_before_work_and_dispatches_committed_jobs(
+    client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = world.campaign()
+    lifecycle = object()
+    monkeypatch.setitem(app.dependency_overrides, appmod.get_table_sessions, lambda: lifecycle)
+    delete = Mock(return_value=(18, 29))
+    monkeypatch.setattr(campaigns_api, "delete_campaign", delete)
+    url = f"/campaigns/{target}/delete"
+    rejected = client.post(url, json={"schema_version": 1, "password": CANARY})
+    assert rejected.status_code == 403 and rejected.json() == {"detail": dict(REAUTH_FAILED_DETAIL)}
+    assert CANARY not in rejected.text
+    assert client.post(url, json={"schema_version": 1}).status_code == 422
+    delete.assert_not_called()
+    assert world.driver.ran == []
+
+    accepted = client.post(url, json={"schema_version": 1, "password": PASSWORD[GM_A]})
+    assert accepted.status_code == 204 and accepted.content == b""
+    delete.assert_called_once_with(
+        world.db, sessions=lifecycle, queue=world.jobs, campaign_id=target, owner_id=GM_A, now=T0,
+    )
+    assert world.driver.ran == [18, 29]
+
+
+@pytest.mark.parametrize(("error", "status", "code"), [
+    (MissingParent, 404, ErrorCode.NOT_FOUND),
+    (campaigns_api.CampaignDeletionConflict, 409, ErrorCode.CONFLICT),
+    (campaigns_api.CampaignDeletionBusy, 503, ErrorCode.BACKEND_UNAVAILABLE),
+])
+def test_campaign_deletion_refusals_never_disclose_content_or_start_jobs(
+    client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception], status: int, code: ErrorCode,
+) -> None:
+    monkeypatch.setitem(app.dependency_overrides, appmod.get_table_sessions, lambda: object())
+    monkeypatch.setattr(campaigns_api, "delete_campaign", Mock(side_effect=error(CANARY)))
+    body = {"schema_version": 1, "password": PASSWORD[GM_A]}
+    result = client.post(f"/campaigns/{MISSING_CAMPAIGN}/delete", json=body)
+    assert result.status_code == status
+    assert ErrorBody.model_validate(result.json()).detail.code == code
+    assert CANARY not in result.text and world.driver.ran == []
+    if status == 404:
+        assert _shape(result) == _shape(client.post("/campaigns/malformed/delete", json=body))
 
 
 def test_a_created_campaign_is_the_callers_and_duplicate_names_make_two(client: TestClient, world: _World) -> None:
@@ -805,7 +850,8 @@ def test_the_openapi_models_of_this_family_expose_no_secret(client: TestClient) 
     # five group paths (their answers name seats by id, never an account), and
     # q156's three character-sheet link paths (also nested under a campaign), and
     # 1kg.7.2's two reveal paths (a picture, Confirm and Stop carry no field text).
-    assert len(family.keys() - edits.keys()) == 40
+    assert family["/campaigns/{campaign_id}/delete"]["post"]["responses"]["204"].get("content") is None
+    assert len(family.keys() - edits.keys()) == 41
     schemas = document["components"]["schemas"]
     edit_models = {"EditInvocation", "EditChanged", "EditNoChange"}
     answered = {"Campaign", "CampaignPage", "Seat", "SeatPage", "SeatOffer", "SeatOfferPage", "PlayerSeat",

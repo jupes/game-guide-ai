@@ -54,9 +54,10 @@ export interface LeftNavProps {
   settings?: React.ReactNode
   /** Called when a Campaign Library row opened the panel, just before `onNavigate`: the shell hands focus to the panel as the drawer closes. */
   onOpenLibrary?: () => void
+  onDeleteCampaign?: (opener: HTMLButtonElement) => void
 }
 
-export function LeftNav({ onNavigate, settings, onOpenLibrary }: LeftNavProps): React.JSX.Element {
+export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign }: LeftNavProps): React.JSX.Element {
   const { mode, conversationId, setConversationId, openTavern } = useAppNav()
   const switchChannel = useChannelSwitch()
   const { user } = useCurrentUser()
@@ -221,6 +222,8 @@ export function LeftNav({ onNavigate, settings, onOpenLibrary }: LeftNavProps): 
           >
             Participants
           </Button>
+          {onDeleteCampaign && <Button variant="text" icon="delete" aria-haspopup="dialog"
+            onClick={event => onDeleteCampaign(event.currentTarget)}>Delete campaign</Button>}
         </div>
       )}
 

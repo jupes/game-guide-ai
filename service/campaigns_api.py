@@ -1,6 +1,6 @@
 """The GM's campaigns and the seats at their table (bead 1kg.2.2).
 
-Eleven Workbench routes on a `workbench_router` (`agent-forge-harness-oe6`),
+Workbench routes on a `workbench_router` (`agent-forge-harness-oe6`),
 wired into `service/app.py` and importing nothing from it: the application hands
 `build_router` its GM gate, its database getter, the re-authentication callable
 Remove needs, and the job queue and driver its reconciliation needs.
@@ -13,6 +13,7 @@ Remove needs, and the job queue and driver its reconciliation needs.
 | `PATCH /campaigns/{campaign_id}` | rename, archive, restore, set or clear the tone line |
 | `POST /campaigns/{campaign_id}/conclude` | the campaign, marked concluded (bead cfx) |
 | `POST /campaigns/{campaign_id}/reopen` | the campaign, no longer concluded |
+| `POST /campaigns/{campaign_id}/delete` | `204` after password confirmation and committed aggregate deletion |
 | `GET /campaigns/{campaign_id}/participants` | the seats, oldest first |
 | `POST /campaigns/{campaign_id}/participants` | `201`, an open seat |
 | `PATCH …/participants/{participant_id}` | the seat with its updated display name |
@@ -71,11 +72,13 @@ import config
 
 from . import campaign_identity as ident
 from .audit_log import ActorKind, AuditAction, AuditLog, Decision, ObjectKind, PostgresAuditLog
+from .campaign_deletion import CampaignDeletionBusy, CampaignDeletionConflict, delete_campaign
 from .campaign_store import (
     AliasTaken,
     CampaignCapReached,
     CampaignStore,
     InvalidCursor,
+    MissingParent,
     PostgresCampaignStore,
     SeatNotAccepted,
 )
@@ -110,6 +113,7 @@ from .seat_offer_store import (
 )
 from .session import SessionData
 from .table_session_store import PostgresTableSessionStore, TableSessionStore
+from .table_sessions import TableSessions
 from .workbench_api import SessionDependency, not_found, workbench_router
 from .workbench_contracts import (
     CAMPAIGN_PAGE_MAX_ITEMS,
@@ -117,6 +121,7 @@ from .workbench_contracts import (
     CONTRACT_VERSION,
     Campaign,
     CampaignCreateRequest,
+    CampaignDeleteRequest,
     CampaignPage,
     CampaignPatchRequest,
     Cursor,
@@ -864,8 +869,9 @@ def build_router(
     reauthenticate: Callable[..., PasswordCheck],
     jobs: Callable[[], JobQueue | None],
     driver: Callable[[], JobDriver | None],
+    table_sessions: Callable[[], TableSessions | None],
 ) -> APIRouter:
-    """The nine routes on a `workbench_router`, given the app's GM gate, its
+    """Campaign routes on a `workbench_router`, given the app's GM gate, its
     database getter, the re-authentication callable (which runs before any
     transaction, so argon2 never runs under a lock) and the job queue and
     driver getters."""
@@ -1012,6 +1018,44 @@ def build_router(
                 )
             )
         return answer_campaign(live_db, stores, final, owner_id=owner, now=now)
+
+    @router.post("/campaigns/{campaign_id}/delete", status_code=204)
+    def permanently_delete(
+        campaign_id: str,
+        tasks: BackgroundTasks,
+        user: SessionData = Depends(gm),
+        raw: bytes = Depends(read_body),
+        db: TransactionalDatabase | None = Depends(database),
+        lifecycle: TableSessions | None = Depends(table_sessions),
+        queue: JobQueue | None = Depends(jobs),
+        runner: JobDriver | None = Depends(driver),
+        check_password: PasswordCheck = Depends(reauthenticate),
+        now: datetime = Depends(get_clock),
+    ) -> Response:
+        body = parse_body(CampaignDeleteRequest, raw)
+        live_db = _database(db)
+        if lifecycle is None or queue is None:
+            raise unavailable()
+        check_password(body.password.get_secret_value())
+        if not readable(ident.CAMPAIGN, campaign_id):
+            not_found()
+        try:
+            pending = guarded(lambda: delete_campaign(
+                live_db, sessions=lifecycle, queue=queue, campaign_id=campaign_id, owner_id=user.user_id, now=now,
+            ))
+        except MissingParent:
+            failure = None
+        except CampaignDeletionConflict:
+            failure = conflict(ErrorCode.CONFLICT, "Campaign deletion needs a data consistency review.")
+        except CampaignDeletionBusy:
+            failure = unavailable("Campaign deletion could not finish. Try again.")
+        else:
+            for job_id in pending:
+                run_after_response(tasks, runner, job_id)
+            return Response(status_code=204)
+        if failure is not None:
+            raise failure
+        not_found()
 
     def _conclusion(
         campaign_id: str, owner: int, concluded: bool, stores: CampaignStores, db: TransactionalDatabase | None,

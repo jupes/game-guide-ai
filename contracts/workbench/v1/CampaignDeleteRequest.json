@@ -1,0 +1,14 @@
+{
+  "schema": "CampaignDeleteRequest",
+  "direction": "request",
+  "note": "The owner re-enters their password for this permanent operation. The campaign is named only by the path.",
+  "valid": [
+    {"name": "owner confirms", "value": {"schema_version": 1, "password": "test password"}}
+  ],
+  "invalid": [
+    {"name": "missing password", "why": "required", "value": {"schema_version": 1}},
+    {"name": "empty password", "why": "at least one character", "value": {"schema_version": 1, "password": ""}},
+    {"name": "over limit", "why": "at most 1024 characters", "value": {"schema_version": 1, "password": "@repeat:p:1025"}},
+    {"name": "alternate campaign", "why": "the path owns the target", "value": {"schema_version": 1, "password": "test password", "campaign_id": "cmp_other"}}
+  ]
+}

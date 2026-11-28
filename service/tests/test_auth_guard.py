@@ -87,6 +87,8 @@ PROTECTED_ROUTES: list[Route] = [
      {"schema_version": 1, "archived": True}),
     ("POST", "/campaigns/{campaign_id}/conclude", "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/conclude", None),
     ("POST", "/campaigns/{campaign_id}/reopen", "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/reopen", None),
+    ("POST", "/campaigns/{campaign_id}/delete", "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/delete",
+     {"schema_version": 1, "password": "password123"}),
     ("GET", "/campaigns/{campaign_id}/participants", "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/participants", None),
     ("POST", "/campaigns/{campaign_id}/participants", "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/participants",
      {"schema_version": 1, "alias": "Rook"}),

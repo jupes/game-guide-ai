@@ -236,6 +236,10 @@ checks that deletion revokes access on both. A second test uses **Attach image**
 in the GM workspace to upload a sample map. It expands the card with the
 keyboard, saves it as a handout, and reads it from a second service. The GM
 links the image to an NPC, then uses the NPC’s image as a portrait in the
-same conversation. The runner stops both services and removes its temporary
+same conversation. Each phone profile also deletes a separate live campaign
+from its GM workspace. A seated player's phone and the shared screen on the
+other service must clear their projections. The GM retries on that service,
+then verifies that the campaign and its thread stay unavailable after reload.
+The runner stops both services and removes its temporary
 data. Playwright writes failure traces to
 `ui/e2e-results/table-stream-chromium` or `ui/e2e-results/table-stream-webkit`.

@@ -418,8 +418,12 @@ class TableSessionStore(Protocol):
         ...  # pragma: no cover - structural type
 
     def screens(self, unit: UnitOfWork, session_id: str) -> list[ScreenGrant]:
-        """Every grant ever minted for that session, oldest first."""
+        """Every retained grant for that session, oldest first."""
         ...  # pragma: no cover - structural type
+
+    def remove_retired_grants(self, unit: UnitOfWork, session_id: str, *, now: datetime) -> int:
+        """Remove one bounded batch of unusable grants of this session."""
+        ...
 
     def live_screens(self, unit: UnitOfWork, session_id: str, *, now: datetime) -> list[ScreenGrant]:
         """That session's live grants at `now` — none unless the session is live."""
@@ -472,6 +476,46 @@ _LIVE_GRANT = (
     "g.revoked_at IS NULL AND s.state = 'live' AND s.expires_at > %s "
     "AND g.link_generation = s.link_generation"
 )
+
+GRANT_SWEEP_BATCH = 100
+GRANT_SWEEP_MAX = 500
+
+
+def _check_sweep_limit(limit: int) -> None:
+    if type(limit) is not int or not 1 <= limit <= GRANT_SWEEP_MAX:
+        raise ValueError(f"batch size must be between 1 and {GRANT_SWEEP_MAX}")
+
+
+def sweep_retired_screen_grants(
+    unit: UnitOfWork, *, now: datetime, dry_run: bool, limit: int = GRANT_SWEEP_BATCH, session_id: str | None = None,
+) -> int:
+    """Count or remove at most one batch. No digest or grant ID leaves PostgreSQL.
+
+    A live screen is excluded by the resolver's predicate. Revocation, session
+    end, the generation and the fixed expiry only move forward. The operator
+    skips locked rows; the expiry job waits within the transaction bound so a
+    contended grant is retried instead of quietly left behind.
+    """
+    _check_sweep_limit(limit)
+    transaction = pg(unit)
+    conn = transaction.conn
+    if not dry_run:
+        transaction.note_row_lock()
+    conn.execute("SELECT set_config('statement_timeout', %s, true)", (transaction.transaction_bound(None),))
+    scope = "AND s.id = %s" if session_id is not None else ""
+    select = f"""SELECT g.id FROM campaign.table_credentials g
+                 JOIN campaign.table_sessions s ON s.id = g.session_id
+                 WHERE NOT ({_LIVE_GRANT}) {scope} ORDER BY g.id LIMIT %s"""
+    params = (aware(now, "a clock"), *((session_id,) if session_id is not None else ()), limit)
+    if dry_run:
+        return int(conn.execute(f"SELECT count(*) FROM ({select}) candidates", params).fetchone()[0])
+    locks = "FOR UPDATE OF g" if session_id is not None else "FOR UPDATE OF g SKIP LOCKED"
+    deleted = conn.execute(
+        f"WITH retired AS ({select} {locks}) "
+        "DELETE FROM campaign.table_credentials g USING retired WHERE g.id = retired.id",
+        params,
+    )
+    return int(deleted.rowcount)
 
 
 def _closing_scope(state: str) -> EverySlot:
@@ -862,6 +906,9 @@ class PostgresTableSessionStore:
             (digest, aware(now, "a clock")),
         ).fetchone()
         return None if row is None else LiveScreen(row[0], row[1], row[2], int(row[3]))
+
+    def remove_retired_grants(self, unit: UnitOfWork, session_id: str, *, now: datetime) -> int:
+        return sweep_retired_screen_grants(unit, now=now, dry_run=False, session_id=session_id)
 
     def screens(self, unit: UnitOfWork, session_id: str) -> list[ScreenGrant]:
         rows = pg(unit).conn.execute(
@@ -1277,6 +1324,19 @@ class InMemoryTableSessionStore:
 
     def resolve_screen(self, unit: UnitOfWork, digest: str, *, now: datetime) -> LiveScreen | None:
         return self._live_by_digest(fake(unit), digest, aware(now, "a clock"))
+
+    def remove_retired_grants(self, unit: UnitOfWork, session_id: str, *, now: datetime) -> int:
+        twin = fake(unit)
+        moment = aware(now, "a clock")
+        session = self.get(unit, session_id)
+        rows = sorted(
+            grant.id for grant in self.screens(unit, session_id)
+            if session is None or not session.live_at(moment) or grant.revoked_at is not None
+            or grant.link_generation != session.link_generation
+        )
+        for grant_id in rows[:GRANT_SWEEP_BATCH]:
+            self._grants.remove(twin, grant_id)
+        return min(len(rows), GRANT_SWEEP_BATCH)
 
     def screens(self, unit: UnitOfWork, session_id: str) -> list[ScreenGrant]:
         mine = [g for g in self._grants.visible(fake(unit)).values() if g.session_id == session_id]

@@ -64,6 +64,8 @@ import { CuePlaybackProvider } from './cuePlayback'
 import { useShellLayout, type ShellLayout } from './breakpoints'
 import { canvasShown, CanvasProvider, useCanvasActions, useCanvasState, useWorkbenchActive } from './canvasContext'
 import { CampaignLibraryPanel } from './CampaignLibraryPanel'
+import { useCampaign } from './campaignContext'
+import { PasswordDeleteDialog } from './LibraryDialogs'
 import { ChatPane } from './ChatPane'
 import { wrapTab } from './focusTrap'
 import { LeftNav } from './LeftNav'
@@ -138,6 +140,11 @@ interface WorkspaceShellBodyProps {
 function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: WorkspaceShellBodyProps): React.JSX.Element {
   const layout = useShellLayout()
   const workbench = useWorkbenchActive()
+  const campaign = useCampaign()
+  const { isCurrentScope } = campaign
+  const [deletion, setDeletion] = React.useState<{ key: string; name: string; opener: HTMLButtonElement } | null>(null)
+  const deleteOpen = deletion !== null && workbench && deletion.key === campaign.scope?.key
+  if (deletion !== null && !deleteOpen) setDeletion(null)
   const reveals = useReveals()
   const { doc, view, guardDialog } = useCanvasState()
   const { setView, titleRef, chatRegionRef, setDrawerOpener } = useCanvasActions()
@@ -154,7 +161,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   const sheetOpen = useRevealSheetOpen()
   const [composerDialogOpen, setComposerDialogOpen] = React.useState(false)
   const [participantsDialogOpen, setParticipantsDialogOpen] = React.useState(false)
-  const modal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen
+  const modal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen || deleteOpen
   const chatVisible = !(single && shown && view === 'canvas')
   const canvasVisible = shown && (!single || view === 'canvas')
 
@@ -171,6 +178,16 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   const canvasColumnRef = React.useRef<HTMLDivElement>(null)
   const menuButtonRef = React.useRef<HTMLButtonElement>(null)
   const railButtonRef = React.useRef<HTMLButtonElement>(null)
+  const restoreDeleteFocus = React.useCallback(() => {
+    if (!deletion) return
+    window.requestAnimationFrame(() => {
+      if (!isCurrentScope(deletion.key) || !deletion.opener.isConnected || document.activeElement !== document.body) return
+      // A resize while confirming can move the original action behind a closed drawer.
+      const toggle = railButtonRef.current ?? menuButtonRef.current
+      if (toggle && !navHostRef.current?.hasAttribute('data-open')) toggle.focus()
+      else deletion.opener.focus()
+    })
+  }, [deletion, isCurrentScope])
   const lastFocusedRef = React.useRef<Element | null>(null)
   const focusColumnRef = React.useRef<Column | null>(null)
   const refocusRef = React.useRef<Element | null>(null)
@@ -388,6 +405,15 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
           <LeftNav
             onNavigate={hasDrawer ? closeDrawer : undefined}
             onOpenLibrary={hasDrawer ? handOffToLibrary : undefined}
+            onDeleteCampaign={opener => {
+              const { scope, selection } = campaign
+              if (!scope || selection.kind !== 'selected') return
+              void campaign.prepareCampaignDeletion(scope.key).then(allowed => {
+                if (allowed && opener.isConnected && campaign.isCurrentScope(scope.key)) {
+                  setDeletion({ key: scope.key, name: selection.campaign.name, opener })
+                }
+              })
+            }}
             settings={settingsInDrawer ? <NavSettings /> : undefined}
           />
         </div>
@@ -429,6 +455,17 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
       {workbench && <WorkbenchAnnouncer />}
       {reveals.status !== 'idle' && <RevealAnnouncer />}
       {workbench && <RevealSheetHost />}
+      {deleteOpen && <PasswordDeleteDialog key={deletion.key} title={deletion.name}
+        body="This permanently deletes the campaign, its linked conversations and their history, documents, seats, and media. Any live table will end. This can’t be undone."
+        failure="Couldn’t confirm deletion. You can retry with the same campaign."
+        remove={async password => {
+          const result = await campaign.deleteSelectedCampaign(deletion.key, password)
+          if (result.kind === 'conflict') return { kind: 'refused', message: 'The campaign records are inconsistent. Contact the administrator before trying again.' }
+          if (result.kind === 'unavailable') return { kind: 'refused', message: 'This campaign is unavailable.' }
+          if (result.kind === 'throttled') return result
+          return { kind: result.kind }
+        }}
+        returnFocus={restoreDeleteFocus} onCancel={() => setDeletion(null)} onDone={() => setDeletion(null)} />}
       <LossGuardHost />
     </div>
   )

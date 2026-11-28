@@ -25,13 +25,9 @@ No `except` here names an integrity error; `service/tests/test_conversation_stor
 greps for one and `tests/test_conversation_db.py` proves on a real server that
 nothing raises at `COMMIT` either.
 
-**This module takes no lock.** It changes no authorisation fact, so RQ-3's lock
-order is never entered. The only lock any statement here takes is the implicit
-`FOR KEY SHARE` the deferred foreign key takes on a `campaign.campaigns` row at
-`COMMIT`, which sits below `authz_state` in that order and never goes back up
-it. A campaign deleted by another transaction between the INSERT and the COMMIT
-still raises there; no route can delete a campaign until `1kg.2.6`, which owns
-closing that window.
+Create and link take a bounded KEY SHARE on the authorized campaign inside the
+write. Campaign deletion takes UPDATE on that same parent before scanning its
+children. A losing create or link sees the deleted parent inside its statement.
 
 **Private text.** A title is private text (SEC-20), like a campaign name and a
 participant alias: stored here, never a log line, an exception, a URL, a metric
@@ -80,6 +76,7 @@ __all__ = [
     "Conversation",
     "ConversationPage",
     "ConversationStore",
+    "ForeignCampaignConversation",
     "InMemoryConversationStore",
     "InvalidCursor",
     "MissingParent",
@@ -107,6 +104,10 @@ CONVERSATION_PREFIX: Final = "cnv_"
 #: `[A-Za-z0-9_-]{1,64}`. (43 is `campaign_identity.SECRET_CHARS`, the 32-byte
 #: `new_secret()` path, and is not this number.)
 CONVERSATION_ID_BYTES: Final = 16
+
+
+class ForeignCampaignConversation(Exception):
+    """A legacy cross-scope link prevents safe deletion. Carries no identifiers."""
 
 
 def new_conversation_id() -> str:
@@ -287,6 +288,14 @@ class ConversationStore(Protocol):
     and the three campaign stores, so a route can compose them in one
     transaction that commits or rolls back together."""
 
+    def check_campaign_deletion(self, unit: UnitOfWork, campaign_id: str, *, owner_id: int) -> None:
+        """Refuse a missing/foreign parent or a cascade that crosses its ownership boundary."""
+        ...
+
+    def delete_campaign_conversations(self, unit: UnitOfWork, campaign_id: str, *, owner_id: int) -> int:
+        """Delete the owner's linked aggregate roots while the caller holds the campaign parent."""
+        ...
+
     def create(
         self,
         unit: UnitOfWork,
@@ -409,6 +418,63 @@ _COLUMNS = (
 _SORT_KEY = "COALESCE(updated_at, created_at)"
 _ORDER_BY = f"ORDER BY {_SORT_KEY} DESC, conversation_id DESC"
 
+_LIVE_PARENT = """
+    SELECT c.id FROM campaign.campaigns c
+     WHERE c.id = %(campaign)s AND c.owner_id = %(owner)s AND c.archived_at IS NULL
+     FOR KEY SHARE OF c
+"""
+
+
+def _bound_parent_wait(unit: UnitOfWork) -> None:
+    transaction = pg(unit)
+    transaction.note_row_lock()
+    transaction.conn.execute(
+        "SELECT set_config('transaction_timeout', %s, true)", (transaction.transaction_bound(None),)
+    )
+
+
+# Each indirect cascade must point back into the same conversation. The
+# composite invocation FK checks only campaign owner, not the linked thread.
+def _crossed_invocation(table: str) -> str:
+    return f"""
+        SELECT 1 FROM (
+            SELECT a.owner_id, a.campaign_id, a.conversation_id, a.entry_id
+              FROM campaign.{table} a WHERE a.owner_id = %(owner)s AND a.campaign_id = %(campaign)s
+            UNION ALL
+            SELECT a.owner_id, a.campaign_id, a.conversation_id, a.entry_id
+              FROM targets t JOIN campaign.{table} a USING (conversation_id)
+            UNION ALL
+            SELECT a.owner_id, a.campaign_id, a.conversation_id, a.entry_id
+              FROM targets t JOIN chat.timeline_entries b USING (conversation_id)
+              JOIN campaign.{table} a USING (entry_id)
+        ) i
+        JOIN chat.conversations c ON c.conversation_id = i.conversation_id
+        JOIN chat.timeline_entries e ON e.entry_id = i.entry_id
+        WHERE i.campaign_id <> %(campaign)s OR i.owner_id <> %(owner)s
+           OR c.campaign_id IS DISTINCT FROM %(campaign)s OR c.user_id <> %(owner)s
+           OR e.conversation_id <> i.conversation_id
+    """
+
+
+_CROSSED_LINK = f"""
+    WITH targets AS MATERIALIZED (
+        SELECT conversation_id, user_id FROM chat.conversations WHERE campaign_id = %(campaign)s
+    )
+    SELECT EXISTS (SELECT 1 FROM targets WHERE user_id <> %(owner)s)
+        OR EXISTS (
+            SELECT 1 FROM targets t JOIN chat.timeline_entries e USING (conversation_id)
+            JOIN chat.messages m ON m.id IN (e.user_message_id, e.assistant_message_id)
+            WHERE m.conversation_id <> e.conversation_id
+        )
+        OR EXISTS (
+            SELECT 1 FROM targets t JOIN chat.messages m USING (conversation_id)
+            JOIN chat.timeline_entries e ON e.user_message_id = m.id OR e.assistant_message_id = m.id
+            WHERE m.conversation_id <> e.conversation_id
+        )
+        OR EXISTS ({_crossed_invocation("tool_invocations")})
+        OR EXISTS ({_crossed_invocation("document_edits")})
+"""
+
 
 def _conversation(row: tuple) -> Conversation:
     return Conversation(row[0], int(row[1]), row[2], row[3], row[4], row[5], row[6], row[7])
@@ -426,6 +492,21 @@ def _page(found: list[Conversation], limit: int) -> ConversationPage:
 class PostgresConversationStore(ConversationStore):
     """`chat.conversations` — 0001's columns, 0006's metadata, and this bead's
     `started_mode`."""
+
+    def check_campaign_deletion(self, unit: UnitOfWork, campaign_id: str, *, owner_id: int) -> None:
+        conn = pg(unit).conn
+        if conn.execute("SELECT 1 FROM campaign.campaigns WHERE id = %s AND owner_id = %s",
+                        (campaign_id, owner_id)).fetchone() is None:
+            raise MissingParent()
+        if conn.execute(_CROSSED_LINK, {"campaign": campaign_id, "owner": owner_id}).fetchone()[0]:
+            raise ForeignCampaignConversation()
+
+    def delete_campaign_conversations(self, unit: UnitOfWork, campaign_id: str, *, owner_id: int) -> int:
+        self.check_campaign_deletion(unit, campaign_id, owner_id=owner_id)
+        deleted = pg(unit).conn.execute(
+            "DELETE FROM chat.conversations WHERE campaign_id = %s AND user_id = %s", (campaign_id, owner_id)
+        )
+        return int(deleted.rowcount)
 
     def create(
         self,
@@ -461,12 +542,12 @@ class PostgresConversationStore(ConversationStore):
 
         # The campaign is resolved INSIDE the insert. Zero rows is the refusal;
         # the deferred foreign key is never allowed to be the one that reports it.
+        _bound_parent_wait(unit)
         row = pg(unit).conn.execute(
             f"INSERT INTO chat.conversations "
             f"(conversation_id, user_id, campaign_id, title, started_mode, created_at) "
             f"SELECT %(id)s, %(owner)s, c.id, %(title)s, %(mode)s, %(now)s "
-            f"  FROM campaign.campaigns c "
-            f" WHERE c.id = %(campaign)s AND c.owner_id = %(owner)s AND c.archived_at IS NULL "
+            f"  FROM ({_LIVE_PARENT}) c "
             f"RETURNING {_COLUMNS}",
             values,
         ).fetchone()
@@ -571,13 +652,13 @@ class PostgresConversationStore(ConversationStore):
         # uncampaigned: moving a conversation between campaigns would silently
         # re-scope turns that were answered under another campaign's
         # authorisation, and needs a decision record it does not have.
+        _bound_parent_wait(unit)
         changed = pg(unit).conn.execute(
             "UPDATE chat.conversations SET campaign_id = c.id, updated_at = %(now)s "
-            "  FROM campaign.campaigns c "
+            f"  FROM ({_LIVE_PARENT}) c "
             " WHERE chat.conversations.conversation_id = %(id)s "
             "   AND chat.conversations.user_id        = %(owner)s "
             "   AND chat.conversations.campaign_id IS NULL "
-            "   AND c.id = %(campaign)s AND c.owner_id = %(owner)s AND c.archived_at IS NULL "
             "RETURNING chat.conversations.conversation_id",
             {
                 "now": now_or(now),
@@ -640,6 +721,22 @@ class InMemoryConversationStore(ConversationStore):
     def _live_campaign(self, unit: InMemoryTransaction, campaign_id: str, owner_id: int) -> bool:
         found = self._campaigns.visible(unit).get(campaign_id)
         return found is not None and found.owner_id == owner_id and not found.is_archived
+
+    def check_campaign_deletion(self, unit: UnitOfWork, campaign_id: str, *, owner_id: int) -> None:
+        twin = fake(unit)
+        campaign = self._campaigns.visible(twin).get(campaign_id)
+        if campaign is None or campaign.owner_id != owner_id:
+            raise MissingParent()
+        if any(row.owner_id != owner_id for row in self._rows.visible(twin).values() if row.campaign_id == campaign_id):
+            raise ForeignCampaignConversation()
+
+    def delete_campaign_conversations(self, unit: UnitOfWork, campaign_id: str, *, owner_id: int) -> int:
+        self.check_campaign_deletion(unit, campaign_id, owner_id=owner_id)
+        twin = fake(unit)
+        ids = [row.id for row in self._rows.visible(twin).values() if row.campaign_id == campaign_id]
+        for conversation_id in ids:
+            self._rows.remove(twin, conversation_id)
+        return len(ids)
 
     def _mine(
         self, unit: InMemoryTransaction, conversation_id: str, owner_id: int

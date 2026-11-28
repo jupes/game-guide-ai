@@ -22,6 +22,7 @@ from psycopg.conninfo import conninfo_to_dict
 from test_reveal_db import _campaign, _document, _parts, _pg_world, _seat, _session, _write
 
 from service import migrations
+from service.hashing import hash_password
 from service.reveal_scope import TableTarget
 from service.session import SessionData, encode_session
 
@@ -105,8 +106,25 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
     with world.db.transaction() as unit:
         _, grant = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
         _, exit_grant = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+
+    # The deletion profile owns its own live campaign. Ending it cannot change
+    # the campaign used by the rotation, audio and media profiles.
+    with world.db.transaction() as unit:
+        disposable = world.campaigns.create(unit, owner_id=world.other_owner, name="Lantern Crossing").id
+    disposable_session = _session(world, disposable, owner=world.other_owner)
+    seated = world.players[-1]
+    _seat(world, disposable, "confirmed", seated)
+    _write(world, disposable, disposable_session.id, _document(world, disposable), TableTarget())
+    with world.db.transaction() as unit:
+        _, disposable_grant = world.sessions.mint_screen(
+            unit, disposable, disposable_session.id, owner_id=world.other_owner,
+        )
+    test_password = secrets.token_urlsafe(24)
     with connect(dsn) as connection:
         connection.execute("UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s)", (world.owner, world.other_owner))
+        connection.execute(
+            "UPDATE auth.users SET password_hash = %s WHERE id = %s", (hash_password(test_password), world.other_owner),
+        )
 
     secret = secrets.token_urlsafe(48)
     return os.environ | {
@@ -133,6 +151,10 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "TABLE_BROWSER_OUTSIDER_COOKIE": encode_session(SessionData(outsider, "player"), secret),
         "TABLE_BROWSER_SCREEN_COOKIE": grant,
         "TABLE_BROWSER_EXIT_SCREEN_COOKIE": exit_grant,
+        "TABLE_BROWSER_DELETE_CAMPAIGN": disposable,
+        "TABLE_BROWSER_DELETE_PASSWORD": test_password,
+        "TABLE_BROWSER_DELETE_PLAYER": encode_session(SessionData(seated, "player"), secret),
+        "TABLE_BROWSER_DELETE_SCREEN": disposable_grant,
     }
 
 
