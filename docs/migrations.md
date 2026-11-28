@@ -462,6 +462,10 @@ earlier commands. It ignores disclosures cleared by a Confirm that moved or
 replaced a share. An older service wrote no audit row when a campaign had no
 live session, so those past acknowledgments cannot be reconstructed. All new
 no-session acknowledgments have receipts once traffic leaves the old revision.
+If application traffic is rolled back, keep both migrations in place. The old
+service can still apply a fresh Stop. A client retrying an already committed
+Stop can keep receiving 503 until a receipt-aware revision serves its request.
+Restore that revision and let the client retry with its original command ID.
 
 ## 6. Running the database-backed tests
 
