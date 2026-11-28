@@ -163,6 +163,11 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   const [composerDialogOpen, setComposerDialogOpen] = React.useState(false)
   const [participantsDialogOpen, setParticipantsDialogOpen] = React.useState(false)
   const [imageViewer, setImageViewer] = React.useState<HTMLElement | null>(null)
+  // Both columns can be visible when the image opens. Its opener belongs to Chat,
+  // including when a rotation and Escape arrive before the next layout effect.
+  React.useLayoutEffect(() => {
+    if (imageViewer) setView('chat')
+  }, [imageViewer, setView])
   const otherModal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen || deleteOpen
   const modal = otherModal || imageViewer !== null
   const chatVisible = !(single && shown && view === 'canvas')
@@ -245,13 +250,12 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
     layoutRef.current = layout
     if (previous === 'wide' && layout !== 'wide' && shown) {
       const active = document.activeElement
-      const focusedColumn = active !== null && active !== document.body
-        ? columnOf(active, chatColumnRef.current, canvasColumnRef.current)
-        : focusColumnRef.current
-      // The image portal belongs to Chat even though its focus is outside both columns.
-      const column = imageViewer !== null ? 'chat' : focusedColumn
+      const column =
+        active !== null && active !== document.body
+          ? columnOf(active, chatColumnRef.current, canvasColumnRef.current)
+          : focusColumnRef.current
       if (column !== null) {
-        refocusRef.current = imageViewer === null ? lastFocusedRef.current : null
+        refocusRef.current = lastFocusedRef.current
         setView(column)
       }
     }
@@ -267,7 +271,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
       last !== null &&
       (!last.isConnected || (hostHidden && host.contains(last)))
     if (hiddenWithFocus || fellToBody) main.focus()
-  }, [layout, hasDrawer, drawerOpen, shown, setView, mainRef, imageViewer])
+  }, [layout, hasDrawer, drawerOpen, shown, setView, mainRef])
 
   // After the view the crossing chose is on screen, an element the browser blurred
   // while its column was hidden gets focus back (a browser drops focus from a

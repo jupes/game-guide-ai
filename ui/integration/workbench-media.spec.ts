@@ -53,6 +53,21 @@ function measureTarget(target: Locator) {
   })
 }
 
+async function tapPreview(page: Page, preview: Locator) {
+  // A tall thumbnail may be only partly visible in the scrolling phone conversation.
+  await preview.scrollIntoViewIfNeeded()
+  const point = await preview.evaluate(button => {
+    const r = button.getBoundingClientRect()
+    const x = r.left + r.width / 2
+    for (let y = Math.max(0, r.top) + 4; y < Math.min(innerHeight, r.bottom) - 4; y += 4) {
+      if (button.contains(document.elementFromPoint(x, y))) return { x, y }
+    }
+    return null
+  })
+  if (!point) throw new Error('No visible part of the image preview accepts a tap')
+  await page.touchscreen.tap(point.x, point.y)
+}
+
 async function stopFromImage(
   page: Page, dialog: Locator, campaign: string, peer: string,
   options: { touch: boolean; keyboard?: boolean; screenshot?: string; loseAck?: boolean },
@@ -315,7 +330,8 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
   await shareFixtureDocument(context.request, other, campaign)
   // A fixture API request runs outside the GM's tab. Mount the page against its new live picture.
   await page.reload()
-  await expand.press('Enter')
+  if (hasTouch) await tapPreview(page, expand)
+  else await expand.click()
   await viewer.getByRole('button', { name: 'Link to document' }).click()
   const originalSize = page.viewportSize()
   if (hasTouch) await page.setViewportSize({ width: 667, height: 375 })
@@ -353,6 +369,9 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
   await expect(documentSelect).toHaveValue(npcId)
   await close.click()
   if (hasTouch && originalSize) await page.setViewportSize(originalSize)
+  // The ordinary canvas link and reuse workflow also works outside a live session.
+  await page.getByRole('button', { name: 'End session', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Start session', exact: true })).toBeVisible()
 
   await page.goto(`${other}/workspace#campaign=${campaign}&conversation=${thread}&document=${npcId}`)
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
@@ -377,6 +396,8 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
   expect(portrait.status()).toBe(200)
   expect(await portrait.json()).toMatchObject({ entry_kind: 'attached_image', use: 'portrait', asset_id: entry.asset_id })
   await expect(expand).toHaveCount(2)
+  await page.getByRole('button', { name: 'Start session', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'End session', exact: true })).toBeVisible()
   await shareFixtureDocument(context.request, other, campaign)
   await page.reload()
   if (hasTouch) await switchToChat.click()
@@ -387,7 +408,10 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
   await stopFromImage(page, portraitViewer, campaign, origin, { touch: hasTouch, keyboard: true })
   await page.keyboard.press('Shift+Tab')
   await expect(portraitViewer.getByRole('button', { name: 'Link to document' })).toBeFocused()
-  if (!hasTouch) await page.setViewportSize({ width: 390, height: 844 })
+  if (!hasTouch) {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.locator('.workspace-shell')).toHaveAttribute('data-layout', 'narrow')
+  }
   await page.keyboard.press('Escape')
   await expect(portraitViewer).toBeHidden()
   await expect(portraitPreview).toBeFocused()
