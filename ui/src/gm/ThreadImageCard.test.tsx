@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ThreadImageCard } from './ThreadImageCard'
+import { ImageViewerContext, ImageViewerSupersededContext } from '../shell/imageViewerContext'
 import { documentFixture } from './documentFixtures'
 
 const npc = documentFixture('npc')
@@ -57,6 +58,31 @@ describe('GM thread image card', () => {
     await act(async () => { old.resolve(response(metadata)) })
     expect(screen.queryByRole('button', { name: 'Expand image' })).toBeNull()
     expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  })
+
+  it('releases only its own modal registration and leaves focus with the next dialog', () => {
+    const register = vi.fn<React.Dispatch<React.SetStateAction<HTMLElement | null>>>()
+    function renderCard(superseded: boolean) {
+      return <ImageViewerContext.Provider value={register}>
+        <ImageViewerSupersededContext.Provider value={superseded}>
+          <ThreadImageCard {...source} knownAsset={asset} />
+          <button>Continue editing</button>
+        </ImageViewerSupersededContext.Provider>
+      </ImageViewerContext.Provider>
+    }
+    const view = render(renderCard(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Expand image' }))
+    const dialog = screen.getByRole('dialog', { name: 'Map' })
+    expect(register).toHaveBeenCalledWith(dialog)
+    const nextAction = screen.getByRole('button', { name: 'Continue editing' })
+    nextAction.focus()
+    view.rerender(renderCard(true))
+    expect(screen.queryByRole('dialog', { name: 'Map' })).toBeNull()
+    expect(nextAction).toHaveFocus()
+    const release = register.mock.calls.at(-1)?.[0]
+    if (typeof release !== 'function') throw new Error('Expected conditional modal cleanup')
+    expect(release(nextAction)).toBe(nextAction)
+    expect(release(dialog)).toBeNull()
   })
 
   it('withdraws the open viewer and moves focus to recovery when the full image has been removed', () => {

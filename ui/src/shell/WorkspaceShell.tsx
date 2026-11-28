@@ -68,6 +68,7 @@ import { useCampaign } from './campaignContext'
 import { PasswordDeleteDialog } from './LibraryDialogs'
 import { ChatPane } from './ChatPane'
 import { wrapTab } from './focusTrap'
+import { ImageViewerContext, ImageViewerSupersededContext } from './imageViewerContext'
 import { LeftNav } from './LeftNav'
 import { LIBRARY_PANEL_ID, PARTICIPANTS_PANEL_ID, LibraryPanelProvider, useLibraryPanel } from './libraryPanel'
 import { LossGuardHost } from './LossGuardDialog'
@@ -161,7 +162,14 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   const sheetOpen = useRevealSheetOpen()
   const [composerDialogOpen, setComposerDialogOpen] = React.useState(false)
   const [participantsDialogOpen, setParticipantsDialogOpen] = React.useState(false)
-  const modal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen || deleteOpen
+  const [imageViewer, setImageViewer] = React.useState<HTMLElement | null>(null)
+  // Both columns can be visible when the image opens. Its opener belongs to Chat,
+  // including when a rotation and Escape arrive before the next layout effect.
+  React.useLayoutEffect(() => {
+    if (imageViewer) setView('chat')
+  }, [imageViewer, setView])
+  const otherModal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen || deleteOpen
+  const modal = otherModal || imageViewer !== null
   const chatVisible = !(single && shown && view === 'canvas')
   const canvasVisible = shown && (!single || view === 'canvas')
 
@@ -315,8 +323,9 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   // for the canvas and never remounts across a layout change (LAYOUT-6, C-13).
   const chat = React.useMemo(() => <ChatPane onComposerDialogChange={setComposerDialogOpen} />, [])
 
-  return (
-    <div className="workspace-shell" data-layout={layout} data-nav={presentation} onFocus={recordFocus}>
+  const workspace = (
+    <div className="workspace-shell" data-layout={layout} data-nav={presentation}
+      data-image-viewer-open={imageViewer !== null || undefined} onFocus={recordFocus}>
       {workbench && (
         <div
           className="workspace-shell__skip"
@@ -343,7 +352,8 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
         <div className="workspace-shell__chrome-part" inert={drawerOpen || modal}>
           <TopBar navToggle={navToggle} />
         </div>
-        <AppHeader showSettings={!settingsInDrawer} inert={drawerOpen || modal} compactLive={layout === 'narrow'} />
+        <AppHeader showSettings={!settingsInDrawer} inert={drawerOpen || modal} compactLive={layout === 'narrow'}
+          imageViewer={otherModal || drawerOpen ? null : imageViewer} />
         {workbench && (
           <div className="workspace-shell__chrome-part workspace-shell__session" inert={drawerOpen || modal}>
             <SessionControl />
@@ -469,6 +479,11 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
       <LossGuardHost />
     </div>
   )
+  return <ImageViewerContext.Provider value={setImageViewer}>
+    <ImageViewerSupersededContext.Provider value={otherModal || drawerOpen}>
+      {workspace}
+    </ImageViewerSupersededContext.Provider>
+  </ImageViewerContext.Provider>
 }
 
 /** Which column of the Workbench holds `element`, or null for neither. */

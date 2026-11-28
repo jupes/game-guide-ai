@@ -37,18 +37,24 @@ export interface AppHeaderProps {
   /** A modal is open: everything in the band but the reveal indicator is inert. @default false */
   inert?: boolean
   compactLive?: boolean
+  imageViewer?: HTMLElement | null
 }
 
-export function AppHeader({ showSettings = true, inert = false, compactLive = false }: AppHeaderProps): React.JSX.Element {
+export function AppHeader({ showSettings = true, inert = false, compactLive = false, imageViewer = null }: AppHeaderProps): React.JSX.Element {
   const { mode } = useAppNav()
   const switchChannel = useChannelSwitch()
   const { user } = useCurrentUser()
   const { theme, toggleTheme } = useTheme()
   const channelsRef = React.useRef<HTMLDivElement>(null)
-  // If the last Stop removes the indicator while it holds focus, the selected channel takes it.
-  const focusSelectedChannel = React.useCallback((): void => {
+  // A header Stop can be tapped above the image, but its keyboard stays in the viewer, including
+  // after an unacknowledged Stop. In the normal workspace the selected channel is the fallback.
+  const afterLiveControl = React.useCallback((): void => {
+    if (imageViewer) {
+      if (imageViewer.isConnected && !imageViewer.contains(document.activeElement)) imageViewer.focus({ preventScroll: true })
+      return
+    }
     channelsRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
-  }, [])
+  }, [imageViewer])
 
   return (
     <nav className="app-header" aria-label="Channels">
@@ -68,9 +74,9 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
         </div>
       </div>
 
-      <div className="app-header__live">
-        <RevealIndicator fallbackFocus={focusSelectedChannel} compactLive={compactLive} />
-        {!compactLive && <LiveCueControls />}
+      <div className="app-header__live" onClick={imageViewer ? afterLiveControl : undefined}>
+        <RevealIndicator fallbackFocus={afterLiveControl} compactLive={compactLive} imageOpen={imageViewer !== null} />
+        {!compactLive && !imageViewer && <LiveCueControls />}
       </div>
 
       {showSettings && (
