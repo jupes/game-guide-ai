@@ -146,6 +146,10 @@
   flex-direction: column;
 }
 
+/* While the app follows the latest turn, an image above the viewport must
+   not move a separate native scroll anchor between our write and its event. */
+.chat-pane__exchanges[data-following] { overflow-anchor: none; }
+
 /* The centered reading measure (pp6q.1.2). The scroller stays full-bleed so
    the parchment ground and the scrollbar span the pane; only the content is
    constrained — matching the DS ChatView mock, which centers a 760px column
