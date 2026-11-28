@@ -263,7 +263,10 @@ Two signed-in GM browsers also use separate services for the same live campaign.
 One shares an NPC, changes the visible fields, and stops sharing while the other
 stays on the same page. The test checks the observing GM's header and the
 player's view with media enabled, with media disabled, and during snapshot
-fallback after stream capacity is reached.
+fallback after stream capacity is reached. Both phone engines also test a
+peer removing a single reveal or replacing a playing cue while the GM has
+its named Stop focused. They check the next keyboard destination and verify
+that pressing Enter there sends no Stop request.
 
 The runner stops its services and removes its temporary
 data. Playwright writes failure traces to

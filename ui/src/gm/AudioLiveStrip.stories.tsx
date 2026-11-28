@@ -5,8 +5,8 @@ import { expectTouchTarget } from '../../.storybook/touchTarget'
 import { AudioLiveStrip } from './AudioLiveStrip'
 import { PRESENCE_MIXED, PRESENCE_SETTLED, makeGuests, makeParticipant } from './audioFixtures'
 
-const AMBIENCE = { slot: 'ambience', title: 'Tidewarden Chant', loop: true } as const
-const ONE_SHOT = { slot: 'one_shot', title: 'Thunderclap', loop: false } as const
+const AMBIENCE = { slot: 'ambience', cueId: 'cue_chant', title: 'Tidewarden Chant', loop: true } as const
+const ONE_SHOT = { slot: 'one_shot', cueId: 'cue_thunder', title: 'Thunderclap', loop: false } as const
 
 const meta = {
   title: 'GM/AudioLiveStrip',
@@ -128,7 +128,7 @@ export const NarrowWithNamedStops: Story = {
     const canvas = within(canvasElement)
 
     await userEvent.click(canvas.getByRole('button', { name: 'Stop Thunderclap' }))
-    await expect(args.onStopSlot).toHaveBeenCalledWith('one_shot')
+    await expect(args.onStopSlot).toHaveBeenCalledWith('one_shot', ONE_SHOT.cueId)
     await expect(canvasElement.scrollWidth).toBeLessThanOrEqual(canvasElement.clientWidth + 1)
     // 1dw: was height-only; a narrower call-site rule could still shrink the
     // width (the ds/Button `Sizes` story never renders this call site).

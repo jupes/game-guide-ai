@@ -66,41 +66,54 @@ class HeaderLiveControls extends React.Component<HeaderLiveProps, object, Elemen
     if (before) this.restoreRemovedFocus(before)
   }
 
-  private restoreRemovedFocus(before: Element): void {
+  private restoreRemovedFocus(before: Element, namedSurface?: HTMLElement | null): void {
     const document = this.group.current?.ownerDocument
     if (before.isConnected || !document || document.activeElement !== document.body) return
-    if (!this.props.modalOpen && before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
-      const replacement = this.group.current?.querySelector<HTMLButtonElement>(
+    let replacement: HTMLElement | null | undefined
+    if (namedSurface?.isConnected) {
+      const summary = namedSurface.querySelector<HTMLButtonElement>('.reveal-indicator__summary')
+      // An outside press dismisses the list without moving focus. A peer
+      // removing one of its rows leaves that same disclosure expanded.
+      if (before.closest('li') && summary?.getAttribute('aria-expanded') === 'false') return
+      if (!this.props.modalOpen) replacement = summary ?? namedSurface
+    } else if (!this.props.modalOpen && before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
+      replacement = this.group.current?.querySelector<HTMLButtonElement>(
         this.props.compactLive || before.matches('.gm-audio-strip__stop-all')
           ? '.reveal-indicator__stop-all' : '.gm-audio-strip__stop-all',
       )
-      if (replacement) {
-        replacement.focus({ preventScroll: true })
-        if (document.activeElement === replacement) return
-      }
+    }
+    if (replacement) {
+      replacement.focus({ preventScroll: true })
+      if (document.activeElement === replacement) return
     }
     this.props.fallbackFocus()
   }
 
-  private handleControlRemoval = (): void => {
+  private handleControlRemoval = (namedSurface?: HTMLElement | null): void => {
     if (this.replacingFocus) return
     const before = this.group.current?.ownerDocument.activeElement
     // Either read can settle after the layout switch. Choose the surviving
     // control after React has finished committing both sibling updates.
-    if (before) queueMicrotask(() => this.restoreRemovedFocus(before))
+    if (before) queueMicrotask(() => this.restoreRemovedFocus(before, namedSurface))
   }
 
-  private audioRegionRef = (node: HTMLElement | null) => {
+  private watchRemoval(node: HTMLElement | null, namedSurface?: HTMLElement | null) {
     if (node) return () => {
-      if (node.contains(node.ownerDocument.activeElement)) this.handleControlRemoval()
+      if (node.contains(node.ownerDocument.activeElement)) this.handleControlRemoval(namedSurface)
     }
   }
+
+  private audioRegionRef = (node: HTMLElement | null) => this.watchRemoval(node)
+
+  private namedItemRef = (node: HTMLElement | null) =>
+    this.watchRemoval(node, node?.closest<HTMLElement>('.reveal-indicator, .gm-audio-strip'))
 
   render(): React.JSX.Element {
     const { compactLive, imageViewer, fallbackFocus } = this.props
     return <div ref={this.group} className="app-header__live" onClick={imageViewer ? fallbackFocus : undefined}>
-      <RevealIndicator fallbackFocus={this.handleControlRemoval} compactLive={compactLive} imageOpen={imageViewer !== null} />
-      {!compactLive && !imageViewer && <LiveCueControls ref={this.audioRegionRef} />}
+      <RevealIndicator namedItemRef={this.namedItemRef} fallbackFocus={this.handleControlRemoval}
+        compactLive={compactLive} imageOpen={imageViewer !== null} />
+      {!compactLive && !imageViewer && <LiveCueControls namedItemRef={this.namedItemRef} ref={this.audioRegionRef} />}
     </div>
   }
 }

@@ -408,6 +408,78 @@ describe('focus never falls to <body> when the indicator goes away', () => {
   })
 })
 
+describe('a peer removes a named reveal while another stays live', () => {
+  async function mountPeerRead({ openDrawer = false } = {}) {
+    let picture = TWO
+    const normal = routeFor(TWO)
+    const { server } = await mountShell(openDrawer ? 375 : 1280, TWO, {
+      route: call => isReveals(call) ? { status: 200, body: picture } : normal(call),
+    })
+    const user = userEvent.setup()
+    if (openDrawer) await user.click(screen.getByRole('button', { name: 'Open navigation' }))
+    const toggle = await screen.findByRole('button', { name: /^Revealed · Ondrey/ })
+    await user.click(toggle)
+    const named = await screen.findByRole('button', { name: 'Stop showing Brannoch' })
+    named.focus()
+    const withdraw = async () => {
+      const state = pictureFixture({ epoch: 4, table: liveFixture('doc_a', ['name', 'voice']),
+        participants: { [BRANN.participant_id]: null } })
+      state.slots[1].seq++
+      picture = { schema_version: 1, state }
+      await act(() => live.reveals.refresh())
+      expect(named).not.toBeInTheDocument()
+    }
+    return { named, toggle, user, server, withdraw }
+  }
+
+  it('returns to the list toggle and Enter closes the list without stopping anything', async () => {
+    const { toggle, withdraw, user, server } = await mountPeerRead()
+    await withdraw()
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await user.keyboard('{Enter}')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(server.calls.filter(isStop)).toHaveLength(0)
+  })
+
+  it.each(['named row', 'surviving summary'])('keeps focus safe when a reconnect removes the %s', async source => {
+    const { toggle, withdraw, user, server } = await mountPeerRead()
+    if (source === 'surviving summary') {
+      await withdraw()
+      expect(toggle).toHaveFocus()
+    }
+    const sink = live.revealSink!
+    await act(async () => { sink.begin().unknown() })
+    expect(indicator()).toHaveAttribute('data-state', 'unknown')
+    expect(indicator()).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(server.calls.filter(isStop)).toHaveLength(0)
+    await act(async () => { sink.begin().apply(null) })
+    const channels = within(screen.getByRole('navigation', { name: 'Channels' }))
+    expect(channels.getByRole('button', { name: 'GM', pressed: true })).toHaveFocus()
+  })
+
+  it.each(['blur', 'outside', 'surviving row'] as const)('preserves the deliberate %s', async choice => {
+    const { named, withdraw } = await mountPeerRead()
+    const target = choice === 'outside' ? screen.getByRole('switch', { name: 'Dark theme' })
+      : choice === 'surviving row' ? screen.getByRole('button', { name: 'Stop showing Ondrey' }) : document.body
+    if (choice === 'blur') named.blur()
+    else target.focus()
+    await withdraw()
+    expect(target).toHaveFocus()
+  })
+
+  it('returns the keyboard to an open drawer after its overlaid named action disappears', async () => {
+    const { withdraw, user, server } = await mountPeerRead({ openDrawer: true })
+    const drawer = screen.getByRole('dialog', { name: 'Navigation' })
+    await withdraw()
+    expect(drawer).toHaveFocus()
+    await user.tab()
+    expect(drawer).toContainElement(document.activeElement as HTMLElement)
+    expect(server.calls.filter(isStop)).toHaveLength(0)
+  })
+})
+
 const statusText = (): string =>
   [...document.querySelectorAll('[role="status"], [aria-live], [role="alert"]')].map((node) => node.textContent ?? '').join(' ')
 

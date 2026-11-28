@@ -27,12 +27,14 @@ import { kindSummary, presenceSentence, stripStatusMessage } from './audioHelper
 /** One occupied slot, as the GM's audio frames describe it (AUDIO-11). */
 export interface AudioLiveSlot {
   slot: AudioSlot
+  cueId: string
   title: string
   loop: boolean
 }
 
 export interface AudioLiveStripProps {
   ref?: React.Ref<HTMLElement>
+  namedItemRef?: React.RefCallback<HTMLElement>
   /** Nothing, one slot, or both (AUDIO-1). */
   slots: readonly AudioLiveSlot[]
   presence?: PresenceSummary
@@ -40,13 +42,14 @@ export interface AudioLiveStripProps {
   /** AUDIO-9: clears both slots. Never queued, never confirmed, never disabled. */
   onStopAll: () => void
   /** §10.2: the narrow layout's named list carries a Stop per live cue. */
-  onStopSlot?: (slot: AudioSlot) => void
+  onStopSlot?: (slot: AudioSlot, cueId: string) => void
   className?: string
   style?: React.CSSProperties
 }
 
 export function AudioLiveStrip({
   ref,
+  namedItemRef,
   slots,
   presence,
   connection = 'connected',
@@ -69,6 +72,7 @@ export function AudioLiveStrip({
       className={classes}
       style={style}
       aria-label="Live table audio"
+      tabIndex={-1}
       data-connection={connection}
     >
       <span className="gm-audio-strip__pulse" aria-hidden="true">
@@ -82,7 +86,7 @@ export function AudioLiveStrip({
         {slots.length > 0 && (
           <ul className="gm-audio-strip__slots">
             {slots.map((live) => (
-              <li key={live.slot} className="gm-audio-strip__slot" data-slot={live.slot}>
+              <li key={`${live.slot}:${live.cueId}`} ref={namedItemRef} className="gm-audio-strip__slot" data-slot={live.slot}>
                 <span className="gm-audio-strip__slot-title">{live.title}</span>
                 <span className="gm-audio-strip__slot-kind">{kindSummary(live.slot, live.loop)}</span>
                 {onStopSlot && (
@@ -92,7 +96,7 @@ export function AudioLiveStrip({
                   <button
                     type="button"
                     className="gm-audio-strip__slot-stop"
-                    onClick={() => onStopSlot(live.slot)}
+                    onClick={() => onStopSlot(live.slot, live.cueId)}
                     aria-label={`Stop ${live.title}`}
                     data-touch-target="true"
                   >

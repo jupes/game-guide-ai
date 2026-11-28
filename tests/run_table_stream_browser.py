@@ -181,7 +181,11 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         peer_campaign = world.campaigns.create(unit, owner_id=peer_owner, name="Saltwater Lanterns").id
     _session(world, peer_campaign, owner=peer_owner)
     peer_document = _document(world, peer_campaign)
-    _seat(world, peer_campaign, "confirmed", peer_player)
+    peer_private_document = _document(world, peer_campaign, name="Maris")
+    peer_seat = _seat(world, peer_campaign, "confirmed", peer_player)
+    _, peer_rain = _ready_ambience(dsn, peer_campaign, peer_owner, asset_number=2, title="Harbour rain")
+    _, peer_bells = _ready_ambience(dsn, peer_campaign, peer_owner, asset_number=3, title="Lantern bells")
+    _, peer_other_bells = _ready_ambience(dsn, peer_campaign, peer_owner, asset_number=4, title="Lantern bells")
 
     secret = secrets.token_urlsafe(48)
     return os.environ | {
@@ -207,6 +211,11 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "TABLE_BROWSER_MEDIA_PUBLIC_DOCUMENT": media_document,
         "TABLE_BROWSER_PEER_CAMPAIGN": peer_campaign,
         "TABLE_BROWSER_PEER_DOCUMENT": peer_document,
+        "TABLE_BROWSER_PEER_PRIVATE_DOCUMENT": peer_private_document,
+        "TABLE_BROWSER_PEER_SEAT": peer_seat,
+        "TABLE_BROWSER_PEER_RAIN": peer_rain,
+        "TABLE_BROWSER_PEER_BELLS": peer_bells,
+        "TABLE_BROWSER_PEER_OTHER_BELLS": peer_other_bells,
         "TABLE_BROWSER_PEER_OWNER_COOKIE": encode_session(SessionData(peer_owner, "dm"), secret),
         "TABLE_BROWSER_PEER_PLAYER_COOKIE": encode_session(SessionData(peer_player, "player"), secret),
         "TABLE_BROWSER_OWNER_COOKIE": encode_session(SessionData(world.owner, "dm"), secret),
