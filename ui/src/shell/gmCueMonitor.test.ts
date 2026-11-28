@@ -50,7 +50,7 @@ describe('GM monitoring of the current session', () => {
     else poll.mockImplementation(() => new Promise(() => {}))
     const request: typeof fetch = async input => {
       const path = String(input)
-      if (path.endsWith('/stream')) return new Response(null, { status: 404 })
+      if (path.endsWith('/stream') || path.endsWith('/snapshot')) return new Response(null, { status: 404 })
       if (path.endsWith('/presence')) return new Response(null, { status: 503 })
       return poll()
     }

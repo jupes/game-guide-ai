@@ -250,12 +250,15 @@ test('changing only the phone height preserves keyboard access to live Stop and 
   await page.context().addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
   // Loss of audio state leaves Stop enabled until service returns, even with no active cue.
   await page.route(`**/campaigns/${campaign}/stream`, route => route.fulfill({ status: 503 }))
-  await page.route(`**/campaigns/${campaign}/snapshot`, route => route.fulfill({ status: 503 }))
+  // An older service has no aggregate snapshot. Its ordinary reveal read stays
+  // healthy while the separate audio read fails, so only audio owns a live Stop.
+  await page.route(`**/campaigns/${campaign}/snapshot`, route => route.fulfill({ status: 404 }))
   await page.route(`**/campaigns/${campaign}/sessions/*/audio`, route => route.fulfill({ status: 503 }))
   await page.setViewportSize({ width: 844, height: 600 })
   await page.goto(`${origin}/workspace#campaign=${campaign}&document=${fixture('MEDIA_PUBLIC_DOCUMENT')}`)
   const split = page.getByRole('region', { name: 'Live table audio' }).getByRole('button', { name: 'Stop all' })
   const combined = page.getByRole('group', { name: 'Live at the table' }).getByRole('button', { name: 'Stop all' })
+  await expect(page.getByRole('button', { name: 'Reveal to party' })).toBeVisible()
   await split.focus()
   await expect(split).toBeFocused()
   await page.setViewportSize({ width: 844, height: 390 })

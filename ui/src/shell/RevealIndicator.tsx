@@ -37,13 +37,13 @@ export function RevealIndicator({ fallbackFocus, compactLive = false, imageOpen 
   const audio = useCuePlayback()
   const reveals = useReveals()
   const projections = React.useMemo(
-    () => revealProjections(reveals.state, reveals.titles, reveals.seats ?? []),
-    [reveals.state, reveals.titles, reveals.seats],
+    () => revealProjections(reveals.status === 'live' ? reveals.state : null, reveals.titles, reveals.seats ?? []),
+    [reveals.status, reveals.state, reveals.titles, reveals.seats],
   )
   const unknown = reveals.status === 'unknown'
   const audioInIndicator = (compactLive || imageOpen) && audio.playback !== null
   const audioVisible = audioInIndicator && (!audio.connected || audio.stopError !== null || audio.frames.some((frame) => frame.playing))
-  const unresolvedStop = imageOpen && (reveals.stopping.size > 0 || audio.pendingStops > 0)
+  const unresolvedStop = reveals.stopping.size > 0 || (audioInIndicator && audio.pendingStops > 0)
   if (!audioVisible && !unknown && !unresolvedStop && (reveals.status !== 'live' || projections.length === 0)) return null
   return <IndicatorBody projections={projections} unknown={unknown} fallbackFocus={fallbackFocus}
     imageOpen={imageOpen} audio={audioInIndicator ? audio : null} />
@@ -93,7 +93,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
   const stopping = (documentId: string): boolean => reveals.stopping.has(documentId) || reveals.stopping.has(STOP_ALL)
   const anyStopping = reveals.stopping.size > 0
   const stale = projections.find((entry) => entry.staleText)
-  const cues = audio?.frames.flatMap(({ slot, playing }) => playing ? [{ slot, ...playing }] : []) ?? []
+  const cues = audio?.connected ? audio.frames.flatMap(({ slot, playing }) => playing ? [{ slot, ...playing }] : []) : []
   const count = cues.length + projections.length
   const combined = audio !== null || imageOpen
   const reconnecting = unknown || (audio !== null && !audio.connected)
@@ -102,8 +102,8 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
   const hasUnconfirmedStop = revealStopFailed || Boolean(audio?.stopError)
   let liveSummary = `${count} live`
   if (reconnecting) liveSummary = 'Reconnecting…'
-  else if (imageOpen && count === 0 && hasUnconfirmedStop) liveSummary = 'Stop unconfirmed'
-  else if (imageOpen && count === 0 && pending) liveSummary = REVEAL_COPY.stopping
+  else if (count === 0 && hasUnconfirmedStop) liveSummary = 'Stop unconfirmed'
+  else if (count === 0 && pending) liveSummary = REVEAL_COPY.stopping
 
   function openSheet(documentId: string, opener: Element): void {
     // The opener is the control pressed, so focus returns to it when the sheet closes.
@@ -144,8 +144,8 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
       data-mode={inGm && !imageOpen ? undefined : 'stop-only'}
       onKeyDown={onKeyDown}
     >
-      {unknown && !combined ? (
-        <span className="reveal-indicator__text">{REVEAL_COPY.indicatorUnknown}</span>
+      {!combined && (unknown || count === 0) ? (
+        <span className="reveal-indicator__text">{unknown ? REVEAL_COPY.indicatorUnknown : liveSummary}</span>
       ) : (
         <button
           ref={toggleRef}
@@ -188,7 +188,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
           void audio?.playback?.stop(null)
         }}
       >
-        {REVEAL_COPY.stopAll(unknown || combined ? null : projections.length)}
+        {REVEAL_COPY.stopAll(unknown || combined || count === 0 ? null : projections.length)}
       </button>
 
       {open && (!unknown || combined) && (

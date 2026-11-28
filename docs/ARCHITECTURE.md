@@ -783,6 +783,16 @@ content from the DOM. When streaming is unavailable, the page labels the
 connection as degraded and refreshes through `/table/snapshot` while it
 retries the stream.
 
+When a GM opens an active table, the workspace subscribes to the campaign's
+owner-only stream. The header uses its reveal state even when media is disabled.
+When media is enabled, sound and presence use the same subscription. An opening
+snapshot must be complete before the header shows what is live. Later frames
+must match the session and generation. A GM can see another GM device's changes
+without switching tabs or opening the reveal sheet. On loss of freshness the
+header hides unverified titles and keeps Stop available. Stream capacity
+refusals allow authenticated snapshot polling. A shared read-rate limit pauses
+both reads until the server's retry time. Stop still goes through immediately.
+
 `TableStreamReads` rechecks each subscription's exact session generation,
 account or screen grant, and current set of entitled slots in one statement
 on the async database pool. It reads only masked values of the approved

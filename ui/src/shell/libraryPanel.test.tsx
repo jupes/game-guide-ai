@@ -48,6 +48,17 @@ function Surface({ withOpener = true }: { withOpener?: boolean }): React.JSX.Ele
 const opener = (): HTMLElement => screen.getByRole('button', { name: 'Opener' })
 
 describe('open, toggle, close and the tab', () => {
+  it.each([204, 404, 503])('distinguishes a pending cue probe from its first %i answer', async status => {
+    const { server } = await mountSelected(() => <Surface />, { stubGlobalFetch: true,
+      route: call => call.url.endsWith('/cues/capability') ? 'defer' : defaultWorkbenchRoute(call),
+    })
+    const probe = server.calls.find(call => call.url.endsWith('/cues/capability'))
+    expect(probe).toBeDefined()
+    expect(panel).toMatchObject({ cueCapabilityChecked: false, cueMediaEnabled: false })
+    await act(async () => probe!.reply({ status }))
+    expect(panel).toMatchObject({ cueCapabilityChecked: true, cueMediaEnabled: status === 204 })
+  })
+
   it('starts closed on NPCs with the four document tabs while audio is off', async () => {
     await mountSelected(() => <Surface />)
     expect(panel.open).toBe(false)

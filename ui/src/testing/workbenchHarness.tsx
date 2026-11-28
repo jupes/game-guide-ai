@@ -27,7 +27,7 @@ import {
   CanvasProvider, useCanvasActions, useCanvasState, useWorkbenchActive, type CanvasActions, type CanvasState,
 } from '../shell/canvasContext'
 import { CurrentUserProvider, useCurrentUser, type CurrentUserContextValue } from '../shell/currentUser'
-import { RevealProvider, useReveals, type RevealsValue } from '../shell/revealContext'
+import { RevealProvider, useGmRevealSink, useReveals, type GmRevealSink, type RevealsValue } from '../shell/revealContext'
 import { StopCourier } from '../shell/revealStop'
 import { TableSessionProvider, useTableSession, type TableSessionValue } from '../shell/tableSession'
 import type { IdentityChannelLike } from '../shell/identityBroadcast'
@@ -355,6 +355,7 @@ function channels() {
 export const live = {} as {
   campaign: CampaignContextValue; document: CampaignDocumentValue; nav: AppNavState; user: CurrentUserContextValue
   state: CanvasState; actions: CanvasActions; active: boolean; reveals: RevealsValue; table: TableSessionValue
+  revealSink: GmRevealSink | null
 }
 
 function WorkbenchProbe(): null {
@@ -366,6 +367,7 @@ function WorkbenchProbe(): null {
   const user = useCurrentUser()
   const active = useWorkbenchActive()
   const reveals = useReveals()
+  const revealSink = useGmRevealSink()
   const table = useTableSession()
   React.useLayoutEffect(() => {
     live.state = state
@@ -376,6 +378,7 @@ function WorkbenchProbe(): null {
     live.user = user
     live.active = active
     live.reveals = reveals
+    live.revealSink = revealSink
     live.table = table
   })
   return null

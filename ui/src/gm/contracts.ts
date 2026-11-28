@@ -2115,7 +2115,7 @@ const RevealSlotSchema = z
 
 /** A slot's identity as a string. Namespaced, because `table` is a legal
  * participant id and would otherwise collide with the table slot. */
-const namedSlot = (slot: RevealSlotRef): string => (slot.kind === 'participant' ? `p:${slot.participant_id}` : 'table')
+export const revealSlotKey = (slot: RevealSlotRef): string => (slot.kind === 'participant' ? `p:${slot.participant_id}` : 'table')
 
 /**
  * The GM's whole reveal picture, carried by the GM channel's `snapshot` frame and
@@ -2137,7 +2137,7 @@ export const RevealStateSchema = z
     reveal_epoch: RevealEpochSchema,
     slots: z.array(RevealSlotSchema).min(1).max(REVEAL_MAX_SLOTS),
   })
-  .refine((state) => new Set(state.slots.map((entry) => namedSlot(entry.slot))).size === state.slots.length, {
+  .refine((state) => new Set(state.slots.map((entry) => revealSlotKey(entry.slot))).size === state.slots.length, {
     path: ['slots'],
     message: 'a slot is listed once',
   })

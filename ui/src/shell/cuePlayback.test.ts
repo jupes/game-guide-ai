@@ -35,6 +35,7 @@ function streamed() {
   const fetchImpl: typeof fetch = async (input) => {
     const path = String(input)
     paths.push(path)
+    if (path.endsWith('/snapshot')) return new Response(null, { status: 404 })
     if (path.endsWith('/presence')) return Response.json(presence)
     if (!path.endsWith('/stream')) return state(4, 3)
     return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
@@ -51,6 +52,7 @@ async function fixture(courier = new CueStopCourier(), account = 'gm') {
   const stream = vi.fn(async () => new Response(null, { status: 503 }))
   const fetchImpl: typeof fetch = (input, init) => {
     if (String(input).endsWith('/stream')) return stream()
+    if (String(input).endsWith('/snapshot')) return Promise.resolve(new Response(null, { status: 404 }))
     if (String(input).endsWith('/presence')) return Promise.resolve(Response.json(presence))
     return new Promise((finish) => requests.push({ path: String(input), body: init?.body as string | undefined, finish }))
   }
@@ -417,6 +419,27 @@ describe('GM table cue commands', () => {
       requests[3].finish(state(4))
       await retry
       expect(store.snapshot()).toMatchObject({ failedPlay: null, frames: [{ audio_epoch: 4 }, { audio_epoch: 4 }] })
+    } finally { dispose() }
+  })
+
+  it('keeps a late Play conflict and an explicitly acknowledged Off from triggering extra reads during a 429', async () => {
+    vi.useFakeTimers()
+    const { store, requests, stream, dispose } = await fixture()
+    try {
+      requests[0].finish(state(1))
+      await vi.advanceTimersByTimeAsync(0)
+      const playing = store.play('cue_Rain', true)
+      stream.mockImplementation(async () => new Response(null, { status: 429, headers: { 'Retry-After': '20' } }))
+      await vi.advanceTimersByTimeAsync(1300)
+      expect(store.snapshot().connected).toBe(false)
+      requests[1].finish(new Response(null, { status: 409 }))
+      await playing
+      const disabling = store.setEnabled(false)
+      expect(requests[2].path).toMatch(/\/settings$/)
+      requests[2].finish(Response.json({ schema_version: 1, enabled: false, audio_epoch: 2 }))
+      expect(await disabling).toBe(true)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(requests.filter(request => !request.body)).toHaveLength(1)
     } finally { dispose() }
   })
 })

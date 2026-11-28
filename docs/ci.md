@@ -229,7 +229,8 @@ uv run --frozen --extra dev python tests/run_table_stream_browser.py --browser w
 ```
 
 The profile creates a temporary database and a shared temporary media
-directory, then starts two loopback FastAPI services. Player and shared-screen
+directory, then starts two media-enabled loopback FastAPI services and one
+with media disabled. Each scenario uses a pair of services. Player and shared-screen
 browser contexts at 320 and 390 pixels check reconnect, slot visibility,
 GM Stop and End. When the GM rotates the session on the second service, the
 player automatically rejoins the cleared table and receives a new reveal.
@@ -253,6 +254,12 @@ touch gesture. The iPhone WebKit profile uses keyboard scrolling and touch
 activation. A 320 × 568 portrait case checks reading space and access to the
 composer, table address and Stop.
 
-The runner stops both services and removes its temporary
+Two signed-in GM browsers also use separate services for the same live campaign.
+One shares an NPC, changes the visible fields, and stops sharing while the other
+stays on the same page. The test checks the observing GM's header and the
+player's view with media enabled, with media disabled, and during snapshot
+fallback after stream capacity is reached.
+
+The runner stops its services and removes its temporary
 data. Playwright writes failure traces to
 `ui/e2e-results/table-stream-chromium` or `ui/e2e-results/table-stream-webkit`.
