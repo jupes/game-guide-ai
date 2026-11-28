@@ -61,29 +61,44 @@ class HeaderLiveControls extends React.Component<HeaderLiveProps, object, Elemen
 
   componentDidUpdate(_previous: HeaderLiveProps, _state: object, before: Element | null): void {
     this.replacingFocus = false
+    if (before) this.restoreRemovedFocus(before)
+  }
+
+  private restoreRemovedFocus(before: Element): void {
     const document = this.group.current?.ownerDocument
-    if (!before || before.isConnected || !document || document.activeElement !== document.body) return
-    if (before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
+    if (before.isConnected || !document || document.activeElement !== document.body) return
+    if (!this.props.imageViewer && before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
       const replacement = this.group.current?.querySelector<HTMLButtonElement>(
-        this.props.compactLive ? '.reveal-indicator__stop-all' : '.gm-audio-strip__stop-all',
+        this.props.compactLive || before.matches('.gm-audio-strip__stop-all')
+          ? '.reveal-indicator__stop-all' : '.gm-audio-strip__stop-all',
       )
       if (replacement) {
         replacement.focus({ preventScroll: true })
-        return
+        if (document.activeElement === replacement) return
       }
     }
     this.props.fallbackFocus()
   }
 
-  private handleIndicatorRemoval = (): void => {
-    if (!this.replacingFocus) this.props.fallbackFocus()
+  private handleControlRemoval = (): void => {
+    if (this.replacingFocus) return
+    const before = this.group.current?.ownerDocument.activeElement
+    // Either read can settle after the layout switch. Choose the surviving
+    // control after React has finished committing both sibling updates.
+    if (before) queueMicrotask(() => this.restoreRemovedFocus(before))
+  }
+
+  private audioRegionRef = (node: HTMLElement | null) => {
+    if (node) return () => {
+      if (node.contains(node.ownerDocument.activeElement)) this.handleControlRemoval()
+    }
   }
 
   render(): React.JSX.Element {
     const { compactLive, imageViewer, fallbackFocus } = this.props
     return <div ref={this.group} className="app-header__live" onClick={imageViewer ? fallbackFocus : undefined}>
-      <RevealIndicator fallbackFocus={this.handleIndicatorRemoval} compactLive={compactLive} imageOpen={imageViewer !== null} />
-      {!compactLive && !imageViewer && <LiveCueControls />}
+      <RevealIndicator fallbackFocus={this.handleControlRemoval} compactLive={compactLive} imageOpen={imageViewer !== null} />
+      {!compactLive && !imageViewer && <LiveCueControls ref={this.audioRegionRef} />}
     </div>
   }
 }

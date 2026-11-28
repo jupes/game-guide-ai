@@ -32,6 +32,7 @@ export interface AudioLiveSlot {
 }
 
 export interface AudioLiveStripProps {
+  ref?: React.Ref<HTMLElement>
   /** Nothing, one slot, or both (AUDIO-1). */
   slots: readonly AudioLiveSlot[]
   presence?: PresenceSummary
@@ -45,6 +46,7 @@ export interface AudioLiveStripProps {
 }
 
 export function AudioLiveStrip({
+  ref,
   slots,
   presence,
   connection = 'connected',
@@ -63,6 +65,7 @@ export function AudioLiveStrip({
 
   return (
     <section
+      ref={ref}
       className={classes}
       style={style}
       aria-label="Live table audio"
