@@ -262,11 +262,11 @@ def _session(
         )
 
 
-def _document(w: World, campaign: str) -> str:
+def _document(w: World, campaign: str, *, name: str = "Vashti") -> str:
     """A document with one sealed version, number 1."""
     with w.db.transaction() as unit:
         made = w.documents.create(
-            unit, campaign, doc_type=DocumentTypeId.NPC, type_version=1, data=dict(AN_NPC), author=Author.GM
+            unit, campaign, doc_type=DocumentTypeId.NPC, type_version=1, data=dict(AN_NPC, name=name), author=Author.GM
         )
     with w.db.transaction() as unit:
         w.documents.seal(unit, campaign, made.id)

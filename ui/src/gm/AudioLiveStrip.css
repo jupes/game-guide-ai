@@ -133,6 +133,7 @@
   background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
 }
 
+.gm-audio-strip:focus-visible,
 .gm-audio-strip :focus-visible {
   outline: 3px solid var(--md-sys-color-secondary);
   outline-offset: 2px;

@@ -14,8 +14,8 @@ import { AudioLiveStrip } from './AudioLiveStrip'
 import type { AudioLiveStripProps } from './AudioLiveStrip'
 import { PRESENCE_MIXED, PRESENCE_SETTLED, makeGuests, makeParticipant } from './audioFixtures'
 
-const AMBIENCE = { slot: 'ambience', title: 'Tidewarden Chant', loop: true } as const
-const ONE_SHOT = { slot: 'one_shot', title: 'Thunderclap', loop: false } as const
+const AMBIENCE = { slot: 'ambience', cueId: 'cue_chant', title: 'Tidewarden Chant', loop: true } as const
+const ONE_SHOT = { slot: 'one_shot', cueId: 'cue_thunder', title: 'Thunderclap', loop: false } as const
 
 function setup(overrides: Partial<AudioLiveStripProps> = {}) {
   const onStopAll = vi.fn()
@@ -52,7 +52,7 @@ describe('the two slots (AUDIO-1)', () => {
   })
 
   it('says an ambience plays once when its loop is off (AUDIO-3)', () => {
-    setup({ slots: [{ slot: 'ambience', title: 'Tidewarden Chant', loop: false }] })
+    setup({ slots: [{ ...AMBIENCE, loop: false }] })
     expect(screen.getByText('Ambience · plays once')).toBeInTheDocument()
   })
 
@@ -114,7 +114,35 @@ describe('Stop all (AUDIO-9)', () => {
     )
 
     await user.click(screen.getByRole('button', { name: 'Stop Thunderclap' }))
-    expect(onStopSlot).toHaveBeenCalledWith('one_shot')
+    expect(onStopSlot).toHaveBeenCalledWith('one_shot', ONE_SHOT.cueId)
+  })
+
+  it('keeps focus through a rename, and gives a same-title replacement its own named Stop', async () => {
+    const user = userEvent.setup()
+    const onStopSlot = vi.fn(), onStopAll = vi.fn()
+    const props = { onStopSlot, onStopAll }
+    const { rerender } = render(<AudioLiveStrip {...props} slots={[AMBIENCE]} />)
+    const original = screen.getByRole('button', { name: 'Stop Tidewarden Chant' })
+    original.focus()
+    const renamed = { ...AMBIENCE, title: 'Harbour rain' }
+    rerender(<AudioLiveStrip {...props} slots={[renamed]} />)
+    expect(screen.getByRole('button', { name: 'Stop Harbour rain' })).toBe(original)
+    expect(original).toHaveFocus()
+
+    const replacement = { ...renamed, cueId: 'cue_rain' }
+    rerender(<AudioLiveStrip {...props} slots={[replacement]} />)
+    expect(original).not.toBeInTheDocument()
+    const region = screen.getByRole('region', { name: 'Live table audio' })
+    expect(region).toHaveAttribute('tabindex', '-1')
+    region.focus()
+    await user.keyboard('{Enter}')
+    expect(onStopAll).not.toHaveBeenCalled()
+    expect(onStopSlot).not.toHaveBeenCalled()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Stop Harbour rain' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onStopSlot).toHaveBeenCalledWith('ambience', replacement.cueId)
+    expect(onStopAll).not.toHaveBeenCalled()
   })
 
   it('shows no per-slot Stop by default', () => {

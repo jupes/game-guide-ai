@@ -48,6 +48,7 @@
   cursor: pointer;
 }
 
+.reveal-indicator:focus-visible,
 .reveal-indicator__summary:focus-visible,
 .reveal-indicator__button:focus-visible {
   outline: 3px solid var(--md-sys-color-secondary);

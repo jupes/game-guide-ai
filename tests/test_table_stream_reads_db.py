@@ -336,15 +336,15 @@ def test_every_listener_receives_only_opaque_wakeups_after_commit(dsn: str) -> N
         received([(SESSION_WAKEUP_CHANNEL, session.id)])
 
 
-def _ready_ambience(dsn, campaign, owner):
-    asset = _asset_row("audio", "ready", campaign_id=campaign)
+def _ready_ambience(dsn, campaign, owner, *, asset_number: int = 1, title: str = "Secret encounter"):
+    asset = _asset_row("audio", "ready", n=asset_number, campaign_id=campaign)
     cue = ident.new_id(ident.CUE)
     with connect(dsn) as conn:
         _insert_asset(conn, asset)
         conn.execute(
             "INSERT INTO campaign.audio_cues (id, campaign_id, asset_id, created_by, command_id, title, kind, "
-            "created_at, updated_at) VALUES (%s,%s,%s,%s,%s,'Secret encounter','ambience',now(),now())",
-            (cue, campaign, asset["id"], owner, _command()),
+            "created_at, updated_at) VALUES (%s,%s,%s,%s,%s,%s,'ambience',now(),now())",
+            (cue, campaign, asset["id"], owner, _command(), title),
         )
     return asset, cue
 

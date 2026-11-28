@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode, type Ref } from 'react'
+import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode, type Ref, type RefCallback } from 'react'
 import { notifyUnauthorized } from '../api'
 import { AudioSettingsAnswerSchema, CONTRACT_VERSION, GmEventSchema, type CuePlayRequest, type CueStopRequest } from '../gm/contracts'
 import { AudioLiveStrip } from '../gm/AudioLiveStrip'
@@ -308,16 +308,15 @@ export function useCuePlayback() {
   return { playback, ...state }
 }
 
-export function LiveCueControls({ ref }: { ref?: Ref<HTMLElement> }) {
+export function LiveCueControls({ ref, namedItemRef }: { ref?: Ref<HTMLElement>; namedItemRef?: RefCallback<HTMLElement> }) {
   const { playback, frames, connected, stopError, presence } = useCuePlayback()
   if (!playback) return null
-  const slots = frames.flatMap(({ slot, playing }) => playing ? [{ slot, title: playing.title, loop: playing.loop }] : [])
+  const slots = frames.flatMap(({ slot, playing }) => playing
+    ? [{ slot, cueId: playing.cue_id, title: playing.title, loop: playing.loop }] : [])
   return <>
-    <AudioLiveStrip ref={ref} slots={slots} presence={presence ?? undefined} connection={connected ? 'connected' : 'reconnecting'}
-      onStopSlot={(slot) => {
-        const playing = frames.find((frame) => frame.slot === slot)?.playing
-        if (playing) void playback.stop(playing.cue_id)
-      }}
+    <AudioLiveStrip ref={ref} namedItemRef={namedItemRef} slots={slots} presence={presence ?? undefined}
+      connection={connected ? 'connected' : 'reconnecting'}
+      onStopSlot={(_slot, cueId) => { void playback.stop(cueId) }}
       onStopAll={() => void playback.stop(null)} />
     {stopError && <p role="alert">{stopError}</p>}
   </>

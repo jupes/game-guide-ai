@@ -7,12 +7,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { BRANN, liveFixture } from '../gm/revealFixtures'
+import { BRANN, FIXTURE_SESSION_ID, liveFixture, pictureFixture } from '../gm/revealFixtures'
 import {
   defaultWorkbenchRoute, flush, live, mountSelected, mountWorkbench, revealPicture, run, seatBody,
   type Call, type Route,
 } from '../testing/workbenchHarness'
 import { RevealIndicator } from './RevealIndicator'
+import * as cuePlayback from './cuePlayback'
 
 const DOC = 'doc_a'
 const OTHER = 'doc_b'
@@ -38,6 +39,17 @@ const withPicture = (picture: unknown, stop: { status: number; body?: unknown } 
   }
 
 const indicator = (): HTMLElement => screen.getByRole('group', { name: 'What the table sees' })
+
+function namedItems() {
+  const items = new Set<HTMLElement>()
+  const ref = (node: HTMLElement | null) => {
+    if (node) {
+      items.add(node)
+      return () => { items.delete(node) }
+    }
+  }
+  return { items, ref }
+}
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -74,6 +86,7 @@ describe('when it is shown', () => {
     const { server } = await mountSelected(() => <RevealIndicator />, { route })
     await waitFor(() => expect(live.reveals.status).toBe('unknown'))
     const group = indicator()
+    expect(group).toHaveAttribute('tabindex', '-1')
     expect(within(group).getByText('Reveal state unknown — reconnecting')).toBeInTheDocument()
     expect(within(group).queryByRole('button', { name: /^Revealed/ })).toBeNull()
     await userEvent.setup().click(within(group).getByRole('button', { name: 'Stop all' }))
@@ -83,6 +96,31 @@ describe('when it is shown', () => {
 })
 
 describe('the summary (REVEAL-14)', () => {
+  it('observes the focused summary leaving when a live picture becomes unknown', async () => {
+    let unavailable = false
+    const detach = vi.fn()
+    const observe = (node: HTMLElement | null) => {
+      if (node) return () => { detach(node, node.ownerDocument.activeElement) }
+    }
+    await mountSelected(() => <RevealIndicator namedItemRef={observe} />, {
+      route: call => unavailable && isRevealGet(call) ? { status: 503 } : withPicture(one)(call),
+    })
+    const toggle = await screen.findByRole('button', { name: /^Revealed/ })
+    const group = indicator()
+    const user = userEvent.setup()
+    await user.click(toggle)
+    await user.keyboard('{Escape}')
+    expect(toggle).toHaveFocus()
+    expect(detach).not.toHaveBeenCalledWith(toggle, expect.anything())
+
+    unavailable = true
+    await run(() => live.reveals.refresh())
+    expect(toggle).not.toBeInTheDocument()
+    expect(detach).toHaveBeenCalledWith(toggle, toggle)
+    expect(indicator()).toBe(group)
+    expect(within(group).getByText('Reveal state unknown — reconnecting')).toBeVisible()
+  })
+
   it('names the first live document by title and who sees it', async () => {
     await mountSelected(() => <RevealIndicator />, { route: withPicture(one) })
     await waitFor(() => expect(live.reveals.titles.get(DOC)).toBe('Ondrey'))
@@ -99,6 +137,41 @@ describe('the summary (REVEAL-14)', () => {
     await waitFor(() => expect(within(list).getByText('Brannoch (Brann)')).toBeInTheDocument())
     expect(within(list).getByText('Ondrey (table)')).toBeInTheDocument()
   })
+})
+
+it('replaces a compact cue row when another cue of the same name occupies its slot', async () => {
+  const playback = new cuePlayback.CuePlayback('cmp_A', FIXTURE_SESSION_ID)
+  const stop = vi.spyOn(playback, 'stop').mockResolvedValue()
+  const audio = vi.spyOn(cuePlayback, 'useCuePlayback')
+  const setCue = (id: string, seq: number) => audio.mockReturnValue({ ...playback.snapshot(), playback, connected: true,
+    frames: [{ schema_version: 1, event: 'audio', slot: 'ambience', session_id: FIXTURE_SESSION_ID, gen: 1,
+      audio_epoch: 1, seq, playing: { cue_id: id, title: 'Rain', loop: true, start_offset_ms: 0,
+        duration_ms: 20000, started_at: '2026-11-27T19:00:00Z' } }],
+  })
+  setCue('cue_old', 1)
+  const { items, ref } = namedItems()
+  const table = liveFixture(DOC, ['name', 'voice'])
+  await mountSelected(() => <RevealIndicator compactLive namedItemRef={ref} />, { route: withPicture(revealPicture({ table })) })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '2 live' }))
+  const original = screen.getByRole('button', { name: 'Stop Rain' })
+  const originalRow = original.closest('li')!
+  const reveal = await screen.findByRole('button', { name: 'Stop showing Ondrey' })
+  expect(items.has(originalRow)).toBe(true)
+  expect(items.has(reveal.closest('li')!)).toBe(true)
+
+  original.focus()
+  setCue('cue_new', 2)
+  act(() => live.revealSink!.begin().apply(pictureFixture({ epoch: 4, table })))
+  const replacement = screen.getByRole('button', { name: 'Stop Rain' })
+  expect(original).not.toBeInTheDocument()
+  expect(replacement).not.toHaveFocus()
+  expect(items.has(originalRow)).toBe(false)
+  expect(items.has(replacement.closest('li')!)).toBe(true)
+  expect(reveal).toBeInTheDocument()
+  expect(stop).not.toHaveBeenCalled()
+  await user.click(replacement)
+  expect(stop).toHaveBeenCalledExactlyOnceWith('cue_new')
 })
 
 describe('Stop (X-3): always separate, never confirmed by a dialog', () => {
@@ -247,6 +320,28 @@ describe('REVEAL-8: an earlier version', () => {
     await waitFor(() => expect(live.reveals.titles.size).toBe(1))
     expect(within(indicator()).queryByText('Table is seeing an earlier version')).toBeNull()
     expect(within(indicator()).queryByRole('button', { name: 'Update…' })).toBeNull()
+  })
+
+  it('removes the old Update control when a peer changes which document needs updating', async () => {
+    const { items, ref } = namedItems()
+    const document = liveFixture(DOC, ['name'], { stale_text: true })
+    const other = liveFixture(OTHER, ['name'], { stale_text: true })
+    const participants = { [BRANN.participant_id]: other }
+    await mountSelected(() => <RevealIndicator namedItemRef={ref} />,
+      { route: withPicture(revealPicture({ table: document, participants })) })
+    const first = await screen.findByRole('button', { name: 'Update…' })
+    first.focus()
+    expect(items.has(first)).toBe(true)
+
+    act(() => live.revealSink!.begin().apply(pictureFixture({ epoch: 4, table: { ...document, stale_text: false }, participants })))
+    const next = screen.getByRole('button', { name: 'Update…' })
+    expect(first).not.toBeInTheDocument()
+    expect(items.has(first)).toBe(false)
+    expect(items.has(next)).toBe(true)
+    expect(next).not.toHaveFocus()
+    expect(live.reveals.sheet).toBeNull()
+    await userEvent.setup().click(next)
+    expect(live.reveals.sheet).toEqual({ documentId: OTHER })
   })
 })
 

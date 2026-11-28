@@ -29,11 +29,12 @@ import './RevealIndicator.css'
 export interface RevealIndicatorProps {
   readonly compactLive?: boolean
   readonly imageOpen?: boolean
+  readonly namedItemRef?: React.RefCallback<HTMLElement>
   /** Where focus goes when the indicator goes away while it holds focus (the last Stop was pressed). */
   readonly fallbackFocus?: () => void
 }
 
-export function RevealIndicator({ fallbackFocus, compactLive = false, imageOpen = false }: RevealIndicatorProps): React.JSX.Element | null {
+export function RevealIndicator({ fallbackFocus, namedItemRef, compactLive = false, imageOpen = false }: RevealIndicatorProps): React.JSX.Element | null {
   const audio = useCuePlayback()
   const reveals = useReveals()
   const projections = React.useMemo(
@@ -46,7 +47,7 @@ export function RevealIndicator({ fallbackFocus, compactLive = false, imageOpen 
   const unresolvedStop = reveals.stopping.size > 0 || (audioInIndicator && audio.pendingStops > 0)
   if (!audioVisible && !unknown && !unresolvedStop && (reveals.status !== 'live' || projections.length === 0)) return null
   return <IndicatorBody projections={projections} unknown={unknown} fallbackFocus={fallbackFocus}
-    imageOpen={imageOpen} audio={audioInIndicator ? audio : null} />
+    imageOpen={imageOpen} audio={audioInIndicator ? audio : null} namedItemRef={namedItemRef} />
 }
 
 interface IndicatorBodyProps {
@@ -55,9 +56,10 @@ interface IndicatorBodyProps {
   readonly unknown: boolean
   readonly imageOpen: boolean
   readonly fallbackFocus: (() => void) | undefined
+  readonly namedItemRef: RevealIndicatorProps['namedItemRef']
 }
 
-function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }: IndicatorBodyProps): React.JSX.Element {
+function IndicatorBody({ projections, unknown, fallbackFocus, namedItemRef, audio, imageOpen }: IndicatorBodyProps): React.JSX.Element {
   const reveals = useReveals()
   const { setMode } = useAppNav()
   const inGm = useWorkbenchActive()
@@ -66,6 +68,14 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
   const listId = React.useId()
   const rootRef = React.useRef<HTMLDivElement>(null)
   const toggleRef = React.useRef<HTMLButtonElement>(null)
+  const bindToggle = React.useCallback((node: HTMLButtonElement | null) => {
+    toggleRef.current = node
+    const detach = namedItemRef?.(node)
+    if (detach) return () => {
+      toggleRef.current = null
+      detach()
+    }
+  }, [namedItemRef])
   const fallbackRef = React.useRef(fallbackFocus)
   React.useLayoutEffect(() => {
     fallbackRef.current = fallbackFocus
@@ -139,6 +149,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
       ref={rootRef}
       className="reveal-indicator"
       role="group"
+      tabIndex={-1}
       aria-label={combined ? 'Live at the table' : REVEAL_COPY.indicatorLabel}
       data-state={unknown ? 'unknown' : 'live'}
       data-mode={inGm && !imageOpen ? undefined : 'stop-only'}
@@ -148,7 +159,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
         <span className="reveal-indicator__text">{unknown ? REVEAL_COPY.indicatorUnknown : liveSummary}</span>
       ) : (
         <button
-          ref={toggleRef}
+          ref={bindToggle}
           type="button"
           className="reveal-indicator__summary"
           aria-expanded={open}
@@ -167,6 +178,8 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
       )}
       {!combined && !unknown && stale !== undefined && inGm && !imageOpen && (
         <button
+          key={stale.documentId}
+          ref={namedItemRef}
           type="button"
           className="reveal-indicator__button"
           onClick={(event) => openSheet(stale.documentId, event.currentTarget)}
@@ -195,7 +208,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
         <ul id={listId} className="reveal-indicator__list" aria-label={combined ? 'Live reveals and sounds' : REVEAL_COPY.indicatorListLabel}>
           {audio?.presence && cues.length > 0 && <li className="reveal-indicator__row">{presenceSentence(audio.presence)}</li>}
           {cues.map((cue) => (
-            <li key={cue.slot} className="reveal-indicator__row">
+            <li key={`${cue.slot}:${cue.cue_id}`} ref={namedItemRef} className="reveal-indicator__row">
               <span className="reveal-indicator__open">{cue.title} · {kindSummary(cue.slot, cue.loop)}</span>
               <button type="button" className="reveal-indicator__button reveal-indicator__button--stop"
                 aria-label={`Stop ${cue.title}`} onClick={() => {
@@ -205,7 +218,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
             </li>
           ))}
           {projections.map((entry) => (
-            <li key={entry.documentId} className="reveal-indicator__row">
+            <li key={entry.documentId} ref={namedItemRef} className="reveal-indicator__row">
               {imageOpen ? <span className="reveal-indicator__open">{`${entry.title} (${entry.who})`}</span> : <button
                 type="button"
                 className="reveal-indicator__button reveal-indicator__open"
