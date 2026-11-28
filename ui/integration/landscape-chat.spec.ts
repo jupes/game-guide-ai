@@ -10,7 +10,7 @@ function fixture(name: string) {
   return value
 }
 
-async function prepareThread(request: APIRequestContext, origin: string, campaign: string, documentId: string) {
+async function prepareThread(request: APIRequestContext, origin: string, campaign: string, alt = 'Floor plan of the Tidepool Archive') {
   const headers = { Origin: origin }
   const base = `${origin}/campaigns/${campaign}`
   const post = async (path: string, data: object) => {
@@ -22,20 +22,28 @@ async function prepareThread(request: APIRequestContext, origin: string, campaig
   const image = readFileSync(fileURLToPath(new URL('./fixtures/tidepool-archive.png', import.meta.url)))
   const { asset_id } = await post(base + '/assets/attachment-intents', {
     campaign_id: campaign, command_id: randomBytes(16).toString('base64url'), kind: 'image',
-    media_type: 'image/png', size_bytes: image.length, alt: 'Floor plan of the Tidepool Archive',
+    media_type: 'image/png', size_bytes: image.length, alt,
   })
   const asset = `${base}/assets/${asset_id}`
   const upload = await request.put(asset + '/bytes', { headers: { ...headers, 'Content-Type': 'image/png' }, data: image })
   expect(upload.status()).toBe(200)
   for (const use of ['map', 'portrait']) await post(asset + '/attach', { conversation_id, use })
+  return conversation_id as string
+}
+
+async function shareDocument(request: APIRequestContext, origin: string, campaign: string, documentId: string) {
+  const base = `${origin}/campaigns/${campaign}`
   const current = await request.get(base + '/table-session')
   const { session } = TableSessionAnswerSchema.parse(await current.json())
   if (session?.state !== 'live') throw new Error('Expected the media fixture to have a live table')
-  await post(base + '/reveals', {
-    command_id: randomBytes(16).toString('base64url'), document_id: documentId, session_id: session.session_id,
-    reveal_epoch: session.reveal_epoch, version: 1, mask: ['name'], audience: { kind: 'table' },
+  const shared = await request.post(base + '/reveals', {
+    headers: { Origin: origin },
+    data: {
+      schema_version: 1, command_id: randomBytes(16).toString('base64url'), document_id: documentId,
+      session_id: session.session_id, reveal_epoch: session.reveal_epoch, version: 1, mask: ['name'], audience: { kind: 'table' },
+    },
   })
-  return conversation_id as string
+  expect(shared.status(), await shared.text()).toBe(200)
 }
 
 function touchPoint(control: Locator, whole = false) {
@@ -57,15 +65,17 @@ async function tap(page: Page, control: Locator, whole = false) {
 async function openChat(page: Page, width: number, height: number) {
   const origin = fixture('PLAYER_URL'), campaign = fixture('MEDIA_CAMPAIGN'), documentId = fixture('MEDIA_PUBLIC_DOCUMENT')
   await page.context().addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
-  const thread = await prepareThread(page.request, origin, campaign, documentId)
+  const thread = await prepareThread(page.request, origin, campaign)
+  await shareDocument(page.request, origin, campaign, documentId)
   await page.setViewportSize({ width, height })
   await page.goto(`${origin}/workspace#campaign=${campaign}&conversation=${thread}&document=${documentId}`)
   await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
-  await tap(page, page.getByRole('button', { name: 'Chat', exact: true }))
-  const feed = page.getByRole('region', { name: 'Conversation' })
-  await expect(feed.getByRole('button', { name: 'Expand image' })).toHaveCount(2)
   const stop = page.locator('.app-header .reveal-indicator').getByRole('button', { name: /^Stop all(?: \(\d+\))?$/ })
   await expect(stop).toBeVisible()
+  await expect(page.locator('.app-header .reveal-indicator').getByRole('button', { name: '1 live' })).toBeVisible()
+  await page.getByRole('button', { name: 'Chat', exact: true }).tap()
+  const feed = page.getByRole('region', { name: 'Conversation' })
+  await expect(feed.getByRole('button', { name: 'Expand image' })).toHaveCount(2)
   return { origin, campaign, feed, stop }
 }
 
@@ -154,6 +164,19 @@ for (const viewport of [{ width: 667, height: 375 }, { width: 844, height: 390 }
       await tap(page, share, true)
       await expect(page.getByRole('textbox', { name: 'Table address' })).toHaveValue(
         `${origin}/table?campaign_id=${campaign}`)
+      if (viewport.width === 667) {
+        const session = page.locator('.workspace-shell__session')
+        await expect(session.getByRole('switch', { name: 'Table audio' })).toBeChecked()
+        await session.getByRole('button', { name: 'Show QR code' }).tap()
+        const qr = session.getByRole('img', { name: 'QR code for the player table' })
+        await expect(qr).toBeVisible()
+        await session.evaluate(el => { el.scrollTop = el.scrollHeight })
+        await expect.poll(() => qr.evaluate(el => {
+          const { left, top, right, bottom } = el.getBoundingClientRect()
+          return [left + 1, right - 1].every(x => [top + 1, bottom - 1].every(y =>
+            el.contains(document.elementFromPoint(x, y))))
+        })).toBe(true)
+      }
       await tap(page, share)
       await expect(message).toHaveValue(draft)
       const stopped = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/reveals/stop'))
@@ -183,4 +206,40 @@ test('a GM can read, compose, share the address and stop on a compact portrait p
   const stopped = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/reveals/stop'))
   await tap(page, stop, true)
   expect((await stopped).status()).toBe(200)
+})
+
+test('switching conversations opens the newest turn after reading earlier in the previous conversation', async ({ page }) => {
+  const { origin, campaign, feed, stop } = await openChat(page, 667, 375)
+  const stopped = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/reveals/stop'))
+  await stop.tap()
+  expect((await stopped).ok()).toBe(true)
+  const secondImage = 'Harbour entrance at low tide'
+  const second = await prepareThread(page.request, origin, campaign, secondImage)
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  await feed.focus()
+  await page.keyboard.press('Home')
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
+  await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
+  const chat = page.getByRole('button', { name: 'Chat', exact: true })
+  await chat.tap()
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+
+  // Follow the other conversation's supported workspace link in the same document.
+  const target = new URL(page.url())
+  const params = new URLSearchParams(target.hash.slice(1))
+  params.set('conversation', second)
+  target.hash = params.toString()
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin)
+  const read = page.waitForResponse(r => r.url().endsWith(`/conversations/${second}/timeline`))
+  await page.goto(target.href)
+  expect((await read).ok()).toBe(true)
+  await chat.tap()
+  await expect(feed.getByRole('img', { name: secondImage })).toHaveCount(2)
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin)
+  await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(3)
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeHidden()
 })

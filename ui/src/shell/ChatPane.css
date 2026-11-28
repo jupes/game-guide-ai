@@ -59,11 +59,59 @@
   }
 
   .gm-composer__tools > * { flex: none; }
-  .gm-composer__menu { order: -1; }
+  .gm-composer__tools > .gm-composer__menu {
+    order: -1;
+    display: flex;
+    flex-direction: column;
+    max-block-size: 100%;
+    box-sizing: border-box;
+  }
+  .gm-composer__menu .gm-slash-menu__list { min-block-size: 0; }
   .gm-composer__row { flex: none; }
+}
 
-  /* Open More in this scrollable column. An absolute popup above the rail
-     would be clipped by the scrollport containing the tools. */
+/* When zoom or a keyboard leaves too little width for adjacent panes, keep the
+   text field visible and give the secondary controls a real touch scrollport. */
+@container workbench-chat (height <= 16rem) and (width < 448px) {
+  .chat-pane { gap: var(--aether-space-1); overflow-y: auto; overscroll-behavior: contain; }
+  .chat-pane > .chat-pane__exchanges { flex: 1 0 72px; }
+  .chat-pane__utilities {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--aether-space-1);
+    max-block-size: max(var(--aether-touch-min), 30cqh);
+    overflow: auto;
+  }
+  .chat-pane__utilities > * { flex: none; max-inline-size: 100%; }
+  .chat-pane__utilities .chat-pane__jump { margin: 0; }
+  .chat-pane__utilities .chat-pane__toolbar { margin-inline-start: auto; }
+  .chat-pane > .gm-composer { display: contents; }
+  .gm-composer__row, .chat-pane__composer {
+    position: sticky;
+    inset-block-end: 0;
+    background: var(--md-sys-color-surface);
+  }
+  .gm-composer__menu {
+    position: sticky;
+    inset-block-end: calc(max(var(--aether-touch-min), 35cqh) + var(--aether-space-2));
+    z-index: var(--aether-z-sticky);
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    max-block-size: min(40dvh, calc(100cqh - max(var(--aether-touch-min), 35cqh) - var(--aether-space-2)));
+    box-sizing: border-box;
+  }
+  .gm-composer__menu .gm-slash-menu__list { min-block-size: 0; }
+}
+
+@container workbench-chat (height <= 16rem) {
+  /* The listbox is already named Tools. Keep the available space for its
+     options and scroll those options when the active command changes. */
+  .gm-composer__menu .gm-slash-menu__heading { display: none; }
+
+  /* More opens into the scrollable tools. An absolute popup above the rail
+     would be clipped by its scrollport. */
   .gm-tool-rail__row:has([role='menu']) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -76,22 +124,6 @@
     min-inline-size: 0;
   }
 
-}
-
-/* When zoom or a keyboard leaves too little width for adjacent panes, keep the
-   text field visible and give the secondary controls a real touch scrollport. */
-@container workbench-chat (height <= 16rem) and (width < 448px) {
-  .chat-pane { overflow-y: auto; overscroll-behavior: contain; }
-  .chat-pane > .chat-pane__exchanges { flex: 1 0 clamp(72px, 50cqh, 7rem); }
-  .chat-pane > .gm-composer { display: contents; }
-  .gm-composer__row, .chat-pane__composer {
-    position: sticky;
-    inset-block-end: 0;
-    background: var(--md-sys-color-surface);
-  }
-}
-
-@container workbench-chat (height <= 16rem) {
   .chat-pane textarea {
     min-block-size: var(--aether-touch-min);
     max-block-size: max(var(--aether-touch-min), 35cqh);

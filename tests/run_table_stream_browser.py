@@ -189,7 +189,8 @@ def main() -> None:
                 [bun, "run", "test:e2e", "--config", "playwright.table-stream.config.ts"],
                 cwd=ROOT / "ui",
                 check=True,
-                timeout=80,
+                # Both phone profiles run their scenarios serially against one fixture.
+                timeout=120,
                 env=env
                 | {
                     "TABLE_BROWSER_ENGINE": args.browser,

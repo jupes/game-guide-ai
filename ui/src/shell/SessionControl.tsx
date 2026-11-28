@@ -119,6 +119,7 @@ export function SessionControl({ value, announce }: SessionControlProps): React.
             <p className="session-control__text">{text}</p>
             {endedAt !== null && <p className="session-control__detail">{lastEnded(clock(endedAt))}</p>}
           </div>
+          {live && <TableAudioSetting />}
           <div className="session-control__actions">
             {offerStart && <Button onClick={() => void run(session.start)}>{START}</Button>}
             {problem !== null && RETRYABLE.has(problem.kind) && (
@@ -135,7 +136,6 @@ export function SessionControl({ value, announce }: SessionControlProps): React.
           {liveSession !== null && pending !== 'end' && (
             <TableAddressShare key={liveSession.sessionId} campaignId={liveSession.campaignId} announce={say} />
           )}
-          {live && <TableAudioSetting />}
         </div>
       )}
       {announce === undefined && (
