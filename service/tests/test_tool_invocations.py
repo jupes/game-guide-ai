@@ -19,6 +19,8 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.tracers.context import collect_runs
 
 from service import tool_invocations
 from service.app import ERROR_STATUS, normalize_llm_error
@@ -206,6 +208,17 @@ def test_a_call_with_no_time_left_never_reaches_the_provider() -> None:
         ctx.client().invoke("a prompt")
     assert recorder.timeouts == []
     assert failure_for(OutOfTime()).code is ErrorCode.PROVIDER_TIMEOUT
+
+
+def test_workbench_model_call_keeps_the_brief_out_of_ambient_tracing() -> None:
+    model = FakeListChatModel(responses=["a fictional tavern"])
+    ctx = ExecutionContext(_admission(), clock=lambda: T0, factory=_Factory(model), probe=lambda: None)
+    with collect_runs() as recorder:
+        reply = ctx.client().invoke("synthetic campaign brief", config=ctx.run_config())
+        assert reply.content == "a fictional tavern"
+        assert recorder.traced_runs == []
+        model.invoke("collector control")
+        assert len(recorder.traced_runs) == 1
 
 
 def test_an_alias_off_the_allowlist_is_refused_before_any_client_is_built(monkeypatch: pytest.MonkeyPatch) -> None:

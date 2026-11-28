@@ -1,30 +1,61 @@
-"""
-Env-gated Langfuse tracing for the RAG graph (ziw.2 / CP3).
-
-Tracing is **off by default** — `build_trace_config` returns an empty config unless
-`RAG_TRACING` is truthy, so the test suite and CI never emit traces or require live
-Langfuse keys. When enabled, it attaches a Langfuse LangChain `CallbackHandler` plus
-per-request metadata (`model`, `service_version`, `mode`) to the graph run; the
-generate node forwards the same config to `ChatOpenAI` so the LLM call emits a
-token/cost span. Credentials are read from the environment (`LANGFUSE_PUBLIC_KEY` /
-`LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL`) by the handler itself.
-"""
+"""Request-local tracing policy for the private graph and local answer evaluation."""
 
 from __future__ import annotations
 
 import logging
 import os
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
+_local_eval = ContextVar("local_answer_evaluation", default=False)
 
 
 def tracing_enabled() -> bool:
     """True when RAG_TRACING is set to a truthy value (off by default)."""
     return os.environ.get("RAG_TRACING", "").strip().lower() in _TRUTHY
+
+
+@contextmanager
+def local_evaluation_tracing(*, has_score_client: bool) -> Iterator[None]:
+    """Mark only the local evaluator's answer call as eligible for content tracing."""
+    token = _local_eval.set(has_score_client)
+    try:
+        yield
+    finally:
+        _local_eval.reset(token)
+
+
+@contextmanager
+def private_model_tracing() -> Iterator[None]:
+    """Detach inherited SDK recorders while preserving turn metering and other contexts."""
+    from langchain_core.globals import get_debug
+    from langchain_core.runnables.config import var_child_runnable_config
+    from langchain_core.tracers.context import run_collector_var, tracing_v2_callback_var
+    from langsmith import tracing_context
+
+    # LangChain adds a console callback to every run in process-wide debug mode.
+    # It cannot be disabled inside a single request without affecting other callers.
+    if get_debug():
+        message = "Disable LangChain process-wide debug with set_debug(False) before model calls."
+        logger.error(message)
+        raise RuntimeError(message)
+
+    with tracing_context(enabled=False, parent=False):
+        callbacks = var_child_runnable_config.set(None)
+        tracer = tracing_v2_callback_var.set(None)
+        collector = run_collector_var.set(None)
+        try:
+            yield
+        finally:
+            run_collector_var.reset(collector)
+            tracing_v2_callback_var.reset(tracer)
+            var_child_runnable_config.reset(callbacks)
 
 
 _VERSION_CACHE: str | None = None
@@ -64,11 +95,9 @@ def trace_metadata(*, model: str, mode: str, version: str | None = None) -> dict
 
 
 def build_trace_config(*, model: str, mode: str, version: str | None = None) -> dict[str, Any]:
-    """A LangChain RunnableConfig with Langfuse callbacks + metadata when tracing is
-    enabled; otherwise `{}` (the default — no callbacks, so graph.invoke is untraced
-    and offline). Degrades to metadata-only if langfuse is unavailable rather than
-    breaking a request."""
-    if not tracing_enabled():
+    """Attach a content-bearing callback only for explicitly opted-in local evaluation."""
+    if (not _local_eval.get() or "K_SERVICE" in os.environ or not tracing_enabled()
+            or os.environ.get("RAG_TRACE_FULL_CONTENT", "").strip().lower() not in _TRUTHY):
         return {}
     config: dict[str, Any] = {"metadata": trace_metadata(model=model, mode=mode, version=version)}
     try:
@@ -76,10 +105,5 @@ def build_trace_config(*, model: str, mode: str, version: str | None = None) -> 
 
         config["callbacks"] = [CallbackHandler()]
     except Exception:
-        # langfuse missing/misconfigured: keep serving, just without live traces —
-        # but log it, so an enabled-but-silent trace gap is diagnosable (not lost).
-        logger.warning(
-            "RAG_TRACING is on but Langfuse is unavailable; serving without traces.",
-            exc_info=True,
-        )
+        logger.warning("Local evaluation content tracing is unavailable.")
     return config

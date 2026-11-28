@@ -18,7 +18,7 @@ Out-of-corpus questions are refused, not hallucinated. Beyond chat it persists
 | `models.py` | Pydantic request/response contract (mirrored by `ui/src/api.ts`). Home of the canonical `REFUSAL` string. |
 | `history.py` | `MessageStore` protocol + Postgres/in-memory impls — `chat.messages` / `chat.attachments` in the same DB as the corpus; goes through the bounded connection gate (`db.py`). |
 | `attachments.py` | Pure text extraction for uploaded files (`.txt`/`.md` decode, `.pdf` via PyMuPDF) + `cap_text`. Deliberately separate from `ingestion/extract*.py` (those are whole-book, path-based). |
-| `tracing.py` | Env-gated Langfuse tracing (`RAG_TRACING`, off by default) — node-level trace + token/cost span per request. |
+| `tracing.py` | Keeps ordinary graph calls private. Local synthetic answer evals can enable node-level Langfuse spans. |
 
 Retrieval logic itself lives in `ingestion/retrieval.py` (`RagRetriever`) and is shared
 with the evals; mode→scope mapping is `ingestion/scope.py`. Tuning knobs live in the
@@ -119,7 +119,7 @@ Attachment **metadata** only (extracted text never leaves the server); health + 
 | `429` | Auth attempt budget exhausted for this account or source — carries `Retry-After` and `X-Auth-Throttled: 1`. That header marks the response as *ours*: Cloud Run also returns 429 when no instance is available, and nothing else distinguishes them |
 | `502` | Generation's LLM upstream failed (timeout, connection, 5xx, credentials, quota) — retryable where the body says so. Never an embedding failure: that is a `503` |
 | `503` | Retrieval backend (vector search, chunk fetch, the GM secondary corpus), embedding (a missing `OPENAI_API_KEY`, or any embeddings API failure except an invalid request), store or auth unavailable, the conversation routing store (strategy binding) unavailable, `SESSION_SECRET` unusable, or hashing capacity exhausted. A reranker failure is not an error: the answer keeps the vector order |
-| `500` | Bug in our code (full traceback logged) |
+| `500` | Internal error. The chat handler logs the mode and a fixed failure message. |
 
 History writes are **best-effort by design**: a failed persist logs a warning and never
 fails an answer. Authorization is the opposite — it **fails closed**: an ownership lookup
@@ -220,7 +220,13 @@ fails CI if either front end is missing one; see also the proxy invariant in
 | `RAG_ATTACHMENT_MAX_BYTES` | `2000000` | max decoded upload size |
 | `RAG_ATTACHMENT_MAX_CHARS` | `6000` | max attachment chars injected into the prompt |
 | `RAG_RERANK` | `0` | gated cross-encoder rerank (needs `pip install '.[rerank]'`) |
-| `RAG_TRACING` | `0` | Langfuse tracing (`LANGFUSE_PUBLIC_KEY`/`SECRET_KEY`/`BASE_URL` when on) |
+| `RAG_TRACING` | `0` | Send bounded service and browser metrics to Langfuse with `LANGFUSE_*` credentials. Provider-attempt accounting runs independently. |
+| `RAG_TRACE_FULL_CONTENT` | `0` | Allow full graph spans for synthetic data in the local answer eval. Requires `RAG_TRACING=1`, the eval's Langfuse client and an absent `K_SERVICE`. |
+
+Unset the retired LangChain V1 variables `LANGCHAIN_TRACING` and `LANGCHAIN_HANDLER`.
+The SDK rejects its V1 configuration when a private call disables V2 tracing. When embedding
+the service in Python, leave LangChain's process-wide console debugging off. Use the local
+answer-eval switch above to inspect synthetic graph inputs and outputs.
 
 ## Tests
 

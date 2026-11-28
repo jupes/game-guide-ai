@@ -3,7 +3,7 @@ LangGraph orchestration of the RAG pipeline (ziw.2 foundation; 1em unification).
 
 Models the FULL request pipeline as a graph — pre-flight checks and every
 retrieval stage included, so `RagService.answer` is just invoke + response
-mapping and each stage gets its own trace span:
+mapping. Each stage can be traced during a synthetic local evaluation:
 
     START -> preflight --(empty prompt)---------------------------> refuse -> END
                 | (valid)
@@ -29,8 +29,8 @@ stub secondary is a no-op). `gate` is the grounding gate as a first-class
 node; `cite` builds the Sources list apart from `generate` so answer
 generation and citation assembly trace separately. The LLM flows through
 `generate_answer` (`langchain-openai` `ChatOpenAI` or an injected fake);
-Langfuse tracing attaches via the run config passed to `invoke` (env-gated,
-off by default — see tracing.py).
+The evaluation-only Langfuse callback attaches via the run config passed to
+`invoke`. Authenticated chat uses bounded metrics and provider-attempt accounting.
 """
 
 from __future__ import annotations
@@ -287,8 +287,8 @@ def build_rag_graph(svc: RagService) -> Any:
         return state["route"]
 
     def generate_node(state: GraphState, config: RunnableConfig) -> GraphState:
-        # LangGraph injects the run `config` (Langfuse callbacks) as the 2nd arg;
-        # forward it to the LLM call so the generation emits a token/cost span.
+        # The injected run config carries the usage operation. Only a local
+        # synthetic evaluation can also include the content-tracing callback.
         #
         # The annotation is load-bearing, here and on the two nodes below. Since
         # LangGraph 1.0 `config` is injected ONLY when it is annotated as
@@ -357,7 +357,7 @@ def build_rag_graph(svc: RagService) -> Any:
                 observer=observer,
             )
         except Exception as exc:
-            log.warning("spell suggestions failed; answering without them", exc_info=True)
+            log.warning("spell suggestions failed (error=%s)", type(exc).__name__)
             # Ours (parse_failure) vs the provider's (none): one classification,
             # shared by every structuring branch and tested directly.
             usage_capture.record_structuring_outcome(
@@ -384,7 +384,7 @@ def build_rag_graph(svc: RagService) -> Any:
                     observer=observer,
                 )
             except Exception as exc:
-                log.warning("spell content structuring failed; answering without it", exc_info=True)
+                log.warning("spell content structuring failed (error=%s)", type(exc).__name__)
                 usage_capture.record_structuring_outcome(
                     config, purpose=usage_capture.PURPOSE_SPELL_STRUCTURING,
                     outcome=usage_capture.outcome_for_failure(exc),
@@ -417,7 +417,7 @@ def build_rag_graph(svc: RagService) -> Any:
                 observer=observer,
             )
         except Exception as exc:
-            log.warning("stat block structuring failed; answering without it", exc_info=True)
+            log.warning("stat block structuring failed (error=%s)", type(exc).__name__)
             usage_capture.record_structuring_outcome(
                 config, purpose=usage_capture.PURPOSE_STATBLOCK_STRUCTURING,
                 outcome=usage_capture.outcome_for_failure(exc),
@@ -490,4 +490,5 @@ def build_rag_graph(svc: RagService) -> Any:
     g.add_edge("structure", "cite")
     g.add_edge("cite", END)
     g.add_edge("refuse", END)
-    return g.compile()
+    # Debug streams print complete graph updates, including prompts and retrieved text.
+    return g.compile(debug=False)

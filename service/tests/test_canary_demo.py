@@ -12,20 +12,35 @@ Run from repo root:
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.etree import ElementTree
 
+import httpx
+import openai
 import pytest
 from fastapi.testclient import TestClient
 
+import config
 from ingestion.retrieval import RetrievedChunk, embed_query
+from service import app as app_module
 from service import tracing, usage_capture
 from service.app import app, get_message_store, get_service
+from service.auth_store import InMemoryAuthStore
+from service.campaign_store import InMemoryCampaignStore
+from service.conversation_store import InMemoryConversationStore
+from service.db import InMemoryDatabase
 from service.history import InMemoryMessageStore
+from service.invites import Role
+from service.metrics import build_metrics_sink
 from service.rag import RagService
+from service.session import SessionData, encode_session
 from service.tests.canary import (
     Audience,
     CanaryLeak,
@@ -38,6 +53,9 @@ from service.tests.canary import (
     Surface,
 )
 from service.tests.canary_demo_flow import run_demo
+from service.tests.test_usage_ledger_chat import _Ledger, _Writer
+from service.timeline_store import InMemoryTimelineStore
+from service.usage_ledger import UsageDay
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -116,8 +134,11 @@ def test_the_demonstration_fails_under_pytest_exactly_when_routed(tmp_path: Path
 class _Retriever:
     """Enough of ``RagRetriever`` for one answerable turn, embedding through the real ``embed_query``."""
 
-    def __init__(self, embed_client: RecordingEmbeddings) -> None:
+    def __init__(
+        self, embed_client: RecordingEmbeddings, passage: str = "On your turn you can take the Dash action. " * 4,
+    ) -> None:
         self._embed_client = embed_client
+        self._passage = passage
 
     def embed(self, prompt: str) -> list[float]:
         return embed_query(prompt, client=self._embed_client)
@@ -132,7 +153,7 @@ class _Retriever:
                                text_preview="preview", cosine_distance=0.3)]
 
     def fetch(self, chunks: object) -> tuple[dict[str, str], dict[str, str]]:
-        return {"c1": "On your turn you can take the Dash action. " * 4}, {"c1": "phb-5e"}
+        return {"c1": self._passage}, {"c1": "phb-5e"}
 
 
 @pytest.mark.parametrize("on_cloud_run", [False, True], ids=["local", "cloud-run"])
@@ -168,3 +189,128 @@ def test_chat_happy_path_telemetry_is_clean(
     record_sink, marker = ("stdio", f'"message": "{usage_capture.RECORD_MESSAGE}"') if on_cloud_run \
         else ("logs", "usage capture record")
     assert any(marker in str(capture.data) for capture in leak_capture.captures(record_sink))
+
+
+def _account(auth: InMemoryAuthStore, role: Role) -> SessionData:
+    invite = auth.create_invite(role=role, expires_at=datetime.now(UTC) + timedelta(days=1))
+    user = auth.redeem_invite(invite.token, f"{role}@example.test", "unused-test-hash")
+    return SessionData(user_id=user.id, role=user.role)
+
+
+@dataclass
+class _CampaignChat:
+    auth: InMemoryAuthStore
+    owner: SessionData
+    conversation_id: str
+    messages: InMemoryMessageStore
+    ledger: _Ledger
+
+    def post(self, caller: SessionData, prompt: str, mode: str) -> httpx.Response:
+        with closing(TestClient(app)) as client:
+            client.cookies.set(config.SESSION_COOKIE_NAME, encode_session(caller, config.SESSION_SECRET))
+            return client.post("/chat", json={"prompt": prompt, "mode": mode, "conversation_id": self.conversation_id})
+
+
+@pytest.fixture
+def campaign_chat(monkeypatch: pytest.MonkeyPatch) -> _CampaignChat:
+    monkeypatch.setattr(config, "SESSION_SECRET", "signed-canary-test-session-local-only")
+    auth = InMemoryAuthStore()
+    owner = _account(auth, "dm")
+    db = InMemoryDatabase()
+    campaigns, conversations = InMemoryCampaignStore(db), InMemoryConversationStore(db)
+    with db.transaction() as unit:
+        campaign = campaigns.create(unit, owner_id=owner.user_id, name="Harbour Survey")
+        thread = conversations.create(
+            unit, owner_id=owner.user_id, campaign_id=campaign.id, title=None, started_mode="gm",
+        )
+    messages = InMemoryMessageStore()
+    messages.claim_conversation(thread.id, owner.user_id)
+    timeline = InMemoryTimelineStore(db, messages=messages)
+    ledger = _Ledger()
+    monkeypatch.setitem(app_module._state, "ledger", _Writer(ledger))
+    monkeypatch.setitem(app_module._state, "usage_day", UsageDay(ledger.store, ledger))
+    monkeypatch.setitem(app.dependency_overrides, app_module.get_auth_store, lambda: auth)
+    monkeypatch.setitem(app.dependency_overrides, get_message_store, lambda: messages)
+    monkeypatch.setitem(app.dependency_overrides, app_module.get_timeline_store, lambda: timeline)
+    monkeypatch.setitem(app.dependency_overrides, app_module.get_timeline_database, lambda: db)
+    return _CampaignChat(auth, owner, thread.id, messages, ledger)
+
+
+def _assert_private_metrics(capture: LeakCapture, mode: str, status: int) -> None:
+    trace = capture.captures("trace")
+    assert not any(event.facet.startswith("on_") for event in trace)
+    scores = [json.loads(event.data)["kwargs"] for event in trace if event.facet == "create_score"]
+    expected_metric = "service.chat.gate.answerable" if status == 200 else "service.chat.error_category"
+    assert {score["name"] for score in scores} == {"service.chat.duration_ms", "service.chat.error", expected_metric}
+    for score in scores:
+        metadata = dict(score["metadata"])
+        assert metadata.pop("unit") in {"ms", "boolean", "category"}
+        expected = {"route_template": "/chat"}
+        if score["name"] == "service.chat.gate.answerable":
+            expected["mode"] = mode
+        assert metadata == expected
+    assert next(score["value"] for score in scores if score["name"] == "service.chat.error") is (status >= 400)
+
+
+@pytest.mark.real_auth
+@pytest.mark.parametrize(
+    ("mode", "status"),
+    [("gm", 200), ("rules", 200), ("rules", 422), ("gm", 403)],
+    ids=["gm", "non-gm", "provider-refusal", "player-role-refusal"],
+)
+def test_authenticated_campaign_chat_with_tracing(
+    campaign_chat: _CampaignChat, leak_capture: LeakCapture, canary_world: CanaryWorld,
+    monkeypatch: pytest.MonkeyPatch, mode: str, status: int,
+) -> None:
+    """Exercise the private route even on a local machine configured for full-content eval debugging."""
+    leak_capture.tracing()
+    monkeypatch.setenv("RAG_TRACE_FULL_CONTENT", "1")
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.setenv("SERVICE_VERSION", "canary-test")
+    monkeypatch.setattr(app.state, "metrics_sink", build_metrics_sink(), raising=False)
+
+    prompt = canary_world.mint("question", surface=Surface.PROMPT)
+    filename = canary_world.mint("upload-name", surface=Surface.FILENAME)
+    attachment = canary_world.mint("upload-body")
+    passage = canary_world.mint("retrieved-passage")
+    completion = canary_world.mint("completion")
+    reply: str | BaseException = completion.value
+    if status == 422:
+        reply = openai.BadRequestError(
+            canary_world.mint("provider-error").value,
+            response=httpx.Response(400, request=httpx.Request("POST", "https://provider.invalid/test")), body=None,
+        )
+    embeddings = leak_capture.embeddings("embedding", audience=Audience.GM)
+    llm = leak_capture.llm("model", audience=Audience.GM, replies=[reply])
+    service = RagService(retriever=_Retriever(embeddings, passage.value), llm_client=llm)
+    monkeypatch.setitem(app.dependency_overrides, get_service, lambda: service)
+    campaign_chat.messages.append_attachment(
+        campaign_chat.conversation_id, filename.value, "text/plain", attachment.value,
+    )
+    caller = _account(campaign_chat.auth, "player") if status == 403 else campaign_chat.owner
+    response = campaign_chat.post(caller, prompt.value, mode)
+    assert response.status_code == status
+    leak_capture.http("response", response, audience=Audience.GM if status == 200 else Audience.TELEMETRY)
+    rows = campaign_chat.ledger.rows()
+    leak_capture.rows("ledger", rows)
+
+    if status == 403:
+        assert response.json()["detail"] == "the GM channel requires the DM role"
+        assert rows == []
+        leak_capture.assert_clean(expect_empty=["embedding", "model"])
+    else:
+        required = {"embedding": CanarySet([prompt]), "model": CanarySet([prompt, filename, attachment, passage])}
+        if status == 200:
+            required["response"] = CanarySet([completion, filename, attachment])
+        else:
+            assert response.json()["detail"]["category"] == "invalid_request"
+        leak_capture.assert_clean(must_see=required)
+        assert len({row.operation_id for row in rows}) == 1
+        operations = {(row.operation, row.mode, row.billed_account_id) for row in rows}
+        assert operations == {("chat_turn", mode, caller.user_id)}
+        assert [(row.purpose, row.status) for row in rows] == [
+            ("embedding", "ok"), ("answer", "ok" if status == 200 else "error"),
+        ]
+        assert rows[0].input_tokens == 1
+
+    _assert_private_metrics(leak_capture, mode, status)

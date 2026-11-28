@@ -20,7 +20,10 @@ uv run --with '.[eval]' python ingestion/eval_answers.py                  # full
 uv run --with '.[eval]' python ingestion/eval_answers.py --no-langfuse    # skip Langfuse scoring
 ```
 
-Set `RAG_TRACING=1` to also emit the graph's node-level spans nested under each eval trace.
+To inspect node inputs and outputs for a synthetic local run, set both `RAG_TRACING=1` and
+`RAG_TRACE_FULL_CONTENT=1` and use the eval's Langfuse client. These spans include prompts,
+retrieved text and answers. Setting `K_SERVICE` disables full content, including when its value
+is empty. A run with `--no-langfuse` also skips the full graph spans.
 
 **Outputs:** a console summary (per-metric pass rate + judge token cost), `ingestion/eval_answers_results.json`
 (per-case answers, deterministic grades, Ragas scores, trace ids), and — unless `--no-langfuse` —

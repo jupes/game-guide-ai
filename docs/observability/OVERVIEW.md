@@ -15,8 +15,8 @@ no way to see what a request did, no way to measure answer quality, and no way t
 B better than A?"* This epic added a full **observability + evaluation layer** in five phases:
 
 1. **Migrated** the answer pipeline from the raw OpenAI SDK to a **LangGraph** graph.
-2. **Instrumented** it with **Langfuse** — every `/chat` emits a node-level trace (latency, tokens, cost),
-   tagged by model/version/mode.
+2. **Instrumented** chat with bounded **Langfuse** metrics. Local synthetic evals can also emit
+   node-level traces tagged by model, version and mode.
 3. **Scored** answer quality with **Ragas** (an LLM-as-judge), attaching scores to the traces.
 4. **Compared** models/versions with a **scorecard + CI regression gate**.
 5. **Surfaced** quality + cost trends in a **dashboard** (Langfuse + a scriptable summary).
@@ -47,8 +47,9 @@ flowchart TB
     DASH["metrics_summary.py<br/>+ Langfuse dashboard"]
 
     U --> API --> R
-    GEN -.->|"traces: latency/tokens/cost<br/>tagged model+version+mode"| LF
-    EVAL -->|"runs golden set"| API
+    API -.->|"bounded chat metrics"| LF
+    EVAL -->|"runs golden set"| R
+    EVAL -.->|"optional local graph spans"| LF
     EVAL -->|"ragas_* scores"| LF
     CMP -->|"per model, fixed judge"| EVAL
     CMP -->|"dataset runs"| LF
@@ -70,7 +71,7 @@ observability/eval tooling** (bottom) is dev/CI-only and reads/scores what the g
 |---|---|---|
 | Orchestration | Imperative Python calling the raw OpenAI SDK, linear | A compiled **LangGraph** graph (`retrieve → gate → generate\|refuse`) |
 | LLM call | `openai` SDK directly | `langchain-openai` **ChatOpenAI** (swappable for **ChatOllama**) |
-| Observability | None (stray `print()`) | **Langfuse** node-level traces (latency/tokens/cost), off by default |
+| Observability | None (stray `print()`) | Bounded runtime metrics, provider-attempt ledger, optional full graph spans for local synthetic evaluation |
 | Answer quality | Unmeasured | **Ragas** LLM-judge + deterministic graders, scored on traces |
 | Model/version A/B | Not possible | **Scorecard + CI regression gate** (`compare_models.py`) |
 | Trends visibility | None | **Langfuse dashboard** + scriptable `metrics_summary.py` |
@@ -101,7 +102,7 @@ so the migration was low-risk.
 
 ---
 
-## 4. How one request is traced and scored
+## 4. Chat metrics and synthetic eval traces
 
 ```mermaid
 sequenceDiagram
@@ -112,20 +113,22 @@ sequenceDiagram
     participant E as eval_answers.py (Ragas)
 
     U->>S: POST /chat (prompt, mode)
-    Note over S,L: if RAG_TRACING=1, a trace opens
     S->>S: retrieve (pgvector) then gate
     S->>O: generate (ChatOpenAI/ChatOllama)
     O-->>S: answer
     S-->>U: answer + sources
-    S-->>L: trace (retrieve/gate/generate spans, latency/tokens/cost, model+version+mode)
+    S-->>L: bounded service measurements when metrics are enabled
     Note over E,L: later, offline (dev/CI)
     E->>S: run golden question through the graph
+    S-->>L: full node spans only during an opted-in synthetic local eval
     E->>O: Ragas judge (gpt-4o-mini) scores the answer
     E-->>L: create_score(ragas_faithfulness, ...) on the trace
 ```
 
-Tracing is **env-gated (`RAG_TRACING`) and off by default**, so tests/CI and production stay untouched
-unless you opt in — no cost, no key requirement, no behavior change.
+With `RAG_TRACING=1`, authenticated turns publish bounded metrics such as duration, mode and
+answerability. The usage ledger records provider calls even when telemetry is off. Graph content
+requires the local answer eval, an enabled Langfuse client and the separate
+`RAG_TRACE_FULL_CONTENT=1` switch. Any deployment with `K_SERVICE` set disables content tracing.
 
 ---
 
@@ -239,8 +242,10 @@ the eval mixes code graders with Ragas and why the golden set includes negative 
 
 ## 9. What data is captured (and where)
 
-- **Traces** (Langfuse) — one per `/chat`: child spans `retrieve` / `gate` / `generate`, each with latency;
-  the LLM call carries **tokens + cost**; tagged `model`, `service_version` (git SHA), `mode`.
+- **Authenticated chat** records bounded service measurements in Langfuse when enabled. The
+  provider-attempt ledger records each metered call, its model and the token counts reported.
+- **Synthetic eval traces** can include `retrieve`, `gate` and `generate` spans when the local
+  content-tracing switch is enabled. These carry model, version and mode tags.
 - **Scores** (Langfuse) — `ragas_faithfulness`, `ragas_answer_correctness`, … attached to the trace.
 - **Dataset** (Langfuse) — `game-guide-ai-answers`, the golden cases; comparison runs are model-tagged.
 - **Local JSON** — `eval_answers_results.json`, `compare_results.json`, `metrics_summary.json` (gitignored).
@@ -277,8 +282,8 @@ data, two surfaces: humans read the dashboard, CI reads the exit code.
 docker compose up -d vector-db          # seeded pgvector (retrieval)
 # .env holds OPENAI_API_KEY + LANGFUSE_PUBLIC_KEY/SECRET_KEY/BASE_URL
 
-# --- live tracing (optional) ---
-RAG_TRACING=1 <run the service or a /chat call>   # emits traces to Langfuse
+# --- full graph spans for a synthetic local eval (optional) ---
+RAG_TRACING=1 RAG_TRACE_FULL_CONTENT=1 uv run --with '.[eval]' python ingestion/eval_answers.py --limit 1
 
 # --- answer-quality eval (Phase 2) ---
 uv run --with '.[eval]' python ingestion/eval_answers.py --limit 5

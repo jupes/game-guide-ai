@@ -73,9 +73,9 @@ the eval-only ipl filter→unfiltered fallback was net-harmful (see `config.py` 
 Both telemetry layers are **env-gated and fail-open** — chat, navigation, and rendering never
 break when telemetry is unconfigured:
 
-- **LLM traces** — with `RAG_TRACING=1` and `LANGFUSE_*` credentials, the LangGraph pipeline emits
-  Langfuse traces (generation latency, model, tokens, cost); the answer-quality (Ragas) evals read
-  them.
+- **Chat accounting** — the usage ledger records provider attempts and token counts independently
+  of tracing. Authenticated turns keep prompts, attachments, retrieved passages and answers out
+  of graph traces. A local answer-quality eval can opt into content tracing with synthetic inputs.
 - **Runtime metrics** — a bounded catalog
   ([`docs/observability/metrics-standard.md`](docs/observability/metrics-standard.md)) of service
   points (chat duration, gate answerable-rate, error category) and browser points (Web Vitals —

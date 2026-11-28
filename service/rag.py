@@ -130,10 +130,14 @@ class RagService:
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
         attachment_context: str | None = None, attachment_label: str | None = None,
     ) -> ChatResponse:
-        resp, _ = self.answer_with_contexts(
-            prompt, mode=mode, conversation_id=conversation_id,
-            attachment_context=attachment_context, attachment_label=attachment_label,
-        )
+        from .tracing import local_evaluation_tracing
+
+        # The ordinary chat entry stays private even inside an embedding caller's eval scope.
+        with local_evaluation_tracing(has_score_client=False):
+            resp, _ = self.answer_with_contexts(
+                prompt, mode=mode, conversation_id=conversation_id,
+                attachment_context=attachment_context, attachment_label=attachment_label,
+            )
         return resp
 
     def answer_with_contexts(
@@ -159,15 +163,15 @@ class RagService:
         The WHOLE pipeline runs as the LangGraph graph — pre-flight included
         (1em.2): the graph's preflight node raises ValueError on an unknown
         mode before retrieval and routes empty prompts to refuse. This method
-        is invoke + response mapping only. Langfuse tracing is attached here,
-        env-gated + off by default (see tracing.py).
+        is invoke + response mapping only. Content tracing requires an explicitly
+        opted-in local evaluation (see tracing.py).
 
         `attempts` are the retrieval stages that degraded (xiu.2.3), each
         logged here once, content-free: the class, never the message.
         """
         from . import usage_capture
         from .generate import context_texts
-        from .tracing import build_trace_config
+        from .tracing import build_trace_config, private_model_tracing
 
         config = build_trace_config(model=self.model, mode=mode) or None
         # yje.5.1.1: hand the live turn's usage-capture operation to the graph
@@ -177,14 +181,15 @@ class RagService:
         # untouched when no turn is in flight, so an untraced direct call still
         # invokes with `config=None` exactly as before.
         config = usage_capture.run_config_with_operation(config)
-        final = self._compiled_graph().invoke(
-            {
-                "prompt": prompt, "mode": mode,
-                "attachment_context": attachment_context, "attachment_label": attachment_label,
-                "additive_evidence": self.additive_evidence,
-            },
-            config=config,
-        )
+        with private_model_tracing():
+            final = self._compiled_graph().invoke(
+                {
+                    "prompt": prompt, "mode": mode,
+                    "attachment_context": attachment_context, "attachment_label": attachment_label,
+                    "additive_evidence": self.additive_evidence,
+                },
+                config=config,
+            )
         # Past a successful invoke the mode is guaranteed valid.
         resp = ChatResponse(
             answer=final["answer"], sources=final["sources"],

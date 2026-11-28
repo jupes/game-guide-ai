@@ -576,7 +576,9 @@ def get_timeline_database() -> Database | None:
     return _state.get("db") if "timeline" in _state else None
 
 
-def get_metrics_sink(request: Request) -> MetricsSink:
+async def get_metrics_sink(request: Request) -> MetricsSink:
+    # A sync dependency hands this Request, including its parsed body, to a worker thread.
+    # This app-state lookup needs no worker and can release the request on the event loop.
     return getattr(request.app.state, "metrics_sink", NoopMetricsSink())
 
 
@@ -621,7 +623,7 @@ def _auth_lookup[T](what: str, call: Callable[[], T]) -> T:
     try:
         return call()
     except _AUTH_BACKEND_ERRORS as exc:
-        log.warning("auth store unavailable (%s)", what, exc_info=True)
+        log.warning("auth store unavailable (%s)", what)
         raise HTTPException(status_code=503, detail="auth backend unavailable") from exc
 
 
@@ -711,8 +713,7 @@ def require_session(
     if session is None:
         raise HTTPException(status_code=401, detail="invalid or expired session")
     # Fails CLOSED — never authorize on a failed lookup (`_auth_lookup` 503s).
-    user = _auth_lookup(f"session user lookup (user_id={session.user_id})",
-                        lambda: store.get_user_by_id(session.user_id))
+    user = _auth_lookup("session user lookup", lambda: store.get_user_by_id(session.user_id))
     if user is None:
         raise HTTPException(status_code=401, detail="account no longer exists")
     # Stash the account this request has already re-read. /auth/me answers from
@@ -750,8 +751,7 @@ def _optional_session_user(request: Request, store: AuthStore) -> User | None:
     session = decode_session(token, _session_secret(), config.SESSION_TTL_DAYS * 86400)
     if session is None:
         return None
-    user = _auth_lookup(f"session user lookup (user_id={session.user_id})",
-                        lambda: store.get_user_by_id(session.user_id))
+    user = _auth_lookup("session user lookup", lambda: store.get_user_by_id(session.user_id))
     if user is not None:
         request.state.auth_user = user
     return user
@@ -838,7 +838,7 @@ async def capture_chat_metrics(request: Request, call_next):
 
     started_at = time.perf_counter()
     response = await call_next(request)
-    sink = get_metrics_sink(request)
+    sink = await get_metrics_sink(request)
     labels = MetricLabels(route_template="/chat")
     record_safely(
         sink,
@@ -1551,8 +1551,8 @@ def chat(
         )
         raise HTTPException(status_code=503, detail="embedding backend unavailable") from exc
     except Exception:
-        # Anything else is a bug in our code — log the full traceback, return 500.
-        log.exception("internal error on /chat (mode=%s)", req.mode.value)
+        # A provider, parser or store may repeat private turn content in its exception.
+        log.error("internal error on /chat (mode=%s)", req.mode.value)
         raise HTTPException(status_code=500, detail="internal error") from None
     finally:
         end_turn(turn_token)
