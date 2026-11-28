@@ -4,7 +4,9 @@ import { AudioSettingsAnswerSchema, CONTRACT_VERSION, GmEventSchema, type CuePla
 import { AudioLiveStrip } from '../gm/AudioLiveStrip'
 import { useCampaign } from './campaignContext'
 import { CueStopCourier, cueStops } from './cueStopCourier'
-import { audioPair, CUE_STATE_SILENCE_MS, streamCueState, type AudioFrame, type PresenceFrame } from './cueStream'
+import { audioPair, gmReadRefusal, type AudioFrame, type GmStreamEnd, type PresenceFrame } from './cueStream'
+import { startGmProjection } from './gmProjection'
+import { useGmRevealSink, type GmRevealSink } from './revealContext'
 import { CurrentUserContext } from './currentUser'
 import { useLibraryPanel } from './libraryPanel'
 import { SESSION_REFRESH_EVENT, useTableSession } from './tableSession'
@@ -27,7 +29,6 @@ interface State {
 }
 const EMPTY: State = { frames: [], connected: false, pendingPlay: false, pendingStops: 0, failedPlay: null, stopError: null,
   presence: null, audioEnabled: null, clockOffsetMs: 0, enabling: false, disabling: false, settingError: null }
-const POLL_MS = 5000
 
 // eslint-disable-next-line react-refresh/only-export-components -- separately exercised command and ordering state
 export class CuePlayback {
@@ -39,7 +40,7 @@ export class CuePlayback {
   private stopRevision = 0
   private settingsEpoch = -1
   private settingIntent = 0
-  private timer?: ReturnType<typeof setTimeout>
+  private readBudget = { retryAt: 0 }
   private readonly path: string
   private readonly campaign: string
   private readonly session: string
@@ -79,16 +80,17 @@ export class CuePlayback {
     if (this.state.audioEnabled !== enabled) this.patch({ audioEnabled: enabled })
   }
 
-  private async readPresence(signal: AbortSignal): Promise<void> {
+  private async readPresence(signal: AbortSignal): Promise<GmStreamEnd | null> {
     try {
       const fetchImpl = this.fetchImpl
       const reply = await fetchImpl(this.path + '/presence', {
         credentials: 'include', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
       })
+      if ([401, 403, 429].includes(reply.status)) return gmReadRefusal(reply)
       if (!reply.ok) throw new Error()
       const frame = GmEventSchema.parse(await reply.json())
       if (frame.event !== 'presence' || frame.session_id !== this.session || frame.gen !== this.state.frames[0]?.gen) throw new Error()
-      if (signal.aborted || !this.state.connected) return
+      if (signal.aborted || !this.state.connected) return null
       this.patch({ presence: frame })
       const flag = reply.headers.get('X-Table-Audio-Enabled')
       const epoch = reply.headers.get('X-Table-Audio-Epoch')
@@ -96,111 +98,58 @@ export class CuePlayback {
     } catch {
       if (!signal.aborted) this.patch({ presence: null })
     }
+    return null
   }
 
-  start(): () => void {
+  start(sink: GmRevealSink | null = null, budget = { retryAt: 0 }): () => void {
+    this.readBudget = budget
     this.monitor.start()
     const controller = new AbortController()
     this.controller = controller
+    const transport = startGmProjection(this.campaign, this.session, this.fetchImpl, sink, {
+      reserve: () => ++this.nextRead,
+      apply: (picture, previous, read, offset) => {
+        if (picture.audio !== previous?.audio && !this.accept(picture.audio, read, true)) return false
+        if (picture.session) this.settings(picture.session.audio, picture.session.audio_epoch)
+        if (picture.presence !== previous?.presence) this.patch({ presence: picture.presence })
+        if (offset !== undefined) this.patch({ clockOffsetMs: offset })
+        return true
+      },
+      poll: async (signal, fresh) => {
+        const began = Date.now()
+        let accepted = false
+        const reply = await this.send('', undefined, signal, () => { accepted = true; fresh() })
+        signal.throwIfAborted()
+        if (!accepted) {
+          if (reply.status === 404) return { kind: 'gone' }
+          return [401, 403, 429].includes(reply.status) ? gmReadRefusal(reply) : null
+        }
+        const server = Date.parse(reply.headers.get('Date') ?? '')
+        if (Number.isFinite(server)) this.patch({ clockOffsetMs: server + 500 - (began + Date.now()) / 2 })
+        return this.readPresence(signal)
+      },
+      disconnect: () => this.patch({ connected: false, presence: null }),
+      expire: () => { this.patch({ connected: false, presence: null }); this.monitor.expire() },
+      clear: () => {
+        this.latestRead = ++this.nextRead
+        this.patch({ frames: [], connected: false, presence: null })
+      },
+    }, budget)
     let inheritedStops = this.courier.status(this.account, this.path).pendingStops > 0
     const syncStops = () => {
       const { pendingStops, retrying, disabling } = this.courier.status(this.account, this.path)
       this.patch({ pendingStops, disabling, stopError: retrying ? 'Reconnecting to stop table audio…' : null })
       if (inheritedStops && !pendingStops) {
         inheritedStops = false
-        refresh()
+        transport.refresh()
       }
-    }
-    let reading: AbortController | null = null
-    let failures = 0
-    let retryAt = 0
-    let pollExpiry: ReturnType<typeof setTimeout> | undefined
-    const clearPollExpiry = () => {
-      clearTimeout(pollExpiry)
-      pollExpiry = undefined
-    }
-    const disconnect = () => this.patch({ connected: false, presence: null })
-    const expire = () => {
-      clearPollExpiry()
-      disconnect()
-      this.monitor.expire()
-    }
-    const read = async () => {
-      const request = new AbortController()
-      reading = request
-      if (Date.now() >= retryAt) {
-        const initialRead = ++this.nextRead
-        const result = await streamCueState(this.campaign, this.session, this.fetchImpl, request.signal, (pair, initial) => {
-          const accepted = this.accept(pair, initial ? initialRead : ++this.nextRead, true)
-          if (accepted) {
-            failures = 0
-            clearPollExpiry()
-          }
-          return accepted
-        }, {
-          presence: (presence) => this.patch({ presence }),
-          session: (session) => this.settings(session.audio, session.audio_epoch),
-          clock: (clockOffsetMs) => this.patch({ clockOffsetMs }),
-        })
-        if (request.signal.aborted) return
-        if (result === 'signed-out' || result === 'gone') {
-          clearPollExpiry()
-          this.latestRead = ++this.nextRead
-          this.patch({ frames: [], connected: false, presence: null })
-          if (result === 'signed-out') notifyUnauthorized()
-          else window.dispatchEvent(new Event(SESSION_REFRESH_EVENT))
-          return
-        }
-        if (result === 'reconnect') {
-          expire()
-          this.timer = setTimeout(() => void read(), 0)
-          return
-        }
-        // A failed stream probe does not invalidate a still-fresh polling snapshot.
-        if (pollExpiry === undefined) expire()
-        const wait = Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5))
-        const backoff = Math.min(30_000, wait * (0.75 + Math.random() * 0.5))
-        retryAt = Date.now() + Math.ceil(Math.max(backoff, typeof result === 'object' ? result.retryAfterMs : 0))
-      }
-      try {
-        const began = Date.now()
-        let accepted = false
-        const reply = await this.send('', undefined, request.signal, () => {
-          accepted = true
-          clearPollExpiry()
-          pollExpiry = setTimeout(expire, CUE_STATE_SILENCE_MS)
-        })
-        if (accepted && !request.signal.aborted) {
-          const server = Date.parse(reply.headers.get('Date') ?? '')
-          if (Number.isFinite(server)) this.patch({ clockOffsetMs: server + 500 - (began + Date.now()) / 2 })
-          await this.readPresence(request.signal)
-        }
-      }
-      catch { if (!request.signal.aborted) disconnect() }
-      if (!request.signal.aborted) this.timer = setTimeout(() => void read(), Math.min(POLL_MS, Math.max(0, retryAt - Date.now())))
-    }
-    const refresh = () => {
-      reading?.abort()
-      clearTimeout(this.timer)
-      expire()
-      retryAt = failures = 0
-      if (!document.hidden && navigator.onLine) void read()
     }
     const unsubscribe = this.courier.subscribe(syncStops)
     syncStops()
-    document.addEventListener('visibilitychange', refresh)
-    window.addEventListener('online', refresh)
-    window.addEventListener('offline', refresh)
-    refresh()
     return () => {
       unsubscribe()
-      document.removeEventListener('visibilitychange', refresh)
-      window.removeEventListener('online', refresh)
-      window.removeEventListener('offline', refresh)
-      reading?.abort()
+      transport.dispose()
       controller.abort()
-      clearTimeout(this.timer)
-      clearPollExpiry()
       this.controller = null
       this.patch(EMPTY)
       this.monitor.dispose()
@@ -217,14 +166,14 @@ export class CuePlayback {
       ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     })
     signal.throwIfAborted()
-    if (reply.status === 401) notifyUnauthorized()
+    if (reply.status === 401 && !onAccepted) notifyUnauthorized()
     if (!this.controller) return reply
     if (!reply.ok) {
       if (read >= this.latestRead) {
         if (reply.status === 401 || reply.status === 403 || reply.status === 404) {
           this.latestRead = read
           this.patch({ frames: [], connected: false, presence: null })
-          if (!action && reply.status === 404) window.dispatchEvent(new Event(SESSION_REFRESH_EVENT))
+          if (!action && !onAccepted && reply.status === 404) window.dispatchEvent(new Event(SESSION_REFRESH_EVENT))
         } else if (!action) this.patch({ connected: false, presence: null })
       }
       return reply
@@ -269,7 +218,7 @@ export class CuePlayback {
       const { status } = await this.send('/play', body, signal)
       if (status >= 400 && stops === this.stopRevision) {
         this.patch({ failedPlay: status === 409 ? null : body, stopError: status === 409 ? 'Table audio changed. Check the live cues before playing again.' : null })
-        if (status === 409) await this.send('', undefined, signal)
+        if (status === 409 && Date.now() >= this.readBudget.retryAt) await this.send('', undefined, signal)
       }
     } catch {
       if (!signal.aborted && stops === this.stopRevision) this.patch({ failedPlay: body })
@@ -298,7 +247,7 @@ export class CuePlayback {
         if (!delivery.aborted && !signal.aborted && intent === this.settingIntent) {
           this.settings(answer.enabled, answer.audio_epoch)
           window.dispatchEvent(new Event(SESSION_REFRESH_EVENT))
-          void this.send('', undefined, signal).catch(() => {})
+          if (Date.now() >= this.readBudget.retryAt) void this.send('', undefined, signal).catch(() => {})
         }
       }
       return reply
@@ -335,13 +284,20 @@ const idleSubscribe = () => () => {}
 export function CuePlaybackProvider({ children }: { children: ReactNode }) {
   const account = useContext(CurrentUserContext)?.user.id ?? ''
   const live = useTableSession().liveSession
-  const allowed = useLibraryPanel().cueMediaEnabled
-  const scope = useCampaign().scope?.key
-  const campaign = live?.campaignId
+  const { cueMediaEnabled: allowed, cueCapabilityChecked } = useLibraryPanel()
+  const scope = useCampaign().scope
+  const sink = useGmRevealSink()
+  const campaign = scope?.campaignId === live?.campaignId ? live?.campaignId : undefined
   const session = live?.sessionId
-  const playback = useMemo(() => allowed && scope && campaign && session ? new CuePlayback(campaign, session, fetch, account, cueStops) : null,
-    [allowed, scope, campaign, session, account])
-  useEffect(() => playback?.start(), [playback])
+  const scopeKey = scope?.key
+  const budget = useMemo(() => account ? { retryAt: 0 } : null, [account])
+  const playback = useMemo(() => allowed && scopeKey && campaign && session ? new CuePlayback(campaign, session, fetch, account, cueStops) : null,
+    [allowed, scopeKey, campaign, session, account])
+  useEffect(() => {
+    if (!campaign || !session || !sink || !budget || !cueCapabilityChecked) return
+    if (playback) return playback.start(sink, budget)
+    return startGmProjection(campaign, session, fetch, sink, null, budget).dispose
+  }, [playback, campaign, session, sink, budget, cueCapabilityChecked])
   return <Context.Provider value={playback}>{children}</Context.Provider>
 }
 

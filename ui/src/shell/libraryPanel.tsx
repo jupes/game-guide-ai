@@ -36,6 +36,7 @@ export const PARTICIPANTS_PANEL_ID = 'workbench-participants-panel'
 
 export interface LibraryPanelState {
   readonly cueMediaEnabled: boolean
+  readonly cueCapabilityChecked: boolean
   readonly open: boolean
   readonly participantsOpen: boolean
   /** The tab shown while open, and the one the next open starts on. */
@@ -60,6 +61,7 @@ type Stored = { readonly scopeKey: string } & (
 
 const INERT: LibraryPanelState & LibraryPanelActions = {
   cueMediaEnabled: false,
+  cueCapabilityChecked: false,
   open: false,
   participantsOpen: false,
   category: 'npcs',
@@ -97,12 +99,14 @@ export function LibraryPanelProvider({ children, fallback }: LibraryPanelProvide
   const checkCues = active || liveSession !== null
   const scopeKey = scope?.key ?? null
   const campaign = scope?.campaignId ?? null
-  const [cueScope, setCueScope] = React.useState<string | null>(null)
-  const cueMediaEnabled = scopeKey !== null && cueScope === scopeKey
+  const [cueScope, setCueScope] = React.useState<{ key: string; enabled: boolean } | null>(null)
+  const cueCapabilityChecked = scopeKey !== null && cueScope?.key === scopeKey
+  const cueMediaEnabled = cueCapabilityChecked && cueScope.enabled
   const tabs: readonly LibraryCategoryId[] = active && cueMediaEnabled ? TABS_WITH_CUES : LIBRARY_TABS
   React.useEffect(() => {
     if (!checkCues || campaign === null || scopeKey === null) return
     const campaignId = campaign
+    const key = scopeKey
     const abort = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let backoff = 1000
@@ -115,12 +119,13 @@ export function LibraryPanelProvider({ children, fallback }: LibraryPanelProvide
       const result = await cueCapability(campaignId, AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]), fetch)
       checking = false
       if (abort.signal.aborted) return
+      const enabled = result === 'enabled'
+      setCueScope(prior => prior?.key === key && prior.enabled === enabled ? prior : { key, enabled })
       if (result === 'unavailable') {
         timer = setTimeout(() => void check(), backoff)
         backoff = Math.min(30000, backoff * 2)
       } else {
         settled = true
-        setCueScope(result === 'enabled' ? scopeKey : null)
       }
     }
     const onResume = () => { if (!document.hidden) void check() }
@@ -207,8 +212,8 @@ export function LibraryPanelProvider({ children, fallback }: LibraryPanelProvide
   }, [kind, rail, participantsRail, main])
 
   const value = React.useMemo(
-    () => ({ open, participantsOpen, category, tabs, cueMediaEnabled, openLibrary, toggleLibrary, toggleParticipants, closeLibrary, setCategory }),
-    [open, participantsOpen, category, tabs, cueMediaEnabled, openLibrary, toggleLibrary, toggleParticipants, closeLibrary, setCategory],
+    () => ({ open, participantsOpen, category, tabs, cueMediaEnabled, cueCapabilityChecked, openLibrary, toggleLibrary, toggleParticipants, closeLibrary, setCategory }),
+    [open, participantsOpen, category, tabs, cueMediaEnabled, cueCapabilityChecked, openLibrary, toggleLibrary, toggleParticipants, closeLibrary, setCategory],
   )
   return <LibraryPanelContext.Provider value={value}>{children}</LibraryPanelContext.Provider>
 }

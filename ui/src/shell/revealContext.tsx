@@ -20,10 +20,10 @@
  * Stop is unacknowledged. A Stop goes through the `StopCourier` at once and is
  * retried until the server has answered for it; it outlives a scope change.
  *
- * No URL and no realtime channel (1kg.7.5): the picture is re-read on scope entry, when the
- * table session's id or epoch moves, when the sheet opens, after a refusal, when the GM comes
- * back to the tab or window (focus, visibility), and on a bounded backoff while the read keeps
- * failing. The one thing stored is REVEAL-16's opaque pending-stop marker (ids and an epoch,
+ * A live table follows the GM's private campaign stream. Its complete pictures use the same
+ * ordering as explicit reads and command responses. Outside a live channel, focus and session
+ * changes refresh the picture, and failed reads back off. The one thing stored is REVEAL-16's
+ * opaque pending-stop marker (ids and an epoch,
  * `revealStopMarker.ts`): written when a Stop is pressed, cleared when the server answers, and
  * replayed once on the next load into the same session and epoch only. An unacknowledged Stop
  * blocks unload, and a 401 while something is live leaves what the table can still see for the
@@ -34,7 +34,7 @@
 import * as React from 'react'
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { addUnauthorizedListener } from '../api'
-import type { RevealRequest, RevealState, Seat } from '../gm/contracts'
+import { revealSlotKey, type RevealRequest, type RevealState, type Seat } from '../gm/contracts'
 import { getDocument } from '../gm/documentApi'
 import { documentTitle } from '../gm/documentTitle'
 import { REVEAL_COPY } from '../gm/revealCopy'
@@ -47,7 +47,7 @@ import { CurrentUserContext } from './currentUser'
 import { STOP_ALL, StopCourier } from './revealStop'
 import { clearPendingStop, readPendingStops, replayable, writePendingStop } from './revealStopMarker'
 import { revealSignOutNotice } from './revealSignOut'
-import { Emitter } from './tableSessionApi'
+import { Emitter, MAX_TIMER_MS } from './tableSessionApi'
 import { useTableSession } from './tableSession'
 
 export type RevealStatus = 'idle' | 'loading' | 'none' | 'live' | 'unknown'
@@ -132,6 +132,19 @@ const liveDocumentIds = (picture: RevealState | null): string[] => [
   ...new Set(picture?.slots.flatMap((entry) => (entry.live === null ? [] : [entry.live.document_id])) ?? []),
 ]
 
+type StreamIdentity = { sessionId: string; gen: number }
+
+/** The campaign transport takes a ticket before sending an opening or polling request.
+ * After ready, each delta is bound to the session and generation of that opening. */
+export interface GmRevealSink {
+  watch(): () => void
+  limitUntil(timestampMs: number): void
+  begin(identity?: StreamIdentity): {
+    apply(state: RevealState | null): void
+    unknown(): void
+  }
+}
+
 class RevealStore extends Emitter {
   private snap: Snap = EMPTY
   /** The seats are asked for once per scope on the header's account; the sheet reads them itself when it opens. */
@@ -146,6 +159,11 @@ class RevealStore extends Emitter {
   private sendSeq = 0
   /** The send number of the request whose picture (or failure) is held. */
   private heldSeq = 0
+  /** A higher epoch can win even when its read was sent earlier. Its own freshness timer still applies. */
+  private pictureSeq = 0
+  private channel: { token: string; trusted: boolean } | null = null
+  private readAfter = 0
+  private lastLiveSession: string | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private failures = 0
   /** The send number of the latest Stop pressed, per document (and `*`). */
@@ -170,6 +188,9 @@ class RevealStore extends Emitter {
     this.clearRetry()
     this.failures = 0
     this.heldSeq = 0
+    this.pictureSeq = 0
+    this.readAfter = 0
+    this.lastLiveSession = null
     this.stopPressed.clear()
     this.seatsAsked = false
     this.titlesAsked.clear()
@@ -178,17 +199,54 @@ class RevealStore extends Emitter {
     this.fetchImpl = fetchImpl
     this.snap = { ...EMPTY, token }
     this.emit()
-    if (token !== null && campaignId !== null) void this.read(token, campaignId, fetchImpl)
+    if (token !== null && campaignId !== null && this.channel?.token !== token) void this.read(token, campaignId, fetchImpl)
   }
 
   dispose(): void {
     this.clearRetry()
   }
 
+  channelSink(token: string): GmRevealSink {
+    return {
+      watch: () => {
+        const channel = { token, trusted: false }
+        this.channel = channel
+        this.clearRetry()
+        return () => { if (this.channel === channel) this.channel = null }
+      },
+      limitUntil: (timestampMs) => {
+        if (this.snap.token === token) this.readAfter = Math.max(this.readAfter, timestampMs)
+      },
+      begin: (identity) => {
+        const seq = ++this.sendSeq
+        const channel = this.channel
+        const sameStream = (picture: RevealState | null) => identity === undefined ||
+          (picture?.session_id === identity.sessionId && picture.gen === identity.gen)
+        return {
+          apply: (state) => {
+            if (this.channel !== channel || !sameStream(this.snap.state) || !sameStream(state)) return
+            const accepted = this.apply(token, seq, state)
+            if (accepted && channel) channel.trusted = true
+          },
+          unknown: () => {
+            if (this.channel !== channel || this.snap.token !== token || !sameStream(this.snap.state)) return
+            if (seq < this.heldSeq && seq !== this.pictureSeq) return
+            if (channel) channel.trusted = false
+            this.heldSeq = Math.max(this.heldSeq, seq)
+            this.patch(token, { read: 'unknown' })
+          },
+        }
+      },
+    }
+  }
+
   /** Whether an answer sent as `seq` may replace what is held (Critic 4). */
   private wins(incoming: RevealState | null, seq: number): boolean {
     const held = this.snap.state
     if (incoming !== null && held !== null && incoming.session_id === held.session_id) {
+      if (incoming.gen !== held.gen) return incoming.gen > held.gen
+      const marks = new Map(held.slots.map(({ slot, seq: mark }) => [revealSlotKey(slot), mark]))
+      if (incoming.slots.some(({ slot, seq: mark }) => mark < (marks.get(revealSlotKey(slot)) ?? 0))) return false
       if (incoming.reveal_epoch !== held.reveal_epoch) return incoming.reveal_epoch > held.reveal_epoch
     }
     return seq > this.heldSeq
@@ -197,6 +255,7 @@ class RevealStore extends Emitter {
   private apply(token: string, seq: number, incoming: RevealState | null): boolean {
     if (this.snap.token !== token || !this.wins(incoming, seq)) return false
     this.heldSeq = Math.max(this.heldSeq, seq)
+    this.pictureSeq = seq
     this.failures = 0
     this.clearRetry()
     this.patch(token, { read: 'ready', state: incoming })
@@ -237,21 +296,40 @@ class RevealStore extends Emitter {
     this.patch(token, { seats })
   }
 
+  private channelSuspended(token: string): boolean {
+    return this.channel?.token === token && (document.hidden || !navigator.onLine)
+  }
+
   async read(token: string, campaignId: string, fetchImpl: typeof fetch): Promise<void> {
+    if (this.snap.token !== token || this.channelSuspended(token)) return
+    const delay = this.readAfter - Date.now()
+    if (delay > 0) {
+      if (this.channel?.token !== token && this.retryTimer === null) {
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = null
+          void this.read(token, campaignId, fetchImpl)
+        }, Math.min(delay, MAX_TIMER_MS))
+      }
+      return
+    }
     const seq = ++this.sendSeq
     this.lastReadAt = Date.now()
     const result = await readReveals(campaignId, fetchImpl)
-    if (this.snap.token !== token) return
+    // A buffered sheet response cannot reassert a private title while the channel is paused.
+    if (this.snap.token !== token || this.channelSuspended(token)) return
     if (result.kind === 'ok') {
       this.apply(token, seq, result.state)
       return
     }
     if (result.kind === 'unauthorized' || seq <= this.heldSeq) return
+    // A failed second read (for example on opening the sheet) cannot invalidate a
+    // healthy subscription. Its own silence deadline decides when it loses freshness.
+    if (result.kind === 'failed' && this.channel?.token === token && this.channel.trusted) return
     // Fail closed (REVEAL-13): a picture that could not be read is unknown, never "nothing revealed".
     this.heldSeq = seq
     this.patch(token, { read: 'unknown' })
     // Only an outage is worth polling; a scope that is not this GM's, or is gone, is read again on the other triggers (Critic 16).
-    if (result.kind === 'failed') this.scheduleRetry(token, campaignId, fetchImpl)
+    if (result.kind === 'failed' && this.channel?.token !== token) this.scheduleRetry(token, campaignId, fetchImpl)
   }
 
   private scheduleRetry(token: string, campaignId: string, fetchImpl: typeof fetch): void {
@@ -266,15 +344,22 @@ class RevealStore extends Emitter {
 
   /** The GM came back to the tab: read again, unless a read was only just sent. */
   returned(token: string, campaignId: string, fetchImpl: typeof fetch): void {
-    if (this.snap.token !== token || Date.now() - this.lastReadAt < FOCUS_READ_GAP_MS) return
+    if (this.snap.token !== token || this.channel?.token === token || Date.now() - this.lastReadAt < FOCUS_READ_GAP_MS) return
     void this.read(token, campaignId, fetchImpl)
   }
 
   /** The table session's id or epoch moved: read again unless the held picture already matches. */
   sync(token: string, campaignId: string, live: { sessionId: string; revealEpoch: number } | null, fetchImpl: typeof fetch): void {
     if (this.snap.token !== token) return
+    const previous = this.lastLiveSession
+    this.lastLiveSession = live?.sessionId ?? null
     const { state, read } = this.snap
-    if (live === null) return
+    if (live === null) {
+      // A local End can dispose the subscription before its final frame arrives.
+      if (previous !== null && state !== null) void this.read(token, campaignId, fetchImpl)
+      return
+    }
+    if (this.channel?.token === token) return
     if (read === 'ready' && state !== null && state.session_id === live.sessionId && state.reveal_epoch >= live.revealEpoch) return
     void this.read(token, campaignId, fetchImpl)
   }
@@ -383,6 +468,10 @@ const INERT: RevealsValue = {
 }
 
 const RevealContext = createContext<RevealsValue | null>(null)
+const GmRevealChannelContext = createContext<GmRevealSink | null>(null)
+
+// eslint-disable-next-line react-refresh/only-export-components -- the transport uses the provider's scoped store
+export const useGmRevealSink = (): GmRevealSink | null => useContext(GmRevealChannelContext)
 
 export interface RevealProviderProps {
   /** Omitted, as the app mounts it: `useCampaign().scope`. A host holding a scope of its own (a test) passes it. */
@@ -407,6 +496,7 @@ function RevealProviderRoot({ scope: given, children, fetchImpl = fetch, courier
   const campaignId = scope?.campaignId ?? null
   const token = scope === null ? null : JSON.stringify([userId, scope.campaignId, scope.key])
   const [store] = useState(() => new RevealStore())
+  const sink = useMemo(() => token === null ? null : store.channelSink(token), [store, token])
   const openerRef = React.useRef<Element | null>(null)
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const current = token !== null && snap.token === token ? snap : null
@@ -506,7 +596,7 @@ function RevealProviderRoot({ scope: given, children, fetchImpl = fetch, courier
     return () => window.removeEventListener('beforeunload', guard)
   }, [unacknowledged])
 
-  // Coming back to the tab or the window reads the picture again (the realtime channel is 1kg.7.5's).
+  // The live channel handles its own return to visibility. Other scopes use a one-off read.
   useEffect(() => {
     if (token === null || campaignId === null) return undefined
     const back = (): void => store.returned(token, campaignId, fetchImpl)
@@ -559,7 +649,9 @@ function RevealProviderRoot({ scope: given, children, fetchImpl = fetch, courier
     }
   }, [token, campaignId, current, stopping, failing, store, fetchImpl, openerRef, deliver])
 
-  return <RevealContext.Provider value={value}>{children}</RevealContext.Provider>
+  return <GmRevealChannelContext.Provider value={sink}>
+    <RevealContext.Provider value={value}>{children}</RevealContext.Provider>
+  </GmRevealChannelContext.Provider>
 }
 
 /** Outside a provider: an inert, idle value that never fetches (never throws). */

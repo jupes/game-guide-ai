@@ -117,16 +117,28 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
     _write(world, disposable, disposable_session.id, _document(world, disposable), TableTarget())
     with world.db.transaction() as unit:
         _, disposable_grant = world.sessions.mint_screen(
-            unit, disposable, disposable_session.id, owner_id=world.other_owner,
+            unit,
+            disposable,
+            disposable_session.id,
+            owner_id=world.other_owner,
         )
     test_password = secrets.token_urlsafe(24)
     with connect(dsn) as connection:
         connection.execute("UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s)", (world.owner, world.other_owner))
         connection.execute(
-            "UPDATE auth.users SET password_hash = %s WHERE id = %s", (hash_password(test_password), world.other_owner),
+            "UPDATE auth.users SET password_hash = %s WHERE id = %s",
+            (hash_password(test_password), world.other_owner),
         )
         media_owner = connection.execute(
             "INSERT INTO auth.users (email, password_hash, role) VALUES ('cartographer@example.invalid', 'x', 'dm') "
+            "RETURNING id"
+        ).fetchone()[0]
+        peer_owner = connection.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('keeper@example.invalid', 'x', 'dm') "
+            "RETURNING id"
+        ).fetchone()[0]
+        peer_player = connection.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('lookout@example.invalid', 'x', 'player') "
             "RETURNING id"
         ).fetchone()[0]
 
@@ -135,6 +147,13 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         media_campaign = world.campaigns.create(unit, owner_id=media_owner, name="Tidepool Cartographers").id
     _session(world, media_campaign, owner=media_owner)
     media_document = _document(world, media_campaign)
+
+    # Two GM browsers use this table without rotating, ending or stopping any other fixture.
+    with world.db.transaction() as unit:
+        peer_campaign = world.campaigns.create(unit, owner_id=peer_owner, name="Saltwater Lanterns").id
+    _session(world, peer_campaign, owner=peer_owner)
+    peer_document = _document(world, peer_campaign)
+    _seat(world, peer_campaign, "confirmed", peer_player)
 
     secret = secrets.token_urlsafe(48)
     return os.environ | {
@@ -156,6 +175,10 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "TABLE_BROWSER_MEDIA_CAMPAIGN": media_campaign,
         "TABLE_BROWSER_MEDIA_OWNER_COOKIE": encode_session(SessionData(media_owner, "dm"), secret),
         "TABLE_BROWSER_MEDIA_PUBLIC_DOCUMENT": media_document,
+        "TABLE_BROWSER_PEER_CAMPAIGN": peer_campaign,
+        "TABLE_BROWSER_PEER_DOCUMENT": peer_document,
+        "TABLE_BROWSER_PEER_OWNER_COOKIE": encode_session(SessionData(peer_owner, "dm"), secret),
+        "TABLE_BROWSER_PEER_PLAYER_COOKIE": encode_session(SessionData(peer_player, "player"), secret),
         "TABLE_BROWSER_OWNER_COOKIE": encode_session(SessionData(world.owner, "dm"), secret),
         "TABLE_BROWSER_OTHER_GM_COOKIE": encode_session(SessionData(world.other_owner, "dm"), secret),
         "TABLE_BROWSER_PLAYER_COOKIE": encode_session(SessionData(player, "player"), secret),
@@ -184,18 +207,23 @@ def main() -> None:
     with throwaway_database("table_browser") as dsn, TemporaryDirectory(prefix="table-browser-") as scratch:
         root = Path(scratch)
         env = _fixture(dsn, root / "media")
-        with _service(env, root / "player-port") as player, _service(env, root / "screen-port") as screen:
+        with (
+            _service(env, root / "player-port") as player,
+            _service(env, root / "screen-port") as screen,
+            _service(env | {"WORKBENCH_MEDIA_ENABLED": "0"}, root / "text-port") as text,
+        ):
             subprocess.run(
                 [bun, "run", "test:e2e", "--config", "playwright.table-stream.config.ts"],
                 cwd=ROOT / "ui",
                 check=True,
-                # Both phone profiles run their scenarios serially against one fixture.
-                timeout=120,
+                # Each phone profile runs serially, including three real degraded-mode poll cycles.
+                timeout=180,
                 env=env
                 | {
                     "TABLE_BROWSER_ENGINE": args.browser,
                     "TABLE_BROWSER_PLAYER_URL": player,
                     "TABLE_BROWSER_SCREEN_URL": screen,
+                    "TABLE_BROWSER_TEXT_URL": text,
                 },
             )
 
