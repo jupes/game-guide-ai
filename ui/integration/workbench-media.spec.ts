@@ -104,6 +104,7 @@ async function stopFromImage(
     if (options.loseAck) {
       await expect.poll(() => committed).toBe(true)
       await expect(dialog).toBeVisible()
+      await expect(live).toBeVisible()
       expect((await publicSlot(page.request, peer, campaign)).content).toBeNull()
       expect(await dialog.evaluate(el => el.contains(document.activeElement)
         || document.activeElement?.matches('.reveal-indicator__button--stop'))).toBe(true)
@@ -312,15 +313,11 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
   expect(npc.ok()).toBe(true)
   const { document_id: npcId } = await npc.json() as { document_id: string }
   await shareFixtureDocument(context.request, other, campaign)
-  await page.goto(`${other}/workspace#campaign=${campaign}&conversation=${thread}&document=${npcId}`)
   // A fixture API request runs outside the GM's tab. Mount the page against its new live picture.
   await page.reload()
-  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
-  const switchToChat = page.getByRole('button', { name: 'Chat', exact: true })
-  const switchToCanvas = page.getByRole('button', { name: 'Canvas', exact: true })
-  if (await switchToChat.isVisible()) await switchToChat.click()
+  await expand.press('Enter')
+  await viewer.getByRole('button', { name: 'Link to document' }).click()
   const originalSize = page.viewportSize()
-  await page.getByRole('button', { name: 'Link to document' }).click()
   if (hasTouch) await page.setViewportSize({ width: 667, height: 375 })
   const close = viewer.getByRole('button', { name: 'Close', exact: true })
   await expect.poll(() => measureTarget(close)).toMatchObject({ reachable: true })
@@ -331,10 +328,19 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
     const region = (await viewer.boundingBox())!
     const touch = await context.newCDPSession(page)
     try {
-      await touch.send('Input.synthesizeScrollGesture', {
-        x: Math.round(region.x + region.width / 2), y: Math.round(region.y + region.height * 0.8),
-        yDistance: -300, gestureSourceType: 'touch',
-      })
+      for (let attempt = 0; attempt < 5 && !(await measureTarget(documentSelect)).reachable; attempt++) {
+        const field = (await documentSelect.boundingBox())!
+        const direction = field.y + field.height / 2 > region.y + region.height / 2 ? -1 : 1
+        const x = region.x + region.width * 0.75
+        const y = region.y + region.height * (direction < 0 ? 0.85 : 0.15)
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+        for (let step = 1; step <= 8; step++) {
+          await touch.send('Input.dispatchTouchEvent', { type: 'touchMove',
+            touchPoints: [{ x, y: y + direction * step / 8 * region.height * 0.7 }] })
+          await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())))
+        }
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      }
       await expect.poll(() => measureTarget(documentSelect)).toMatchObject({ reachable: true })
     } finally {
       await touch.detach()
@@ -345,12 +351,21 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
     touch: hasTouch, screenshot: info.outputPath('gm-link-with-live-sharing.png'),
   })
   await expect(documentSelect).toHaveValue(npcId)
+  await close.click()
+  if (hasTouch && originalSize) await page.setViewportSize(originalSize)
+
+  await page.goto(`${other}/workspace#campaign=${campaign}&conversation=${thread}&document=${npcId}`)
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+  const switchToChat = page.getByRole('button', { name: 'Chat', exact: true })
+  const switchToCanvas = page.getByRole('button', { name: 'Canvas', exact: true })
+  if (await switchToChat.isVisible()) await switchToChat.click()
+  await page.getByRole('button', { name: 'Link to document' }).click()
+  await documentSelect.selectOption({ label: name })
   await viewer.getByRole('button', { name: 'Link image', exact: true }).click()
   await expect(viewer.getByRole('status')).toContainText('Image linked to document.')
   const linked = await context.request.get(`${origin}/campaigns/${campaign}/documents/${npcId}`)
   expect(await linked.json()).toMatchObject({ data: { name, portrait: { asset_id: entry.asset_id } } })
   await close.click()
-  if (hasTouch && originalSize) await page.setViewportSize(originalSize)
   if (await switchToCanvas.isVisible()) await switchToCanvas.click()
   await expect(page.locator('.canvas-host').getByRole('img', { name: alt })).toBeVisible()
   if (await switchToChat.isVisible()) await switchToChat.click()
@@ -367,12 +382,16 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
   if (hasTouch) await switchToChat.click()
   // The appended card is a portrait of the same asset, with the existing map above it.
   const portraitPreview = expand.last()
-  await portraitPreview.click()
+  await portraitPreview.press('Enter')
   const portraitViewer = page.getByRole('dialog', { name: 'Portrait', exact: true })
   await stopFromImage(page, portraitViewer, campaign, origin, { touch: hasTouch, keyboard: true })
+  await page.keyboard.press('Shift+Tab')
+  await expect(portraitViewer.getByRole('button', { name: 'Link to document' })).toBeFocused()
+  if (!hasTouch) await page.setViewportSize({ width: 390, height: 844 })
   await page.keyboard.press('Escape')
   await expect(portraitViewer).toBeHidden()
   await expect(portraitPreview).toBeFocused()
+  if (!hasTouch) await expect(switchToChat).toHaveAttribute('aria-pressed', 'true')
   expect(reservations).toEqual([`${collection}/attachment-intents`])
   expect(generated).toEqual([])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

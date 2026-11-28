@@ -15,9 +15,9 @@ export function DialogTableStop({ hasRevealStop = false }: { hasRevealStop?: boo
   if (!sound && (hasRevealStop || !shown)) return null
   return <button type="button" className="dialog-table-stop" onClick={(event) => {
     const dialog = event.currentTarget.closest<HTMLElement>('[role="dialog"]')
-    const heading = dialog?.querySelector<HTMLElement>('h2[tabindex]')
-    const fallback = heading ?? dialog
-    fallback?.focus()
+    // The trap wraps Shift+Tab from the dialog itself, including after Stop disappears.
+    const fallback = dialog?.hasAttribute('tabindex') ? dialog : dialog?.querySelector<HTMLElement>('h2[tabindex]')
+    fallback?.focus({ preventScroll: true })
     reveals.stop(STOP_ALL, REVEAL_COPY.everything)
     void audio.playback?.stop(null)
   }}>Stop all table sharing</button>

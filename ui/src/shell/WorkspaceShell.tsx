@@ -245,12 +245,13 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
     layoutRef.current = layout
     if (previous === 'wide' && layout !== 'wide' && shown) {
       const active = document.activeElement
-      const column =
-        active !== null && active !== document.body
-          ? columnOf(active, chatColumnRef.current, canvasColumnRef.current)
-          : focusColumnRef.current
+      const focusedColumn = active !== null && active !== document.body
+        ? columnOf(active, chatColumnRef.current, canvasColumnRef.current)
+        : focusColumnRef.current
+      // The image portal belongs to Chat even though its focus is outside both columns.
+      const column = imageViewer !== null ? 'chat' : focusedColumn
       if (column !== null) {
-        refocusRef.current = lastFocusedRef.current
+        refocusRef.current = imageViewer === null ? lastFocusedRef.current : null
         setView(column)
       }
     }
@@ -266,7 +267,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
       last !== null &&
       (!last.isConnected || (hostHidden && host.contains(last)))
     if (hiddenWithFocus || fellToBody) main.focus()
-  }, [layout, hasDrawer, drawerOpen, shown, setView, mainRef])
+  }, [layout, hasDrawer, drawerOpen, shown, setView, mainRef, imageViewer])
 
   // After the view the crossing chose is on screen, an element the browser blurred
   // while its column was hidden gets focus back (a browser drops focus from a
