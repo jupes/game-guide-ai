@@ -23,6 +23,7 @@ import { useTheme } from '../ds/theme'
 import { useAppNav } from './AppNav'
 import { useChannelSwitch } from './channelSwitch'
 import { useCurrentUser } from './currentUser'
+import { focusDialog } from './focusTrap'
 import { ModelPicker } from './ModelPicker'
 import { modesForRole, accentClass } from './modes'
 import { RevealIndicator } from './RevealIndicator'
@@ -42,6 +43,7 @@ export interface AppHeaderProps {
 
 interface HeaderLiveProps {
   compactLive: boolean
+  modalOpen: boolean
   imageViewer: HTMLElement | null
   fallbackFocus: () => void
 }
@@ -61,29 +63,44 @@ class HeaderLiveControls extends React.Component<HeaderLiveProps, object, Elemen
 
   componentDidUpdate(_previous: HeaderLiveProps, _state: object, before: Element | null): void {
     this.replacingFocus = false
+    if (before) this.restoreRemovedFocus(before)
+  }
+
+  private restoreRemovedFocus(before: Element): void {
     const document = this.group.current?.ownerDocument
-    if (!before || before.isConnected || !document || document.activeElement !== document.body) return
-    if (before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
+    if (before.isConnected || !document || document.activeElement !== document.body) return
+    if (!this.props.modalOpen && before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
       const replacement = this.group.current?.querySelector<HTMLButtonElement>(
-        this.props.compactLive ? '.reveal-indicator__stop-all' : '.gm-audio-strip__stop-all',
+        this.props.compactLive || before.matches('.gm-audio-strip__stop-all')
+          ? '.reveal-indicator__stop-all' : '.gm-audio-strip__stop-all',
       )
       if (replacement) {
         replacement.focus({ preventScroll: true })
-        return
+        if (document.activeElement === replacement) return
       }
     }
     this.props.fallbackFocus()
   }
 
-  private handleIndicatorRemoval = (): void => {
-    if (!this.replacingFocus) this.props.fallbackFocus()
+  private handleControlRemoval = (): void => {
+    if (this.replacingFocus) return
+    const before = this.group.current?.ownerDocument.activeElement
+    // Either read can settle after the layout switch. Choose the surviving
+    // control after React has finished committing both sibling updates.
+    if (before) queueMicrotask(() => this.restoreRemovedFocus(before))
+  }
+
+  private audioRegionRef = (node: HTMLElement | null) => {
+    if (node) return () => {
+      if (node.contains(node.ownerDocument.activeElement)) this.handleControlRemoval()
+    }
   }
 
   render(): React.JSX.Element {
     const { compactLive, imageViewer, fallbackFocus } = this.props
     return <div ref={this.group} className="app-header__live" onClick={imageViewer ? fallbackFocus : undefined}>
-      <RevealIndicator fallbackFocus={this.handleIndicatorRemoval} compactLive={compactLive} imageOpen={imageViewer !== null} />
-      {!compactLive && !imageViewer && <LiveCueControls />}
+      <RevealIndicator fallbackFocus={this.handleControlRemoval} compactLive={compactLive} imageOpen={imageViewer !== null} />
+      {!compactLive && !imageViewer && <LiveCueControls ref={this.audioRegionRef} />}
     </div>
   }
 }
@@ -101,8 +118,17 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
       if (imageViewer.isConnected && !imageViewer.contains(document.activeElement)) imageViewer.focus({ preventScroll: true })
       return
     }
+    if (inert) {
+      // Several workspace dialogs use a body portal. The modal owns keyboard
+      // focus while the selected channel and its siblings are inert.
+      const dialog = channelsRef.current?.ownerDocument.querySelector<HTMLElement>(
+        '[role="dialog"][aria-modal="true"]:not([hidden], [hidden] *, [inert], [inert] *)',
+      )
+      if (dialog) focusDialog(dialog)
+      return
+    }
     channelsRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
-  }, [imageViewer])
+  }, [imageViewer, inert])
 
   return (
     <nav className="app-header" aria-label="Channels">
@@ -122,7 +148,8 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
         </div>
       </div>
 
-      <HeaderLiveControls compactLive={compactLive} imageViewer={imageViewer} fallbackFocus={afterLiveControl} />
+      <HeaderLiveControls compactLive={compactLive} modalOpen={inert || imageViewer !== null}
+        imageViewer={imageViewer} fallbackFocus={afterLiveControl} />
 
       {showSettings && (
         <div className="app-header__controls" inert={inert}>

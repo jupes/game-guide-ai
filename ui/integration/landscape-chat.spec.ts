@@ -292,27 +292,63 @@ for (const readEarlier of [false, true]) {
   })
 }
 
-test('changing only the phone height preserves keyboard access to live Stop and the focused draft', async ({ page }) => {
+test('changing only the phone height preserves keyboard access to live Stop and the focused draft', async ({ page }, info) => {
   const origin = fixture('PLAYER_URL')
   const campaign = fixture('MEDIA_CAMPAIGN')
   await page.context().addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
-  // Loss of audio state leaves Stop enabled until service returns, even with no active cue.
-  await page.route(`**/campaigns/${campaign}/stream`, route => route.fulfill({ status: 503 }))
-  // An older service has no aggregate snapshot. Its ordinary reveal read stays
-  // healthy while the separate audio read fails, so only audio owns a live Stop.
+  // Let the first real reveal read establish the empty table before the older
+  // service's refused stream and absent aggregate snapshot trigger a fresh read.
+  let refuseStream = () => {}
+  const streamGate = new Promise<void>(resolve => { refuseStream = resolve })
+  let releaseReveal = () => {}
+  const revealGate = new Promise<void>(resolve => { releaseReveal = resolve })
+  let revealReads = 0
+  await page.route(`**/campaigns/${campaign}/stream`, async route => {
+    await streamGate
+    await route.fulfill({ status: 503, headers: { 'Retry-After': '30' } })
+  })
   await page.route(`**/campaigns/${campaign}/snapshot`, route => route.fulfill({ status: 404 }))
   await page.route(`**/campaigns/${campaign}/sessions/*/audio`, route => route.fulfill({ status: 503 }))
-  await page.setViewportSize({ width: 844, height: 600 })
-  await page.goto(`${origin}/workspace#campaign=${campaign}&document=${fixture('MEDIA_PUBLIC_DOCUMENT')}`)
+  await page.route(`**/campaigns/${campaign}/reveals`, async route => {
+    const initial = ++revealReads === 1
+    const response = await route.fetch()
+    if (!initial) await revealGate
+    await route.fulfill({ response })
+  })
   const split = page.getByRole('region', { name: 'Live table audio' }).getByRole('button', { name: 'Stop all' })
   const combined = page.getByRole('group', { name: 'Live at the table' }).getByRole('button', { name: 'Stop all' })
-  await expect(page.getByRole('button', { name: 'Reveal to party' })).toBeVisible()
-  await split.focus()
-  await expect(split).toBeFocused()
-  await page.setViewportSize({ width: 844, height: 390 })
-  await expect(combined).toBeFocused()
-  await page.setViewportSize({ width: 844, height: 600 })
-  await expect(split).toBeFocused()
+  const reveal = page.getByRole('button', { name: 'Reveal to party' })
+  try {
+    await page.setViewportSize({ width: 844, height: 600 })
+    await page.goto(`${origin}/workspace#campaign=${campaign}&document=${fixture('MEDIA_PUBLIC_DOCUMENT')}`)
+    await expect(reveal).toBeVisible()
+    await page.keyboard.press('Tab')
+    await split.focus()
+    await expect(split).toBeFocused()
+    await page.setViewportSize({ width: 844, height: 390 })
+    await expect(combined).toBeFocused()
+    refuseStream()
+    await expect(page.locator('.reveal-indicator[data-state="unknown"]')).toBeVisible()
+    await page.setViewportSize({ width: 844, height: 600 })
+    // The same focused DOM control is now reveal-only. The separate audio Stop
+    // remains usable when the confirmed empty picture removes that reveal control.
+    const revealStop = page.getByRole('group', { name: 'What the table sees' }).getByRole('button', { name: 'Stop all' })
+    await expect(revealStop).toBeFocused()
+    await expect(split).toBeVisible()
+    releaseReveal()
+    await expect(reveal).toBeVisible()
+    await expect(revealStop).toBeHidden()
+    await expect(split).toBeFocused()
+    await page.screenshot({ path: info.outputPath('live-audio-stop-focus.png'), scale: 'css', animations: 'disabled' })
+    const stop = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/audio/stop'))
+    await page.keyboard.press('Enter')
+    const ack = await stop
+    expect(ack.status()).toBe(200)
+    expect(await ack.json()).toMatchObject([{ slot: 'ambience', playing: null }, { slot: 'one_shot', playing: null }])
+  } finally {
+    refuseStream()
+    releaseReveal()
+  }
 
   await page.getByRole('button', { name: 'Chat', exact: true }).tap()
   const composer = page.getByRole('textbox', { name: 'Message', exact: true })

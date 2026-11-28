@@ -11,10 +11,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ThemeProvider } from '../ds/theme'
-import { BRANN, liveFixture } from '../gm/revealFixtures'
+import { BRANN, FIXTURE_SESSION_ID, liveFixture, pictureFixture } from '../gm/revealFixtures'
 import { installMatchMediaWidth, type MatchMediaWidthStub } from '../testing/matchMediaWidth'
 import {
-  defaultWorkbenchRoute, documentBody, live, mountSelected, mountWorkbench, revealPicture, seatBody, versionBody,
+  defaultWorkbenchRoute, documentBody, live, mountSelected, mountWorkbench, revealPicture, seatBody, tableSessionBody, versionBody,
   type Call, type MountOptions, type Route,
 } from '../testing/workbenchHarness'
 import { ConversationStoreProvider } from './ConversationStoreContext'
@@ -107,15 +107,19 @@ describe('it stays operable above a modal', () => {
     const user = userEvent.setup()
     const { server } = await mountShell(1280, ONE, WITH_DOC)
     await user.click(await screen.findByRole('button', { name: 'Change what the table sees' }))
-    await screen.findByRole('dialog', { name: 'Reveal Ondrey' })
+    const sheet = await screen.findByRole('dialog', { name: 'Reveal Ondrey' })
     expect(parts().length).toBeGreaterThan(0)
     for (const part of parts()) expect(part).toHaveAttribute('inert')
     expect(document.querySelector('.workspace-shell__body')).toHaveAttribute('inert')
     // Positive control above; the point of this test:
     expect(indicator().closest('[inert]')).toBeNull()
-    await user.click(within(indicator()).getByRole('button', { name: 'Stop all (1)' }))
+    const stop = within(indicator()).getByRole('button', { name: 'Stop all (1)' })
+    stop.focus()
+    await user.keyboard('{Enter}')
     await waitFor(() => expect(server.calls.filter(isStop)).toHaveLength(1))
     expect(JSON.parse(server.calls.find(isStop)?.body ?? '{}')).toMatchObject({ scope: 'all' })
+    await waitFor(() => expect(stop).not.toBeInTheDocument())
+    expect(sheet.contains(document.activeElement)).toBe(true)
   })
 
   it('is not inert while the navigation drawer is open on a phone', async () => {
@@ -123,10 +127,15 @@ describe('it stays operable above a modal', () => {
     await mountShell(375, ONE)
     await screen.findByRole('button', { name: 'Stop all (1)' })
     await user.click(screen.getByRole('button', { name: 'Open navigation' }))
-    await screen.findByRole('dialog', { name: 'Navigation' })
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' })
     for (const part of parts()) expect(part).toHaveAttribute('inert')
     expect(indicator().closest('[inert]')).toBeNull()
-    expect(within(indicator()).getByRole('button', { name: 'Stop all (1)' })).toBeEnabled()
+    const stop = within(indicator()).getByRole('button', { name: 'Stop all (1)' })
+    expect(stop).toBeEnabled()
+    stop.focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(stop).not.toBeInTheDocument())
+    expect(drawer.contains(document.activeElement)).toBe(true)
   })
 
   it('is not inert behind the loss guard either', async () => {
@@ -295,6 +304,98 @@ describe("another document's sheet, without swapping the canvas (REVEAL-14)", ()
 })
 
 describe('focus never falls to <body> when the indicator goes away', () => {
+  const selectedChannel = () => within(screen.getByRole('navigation', { name: 'Channels' })).getByRole('button', { pressed: true })
+
+  async function splitControlsWithPendingRead(domain: 'reveal' | 'audio' = 'reveal') {
+    let sounding = true
+    let showReveal = true
+    let holdRead = false
+    let held: Call | undefined
+    const empty = pictureFixture({ epoch: 4 })
+    empty.slots[0].seq = 2
+    const revealAnswer = () => showReveal ? ONE : { schema_version: 1, state: empty }
+    const frames = () => ['ambience', 'one_shot'].map(slot => ({
+      schema_version: 1, event: 'audio', slot, session_id: FIXTURE_SESSION_ID, gen: 1,
+      audio_epoch: sounding ? 0 : 1, seq: slot === 'one_shot' ? 0 : sounding ? 1 : 2,
+      playing: slot === 'ambience' && sounding ? { cue_id: 'cue_Rain', title: 'Rain', loop: true,
+        start_offset_ms: 0, duration_ms: 20000, started_at: '2026-11-27T19:00:00Z' } : null,
+    }))
+    const { server } = await mountShell(1280, ONE, { route: call => {
+      if (call.url.endsWith('/table-session')) return { status: 200, body: tableSessionBody({ audio: true }) }
+      if (call.url.endsWith('/cues/capability')) return { status: 204 }
+      const domainRead = domain === 'reveal' ? isReveals(call) : call.method === 'GET' && call.url.endsWith('/audio')
+      if (domainRead && holdRead) { held = call; return 'defer' }
+      if (isStop(call)) { showReveal = false; return { status: 200, body: revealAnswer() } }
+      if (isReveals(call)) return { status: 200, body: revealAnswer() }
+      if (call.method === 'POST' && call.url.endsWith('/audio/stop')) sounding = false
+      if (call.url.endsWith('/audio') || call.url.endsWith('/audio/stop')) return { status: 200, body: frames() }
+      return defaultWorkbenchRoute(call)
+    } })
+    const audio = within(await screen.findByRole('region', { name: 'Live table audio' }))
+    await audio.findByRole('button', { name: 'Stop Rain' })
+    const audioStop = audio.getByRole('button', { name: 'Stop all' })
+    const revealStop = within(indicator()).getByRole('button', { name: 'Stop all (1)' })
+    holdRead = true
+    const pending = domain === 'reveal' ? live.reveals.refresh() : undefined
+    // Cue playback polls independently of the reveal store's explicit refresh.
+    await waitFor(() => expect(held).toBeDefined(), { timeout: 4000 })
+    async function finishRead() {
+      holdRead = false
+      if (domain === 'reveal') showReveal = false
+      else sounding = false
+      await act(async () => {
+        held!.reply({ status: 200, body: domain === 'reveal' ? revealAnswer() : frames() })
+        await pending
+      })
+      expect(domain === 'reveal' ? revealStop : audioStop).not.toBeInTheDocument()
+    }
+    return { audioStop, revealStop, finishRead, server }
+  }
+
+  it('moves a focused reveal Stop to the surviving audio Stop when a read withdraws the reveal', async () => {
+    const { audioStop, revealStop, finishRead, server } = await splitControlsWithPendingRead()
+    revealStop.focus()
+    await finishRead()
+    expect(audioStop).toHaveFocus()
+    expect(server.calls.filter(call => call.method === 'POST' && call.url.endsWith('/audio/stop'))).toHaveLength(0)
+
+    await userEvent.setup().keyboard('{Enter}')
+    await waitFor(() => expect(audioStop).not.toBeInTheDocument())
+    expect(server.calls.filter(call => call.method === 'POST' && call.url.endsWith('/audio/stop'))).toHaveLength(1)
+    expect(server.calls.filter(isStop)).toHaveLength(0)
+    expect(selectedChannel()).toHaveFocus()
+  })
+
+  it('moves a focused audio Stop to the surviving reveal Stop when a read finds silence', async () => {
+    const { audioStop, revealStop, finishRead, server } = await splitControlsWithPendingRead('audio')
+    const firstCall = server.calls.length
+    audioStop.focus()
+    await finishRead()
+    expect(revealStop).toHaveFocus()
+    const posts = () => server.calls.slice(firstCall).filter(call => call.method === 'POST')
+    expect(posts()).toHaveLength(0)
+
+    await userEvent.setup().keyboard('{Enter}')
+    await waitFor(() => expect(revealStop).not.toBeInTheDocument())
+    expect(posts().map(call => call.url)).toEqual(['/campaigns/cmp_A/reveals/stop'])
+    expect(JSON.parse(posts()[0].body!)).toMatchObject({ scope: 'all' })
+    expect(selectedChannel()).toHaveFocus()
+  })
+
+  it.each(['blur', 'outside', 'summary'] as const)('preserves the %s focus choice when the reveal read settles', async choice => {
+    const { audioStop, revealStop, finishRead } = await splitControlsWithPendingRead()
+    revealStop.focus()
+    const outside = screen.getByRole('switch', { name: 'Dark theme' })
+    if (choice === 'blur') revealStop.blur()
+    if (choice === 'outside') outside.focus()
+    if (choice === 'summary') within(indicator()).getByRole('button', { name: /^Revealed/ }).focus()
+    await finishRead()
+    expect(audioStop).not.toHaveFocus()
+    const expected = choice === 'blur' ? document.body
+      : choice === 'outside' ? outside : selectedChannel()
+    expect(expected).toHaveFocus()
+  })
+
   it('pressing the last Stop moves focus to the selected channel', async () => {
     const user = userEvent.setup()
     await mountShell(1280, ONE)

@@ -14,6 +14,12 @@ export const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), ' +
   'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** Put focus at the start of this modal, where its Tab wrap can take over. */
+export function focusDialog(dialog: HTMLElement): void {
+  const target = dialog.hasAttribute('tabindex') ? dialog : dialog.querySelector<HTMLElement>('h2[tabindex]')
+  target?.focus({ preventScroll: true })
+}
+
 /**
  * For a Tab keydown inside `container`: Tab on the last stop goes to the
  * first; Shift+Tab on the first stop, or on the container itself (which holds
