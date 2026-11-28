@@ -14,16 +14,14 @@ The fallback is deliberately an ALLOWLIST rather than a catch-all
 `/{path:path}` route: threat-model SEC-3 requires that Workbench routes not
 enumerate, and a catch-all would swallow a mistyped API path into `text/html`
 where a caller expected JSON (and would shadow `/assets/...`, MS-7).
-`CLIENT_ROUTES` is the ONLY set of paths this answers for; everything else
-keeps answering exactly what a service-only image answers today -- a JSON 404
-produced by FastAPI's own default handler. This module registers no handler;
-`service/app.py` installs `service.workbench_api`'s two application-wide ones
-(`install_workbench`), and for anything that is not a Workbench route they
-delegate to that same default, so the answer is unchanged.
+`CLIENT_ROUTES` identifies the paths that serve the main application shell.
+Unknown reads receive a JSON 404. Non-read methods on API paths use FastAPI's
+normal route matching, including its 405 and Allow on a known path.
+`service/app.py` installs the application-wide error handlers through
+`install_workbench`. They delegate ordinary API errors to FastAPI.
 
 `install_spa` must be the LAST thing `service/app.py` calls: the `StaticFiles`
-mount it registers is a `Mount("/")`, which matches every path, so anything
-registered after it becomes unreachable
+mount it registers can match a read at every path, so it must follow API routes
 (`service/tests/test_spa_fallback.py::test_spa_fallback_is_registered_after_every_api_route`
 pins the order with an AST check over `service/app.py`).
 """
@@ -35,6 +33,8 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Match, Mount
+from starlette.types import Scope
 
 from .security_headers import TABLE_PAGE_HEADERS
 
@@ -52,6 +52,30 @@ SPA_ROUTE_PREFIX = "spa:"
 #: Name of the `StaticFiles` mount that serves everything else under `dist`
 #: (chiefly `/assets/...`, the built bundle).
 SPA_MOUNT_NAME = "ui"
+
+
+class _BundleMount(Mount):
+    """Serve bundle reads while leaving API method selection to the router."""
+
+    def __init__(self, dist: Path) -> None:
+        self._static = StaticFiles(directory=dist, html=True)
+        super().__init__("/", app=self._static, name=SPA_MOUNT_NAME)
+        # The release bundle is immutable. Its actual files can answer 405
+        # without a filesystem lookup on the event loop for every unknown POST.
+        self._files = frozenset(
+            str(path.relative_to(dist)) for path in dist.rglob("*") if not path.is_symlink() and path.is_file()
+        )
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] != "http":
+            return Match.NONE, {}
+        if scope["method"] in {"GET", "HEAD"}:
+            return super().matches(scope)
+        if self._static.get_path(scope) in self._files:
+            # An earlier API route with the same path retains its Allow header.
+            _, child_scope = super().matches(scope)
+            return Match.PARTIAL, child_scope
+        return Match.NONE, {}
 
 
 def install_spa(app: FastAPI, dist: Path) -> None:
@@ -113,4 +137,4 @@ def install_spa(app: FastAPI, dist: Path) -> None:
         "/manifest.webmanifest", _serve_manifest, methods=["GET", "HEAD"],
         include_in_schema=False, name="spa:/manifest.webmanifest",
     )
-    app.mount("/", StaticFiles(directory=dist, html=True), name=SPA_MOUNT_NAME)
+    app.router.routes.append(_BundleMount(dist))

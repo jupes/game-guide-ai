@@ -836,7 +836,7 @@ curl -s -i -X POST http://127.0.0.1:8080/nope                    # and body as t
 **Rotating the secret.** Each instance reads `job-scheduler-secret:latest` when
 it starts, and the job sends the header it was last given, so no order of the
 steps avoids a gap: until both sides hold the new value, calls are refused (the
-`405` below) and run nothing. That is harmless — the rows wait for the next call
+`404` below) and run nothing. That is harmless — the rows wait for the next call
 and for the request hook — so keep the gap short and confirm its end. Add a
 version (step 1, with `versions add` in place of `create`); redeploy, so that
 every instance starts on it; set the job's header (`gcloud scheduler jobs update
@@ -853,7 +853,7 @@ means, from the route's side:
 |---|---|---|
 | `200` | The route ran. The body is `{"ran": n, "failed": m, "remaining": true/false}`, counts only. `ran: 0, remaining: true` is also what an instance answers at once when it is already running job work, or has no free database connection | Nothing. A batch that stopped with work `remaining` goes on at the next tick, and the request hook runs jobs between ticks |
 | `503` | `{"detail": "jobs unavailable"}`: this instance cannot run jobs now. It has no database yet (it started during an outage; the call itself looks again, rationed like every getter), its schema is one this build refuses, the database went away during the call (a WARNING line below), or something failed around a job (an ERROR line below) | `/healthz` (through the §7 proxy before §9) shows `migrations`; the service's log shows the line; then §3's instance |
-| `405` | The route refused the call and answered as a path that does not exist, which in this image — the built UI is served from `/` — is a `405` (a `404` in an image without the UI). The secret in the running revision is unset, shorter than 32 characters, or not the job's header | Compare the job's header with the secret version the revision reads; see "Rotating the secret" |
+| `404` | The service answers the same way as a missing path with or without the UI installed. The scheduler secret is unset, shorter than 32 characters, or differs from the job's header | Compare the job's header with the secret version the revision reads. Follow "Rotating the secret" above |
 | `403` | Google's front end refused the OIDC token before the service saw it: the `job-scheduler` account lacks `roles/run.invoker` on the service, or the audience is not the service URL | Step 3; step 4's `--oidc-token-audience` |
 | deadline exceeded | The call outlived `--attempt-deadline`, usually on a cold instance whose start waited for another instance's migrations (§7) | Nothing unless it repeats. Jobs are at-least-once with a lease, so whatever ran is recorded or runs again |
 

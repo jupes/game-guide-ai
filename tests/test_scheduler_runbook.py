@@ -265,8 +265,8 @@ def test_each_answer_the_runbook_explains_is_what_the_real_app_answers(tmp_path:
         missing = TestClient(appmod.app).post("/nope")
         refused.append(_post({}))
         assert refused[-1] == (missing.status_code, missing.content)
-    (without_ui, _), (with_ui, _) = refused
-    assert f"a `{without_ui}` in an image without the UI" in rows[str(with_ui)]
+    assert refused == [(404, b'{"detail":"Not Found"}')] * 2
+    assert "missing path" in rows["404"]
 
     # The image the runbook is about serves the built UI from `/`.
     dockerfile = DOCKERFILE_CLOUD.read_text(encoding="utf-8")
