@@ -439,11 +439,14 @@ def test_chat_error_is_logged_with_context_no_prompt_leak():
     secret_prompt = "my-secret-prompt-text-123"
     try:
         with _CaptureLogs() as cap:
-            c = _client_raising(ValueError("boom"))
-            c.post("/chat", json={"prompt": secret_prompt, "mode": "spell"})
+            c = _client_raising(ValueError(secret_prompt))
+            response = c.post("/chat", json={"prompt": secret_prompt, "mode": "spell"})
+        assert response.status_code == 500
+        assert response.json() == {"detail": "internal error"}
         assert cap.records, "expected an error to be logged"
-        blob = "\n".join(r.getMessage() for r in cap.records)
+        blob = "\n".join(logging.Formatter().format(r) for r in cap.records)
         assert "spell" in blob, "expected mode in log context"
+        assert all(r.exc_info is None for r in cap.records)
         assert secret_prompt not in blob, "raw prompt must not be logged"
     finally:
         app.dependency_overrides.clear()

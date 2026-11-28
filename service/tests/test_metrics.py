@@ -239,7 +239,7 @@ def test_ui_metrics_endpoint_rejects_service_metric_names():
 
 class _RaisingSink:
     def record(self, point) -> None:
-        raise RuntimeError("telemetry unavailable")
+        raise RuntimeError("private-telemetry-response")
 
 
 def test_ui_metrics_endpoint_fails_open_when_storage_is_unavailable(caplog):
@@ -264,6 +264,7 @@ def test_ui_metrics_endpoint_fails_open_when_storage_is_unavailable(caplog):
     assert response.status_code == 202
     assert response.json() == {"accepted": 1}
     assert "metric recording failed" in caplog.text
+    assert "private-telemetry-response" not in caplog.text
 
 
 class _FakeObservation:
@@ -336,12 +337,23 @@ def test_metrics_sink_is_offline_by_default():
 
 def test_metrics_sink_degrades_when_enabled_storage_cannot_start(caplog):
     def unavailable_client():
-        raise RuntimeError("bad credentials")
+        raise RuntimeError("private-client-credentials")
 
     sink = build_metrics_sink(enabled=True, client_factory=unavailable_client)
 
     assert isinstance(sink, NoopMetricsSink)
     assert "serving without metrics" in caplog.text
+    assert "private-client-credentials" not in caplog.text
+
+
+def test_metrics_configuration_failure_still_serves_without_metrics(monkeypatch, caplog):
+    def unavailable():
+        raise RuntimeError("private-configuration")
+
+    monkeypatch.setattr("service.tracing.tracing_enabled", unavailable)
+    assert isinstance(build_metrics_sink(), NoopMetricsSink)
+    assert "serving without metrics" in caplog.text
+    assert "private-configuration" not in caplog.text
 
 
 class _AnsweringService:

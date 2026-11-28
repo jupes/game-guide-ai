@@ -26,10 +26,12 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from service.rag import REFUSAL
+from service.tracing import local_evaluation_tracing, private_model_tracing
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,8 @@ class Evaluator(Protocol):
 def score_rows(rows: list[dict], *, evaluator: Evaluator) -> list[dict]:
     """Run the injected evaluator over rows and normalize each metric (NaN/None →
     Unknown). Returns one normalized metric dict per row (aligned with `rows`)."""
-    raw = evaluator.score(rows)
+    with private_model_tracing():
+        raw = evaluator.score(rows)
     return [{metric: normalize_metric(v) for metric, v in row_scores.items()} for row_scores in raw]
 
 
@@ -156,12 +159,24 @@ def _answer_with_trace(svc, case: AnswerCase, langfuse):
     contextvars) to attach scores to. Returns (ChatResponse, contexts, trace_id|None);
     contexts are the FULL retrieved chunk texts the LLM saw (zgm) — the Ragas
     context metrics must score those, not the truncated display snippets."""
-    if langfuse is None:
-        resp, contexts = svc.answer_with_contexts(case.question, mode=case.mode)
-        return resp, contexts, None
-    with langfuse.start_as_current_span(name=f"eval:{case.question[:60]}") as span:
-        resp, contexts = svc.answer_with_contexts(case.question, mode=case.mode)
-        trace_id = getattr(span, "trace_id", None)
+    trace_id = None
+    parent = ExitStack()
+    try:
+        if langfuse is not None:
+            try:
+                span = parent.enter_context(langfuse.start_as_current_span(name="eval:answer"))
+                trace_id = getattr(span, "trace_id", None)
+            except Exception:
+                pass  # Scoring is optional. Answer the case exactly once.
+        with local_evaluation_tracing(has_score_client=bool(trace_id)):
+            resp, contexts = svc.answer_with_contexts(case.question, mode=case.mode)
+    finally:
+        # close() ends the observation without forwarding a private provider exception
+        # to OpenTelemetry's automatic exception recorder.
+        try:
+            parent.close()
+        except Exception:
+            pass
     return resp, contexts, trace_id
 
 

@@ -591,9 +591,8 @@ def generate_answer(
     `client` is required, here and in the three structured calls above: the
     ProviderClientFactory's client (a fake in tests), never one built here,
     which would skip the factory's timeouts, attempt deadline and retry
-    settings (agent-forge-harness-7gf). `config` is the LangChain
-    RunnableConfig (Langfuse callbacks); forwarded to the model so the LLM
-    call is traced (CP3).
+    settings (agent-forge-harness-7gf). The model receives the graph's
+    RunnableConfig, which can include a Langfuse callback for a local synthetic eval.
     """
     # Defensive: callers reach here only past the grounding gate (non-empty
     # context). An empty context or question is a programming error, not input.

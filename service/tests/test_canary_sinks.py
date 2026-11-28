@@ -375,11 +375,19 @@ class _State(TypedDict):
     note: str
 
 
+def _synthetic_eval_config(monkeypatch: pytest.MonkeyPatch, *, version: str = "test") -> dict:
+    monkeypatch.setenv("RAG_TRACE_FULL_CONTENT", "1")
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    with tracing.local_evaluation_tracing(has_score_client=True):
+        return tracing.build_trace_config(model="m", mode="gm", version=version)
+
+
 def test_tracing_reaches_service_tracing_and_records_graph_inputs(leak_capture: LeakCapture,
-                                                                  canary_world: CanaryWorld) -> None:
+                                                                  canary_world: CanaryWorld,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
     """H-T1."""
     handler = leak_capture.tracing()
-    config = tracing.build_trace_config(model="m", mode="gm")
+    config = _synthetic_eval_config(monkeypatch)
     assert config["callbacks"] == [handler]
     graph = StateGraph(_State)
     graph.add_node("first", lambda state: {"note": state["note"] + " first"})
@@ -409,11 +417,12 @@ def test_tracing_also_captures_the_langfuse_client(leak_capture: LeakCapture, ca
 
 
 def test_tracing_records_the_config_metadata_handed_to_callbacks(leak_capture: LeakCapture,
-                                                                 canary_world: CanaryWorld) -> None:
+                                                                 canary_world: CanaryWorld,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     """H-T1: a canary only in the trace metadata (here ``service_version``) still reaches the recorder."""
     canary = canary_world.mint("version", max_chars=20)
     leak_capture.tracing()
-    config = tracing.build_trace_config(model="m", mode="gm", version=canary.token)
+    config = _synthetic_eval_config(monkeypatch, version=canary.token)
     graph = StateGraph(_State)
     graph.add_node("only", lambda state: {"note": state["note"] + " seen"})
     graph.add_edge(START, "only")

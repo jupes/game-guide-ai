@@ -1,17 +1,19 @@
-"""
-Tests for env-gated Langfuse tracing config (ziw.2 / CP3).
-
-Tracing is OFF by default so the test suite / CI never emit traces or require live
-Langfuse keys. When enabled (RAG_TRACING truthy) a callback + metadata are attached.
-
-Run from repo root:
-    uv run --with '.[test]' python -m pytest service/test_tracing.py -q
-"""
+"""Local content tracing is scoped to explicit answer evaluations."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from langchain_core.runnables import RunnableLambda
+from langchain_core.runnables.config import var_child_runnable_config
+from langchain_core.tracers.context import collect_runs, tracing_v2_callback_var
+from langsmith import get_tracing_context, tracing_context
+
 from service.tracing import (
     build_trace_config,
+    local_evaluation_tracing,
+    private_model_tracing,
     service_version,
     trace_metadata,
     tracing_enabled,
@@ -65,14 +67,71 @@ def test_service_version_git_lookup_runs_once(monkeypatch):
     assert calls["n"] == 1
 
 
-def test_build_trace_config_enabled_attaches_callback_and_metadata(monkeypatch):
-    monkeypatch.setenv("RAG_TRACING", "1")
-    # Dummy keys so the Langfuse handler constructs without warnings; no network
-    # happens at construction (flush is lazy).
-    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
-    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
-    cfg = build_trace_config(model="gpt-4o-mini", mode="gm", version="v1")
+@pytest.mark.parametrize(("metric_flag", "content_flag", "deployed", "client", "allowed"), [
+    ("1", "on", None, True, True),
+    ("1", "1", None, False, False),
+    ("1", "", None, True, False),
+    ("0", "1", None, True, False),
+    ("1", "1", "", True, False),
+    ("1", "1", "test-service", True, False),
+])
+def test_content_trace_requires_each_local_opt_in(
+    monkeypatch, metric_flag, content_flag, deployed, client, allowed,
+):
+    calls = []
+    monkeypatch.setattr("langfuse.langchain.CallbackHandler", lambda: calls.append(1) or object())
+    monkeypatch.setenv("RAG_TRACING", metric_flag)
+    monkeypatch.setenv("RAG_TRACE_FULL_CONTENT", content_flag)
+    if deployed is None:
+        monkeypatch.delenv("K_SERVICE", raising=False)
+    else:
+        monkeypatch.setenv("K_SERVICE", deployed)
+    with local_evaluation_tracing(has_score_client=client):
+        cfg = build_trace_config(model="gpt-4o-mini", mode="gm", version="v1")
+        # Another request on this process cannot inherit local eval permission.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            assert worker.submit(build_trace_config, model="m", mode="gm").result() == {}
+    assert build_trace_config(model="m", mode="gm") == {}
+    if not allowed:
+        assert calls == [] and cfg == {}
+        return
+    assert calls == [1]
     assert cfg["metadata"]["model"] == "gpt-4o-mini"
     assert cfg["metadata"]["mode"] == "gm"
     assert cfg["metadata"]["service_version"] == "v1"
     assert isinstance(cfg.get("callbacks"), list) and len(cfg["callbacks"]) == 1
+
+
+def test_private_model_scope_detaches_ambient_recorders_even_on_error(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    runnable = RunnableLambda(lambda value: value)
+    with tracing_context(enabled="local"), collect_runs() as runs:
+        child = var_child_runnable_config.set({"callbacks": [runs], "metadata": {"source": "outer"}})
+        tracer = tracing_v2_callback_var.set(runs)
+        try:
+            with pytest.raises(ValueError, match="synthetic failure"), private_model_tracing():
+                assert get_tracing_context()["enabled"] is False
+                assert tracing_v2_callback_var.get() is None
+                assert runnable.invoke("synthetic private input") == "synthetic private input"
+                raise ValueError("synthetic failure")
+            assert runs.traced_runs == []
+            assert get_tracing_context()["enabled"] == "local"
+            assert var_child_runnable_config.get()["callbacks"] == [runs]
+            assert tracing_v2_callback_var.get() is runs
+        finally:
+            tracing_v2_callback_var.reset(tracer)
+            var_child_runnable_config.reset(child)
+
+
+def test_callback_initialization_warning_contains_no_exception_data(monkeypatch, caplog):
+    def fail():
+        raise RuntimeError("synthetic private setting")
+
+    monkeypatch.setattr("langfuse.langchain.CallbackHandler", fail)
+    monkeypatch.setenv("RAG_TRACING", "1")
+    monkeypatch.setenv("RAG_TRACE_FULL_CONTENT", "1")
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    with local_evaluation_tracing(has_score_client=True):
+        assert "callbacks" not in build_trace_config(model="m", mode="gm", version="v1")
+    assert "unavailable" in caplog.text
+    assert "synthetic private setting" not in caplog.text

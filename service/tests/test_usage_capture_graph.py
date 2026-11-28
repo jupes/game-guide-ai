@@ -410,8 +410,8 @@ def test_a_suggestions_provider_failure_is_none_not_a_parse_failure(
 
 # Valid JSON of the wrong shape: the parser gets past json.loads and pydantic
 # raises a ValidationError, not a bare ValueError (review H-1, mutant M2).
-_SUGG_WRONG_SHAPE = '[{"style": "practical"}]'
-_OBJECT_WRONG_SHAPE = '{"name": "x"}'
+_SUGG_WRONG_SHAPE = '[{"style": "private-garnish-marker"}]'
+_OBJECT_WRONG_SHAPE = '{"name": "private-garnish-marker"}'
 
 
 @pytest.mark.parametrize(
@@ -435,7 +435,7 @@ _OBJECT_WRONG_SHAPE = '{"name": "x"}'
     ],
 )
 def test_a_malformed_structuring_reply_is_an_ok_attempt_not_a_provider_error(
-    mode, replies, purpose, field, records, outcome_records,
+    mode, replies, purpose, field, records, outcome_records, caplog,
 ):
     """A parse failure is ours, not the provider's — and it was still billed."""
     svc = _service(_SeqLLM(replies))
@@ -452,6 +452,11 @@ def test_a_malformed_structuring_reply_is_an_ok_attempt_not_a_provider_error(
     outcomes = [r for r in outcome_records if r["purpose"] == purpose]
     assert len(outcomes) == 1
     assert outcomes[0]["outcome"] == "parse_failure"
+    # Pydantic exceptions can include the entire rejected reply in their message.
+    warnings = [record for record in caplog.records if record.name == "service.graph"]
+    assert len(warnings) == 1
+    assert warnings[0].exc_info is None
+    assert "private-garnish-marker" not in caplog.text
 
 
 def test_the_statblock_cost_guard_still_skips_the_call_entirely(records, outcome_records):

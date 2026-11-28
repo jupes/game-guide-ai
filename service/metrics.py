@@ -237,24 +237,21 @@ def build_metrics_sink(
     client_factory: Callable[[], Any] | None = None,
 ) -> MetricsSink:
     """Build the runtime sink, reusing the service's opt-in tracing switch."""
-    if enabled is None:
-        from .tracing import tracing_enabled
-
-        enabled = tracing_enabled()
-    if not enabled:
-        return NoopMetricsSink()
-
     try:
+        if enabled is None:
+            from .tracing import tracing_enabled
+
+            enabled = tracing_enabled()
+        if not enabled:
+            return NoopMetricsSink()
+
         if client_factory is None:
             from langfuse import get_client
 
             client_factory = get_client
         return LangfuseMetricsSink(client_factory())
     except Exception:
-        log.warning(
-            "metrics enabled but Langfuse is unavailable; serving without metrics",
-            exc_info=True,
-        )
+        log.warning("metrics initialization failed; serving without metrics")
         return NoopMetricsSink()
 
 
@@ -263,4 +260,4 @@ def record_safely(sink: MetricsSink, point: MetricPoint) -> None:
     try:
         sink.record(point)
     except Exception:
-        log.warning("metric recording failed (name=%s)", point.name, exc_info=True)
+        log.warning("metric recording failed (name=%s)", point.name)

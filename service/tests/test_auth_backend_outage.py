@@ -144,17 +144,22 @@ def test_me_outage_is_unavailability_not_a_signed_out_session():
     assert r.json()["detail"] == "auth backend unavailable"
 
 
-def test_guarded_endpoint_outage_is_503():
+def test_guarded_endpoint_outage_is_503(caplog):
     """`require_session` fails CLOSED: an unreadable account is unavailability,
     not permission. The detail is asserted because /chat 503s on its own when
     the RAG service is absent, which would pass a bare status check."""
-    store = _ExplodingStore()
+    import psycopg
+
+    store = _ExplodingStore(error=psycopg.OperationalError("private-account-row"))
     client = _signed_in_client(store)
     app.dependency_overrides[get_service] = lambda: _FakeService()
     store._broken.add("get_user_by_id")  # noqa: SLF001
     r = client.post("/chat", json={"prompt": "hi"})
     assert r.status_code == 503
     assert r.json()["detail"] == "auth backend unavailable", r.text
+    assert "session user lookup" in caplog.text
+    assert "private-account-row" not in caplog.text
+    assert "user_id=" not in caplog.text
 
 
 # ── ...but a domain outcome, and a bug, keep their own status ────────────────

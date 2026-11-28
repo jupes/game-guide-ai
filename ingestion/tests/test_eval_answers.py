@@ -10,8 +10,15 @@ Run from repo root:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
+import pytest
+from langchain_core.runnables import RunnableLambda
+from langchain_core.tracers.context import collect_runs
+
 from ingestion.eval_answers import (
     AnswerCase,
+    _answer_with_trace,
     aggregate_metric,
     build_row,
     citation_ok,
@@ -25,7 +32,8 @@ from ingestion.eval_answers import (
     score_rows,
     verdict,
 )
-from service.rag import REFUSAL
+from service.rag import REFUSAL, RagService
+from service.tracing import local_evaluation_tracing
 
 # --- AnswerCase ---------------------------------------------------------------
 
@@ -242,3 +250,84 @@ def test_run_eval_flags_missing_key_facts_and_bad_citation():
     c0 = out["cases"][0]
     assert c0["key_fact_hits"] == (1, 2)   # "shadow" present, "teleport" missing
     assert c0["citation_ok"] is False      # [4] out of range for 1 source
+
+
+class _ScoreClient:
+    trace_id = "synthetic-trace"
+
+    def __init__(self, available=True):
+        self.available = available
+        self.names = []
+        self.errors = []
+        self.scores = []
+
+    @contextmanager
+    def start_as_current_span(self, *, name):
+        self.names.append(name)
+        if not self.available:
+            raise RuntimeError("synthetic recorder unavailable")
+        try:
+            yield self
+        except Exception as exc:
+            self.errors.append(str(exc))
+            raise
+
+    def create_score(self, **kwargs):
+        self.scores.append(kwargs)
+
+
+def test_content_callback_only_reaches_local_eval_with_scoring_parent(monkeypatch):
+    case = AnswerCase("synthetic private question")
+    service = RagService(retriever=object())
+    configs = []
+
+    class Graph:
+        def invoke(self, state, config):
+            configs.append(config)
+            return {"answer": "Example", "sources": [], "answerable": True}
+
+    monkeypatch.setattr(service, "_compiled_graph", Graph)
+    callback = object()
+    monkeypatch.setattr("langfuse.langchain.CallbackHandler", lambda: callback)
+    monkeypatch.setenv("RAG_TRACING", "1")
+    monkeypatch.setenv("RAG_TRACE_FULL_CONTENT", "1")
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    client = _ScoreClient()
+    run_eval([case], service, evaluator=_FakeEvaluator([{"faithfulness": 0.7}]), langfuse=client)
+    assert client.scores == [{"trace_id": client.trace_id, "name": "ragas_faithfulness", "value": 0.7}]
+    assert client.names == ["eval:answer"] and configs[0]["callbacks"] == [callback]
+
+    # A missing/broken score parent, and the normal chat entry even when nested,
+    # must not acquire or inherit the local evaluation's content callback.
+    with local_evaluation_tracing(has_score_client=True):
+        _answer_with_trace(service, case, None)
+        _answer_with_trace(service, case, _ScoreClient(available=False))
+        service.answer(case.question)
+    assert configs[1:] == [None, None, None]
+
+
+def test_scoring_span_does_not_record_case_text_or_provider_exception():
+    client = _ScoreClient()
+    case = AnswerCase("synthetic private question")
+
+    class Service:
+        def answer_with_contexts(self, question, *, mode):
+            raise RuntimeError("synthetic provider detail")
+
+    with pytest.raises(RuntimeError, match="synthetic provider detail"):
+        _answer_with_trace(Service(), case, client)
+    assert client.names == ["eval:answer"]
+    assert client.errors == []
+
+
+def test_judge_scores_keep_retrieved_rows_out_of_ambient_tracing():
+    rows = [build_row(AnswerCase("synthetic question"), "example", ["synthetic retrieved passage"])]
+
+    class Judge:
+        def score(self, values):
+            assert values == rows
+            return RunnableLambda(lambda _: [{"faithfulness": 0.7}]).invoke(values)
+
+    with collect_runs() as recorder:
+        assert score_rows(rows, evaluator=Judge()) == [{"faithfulness": 0.7}]
+    assert recorder.traced_runs == []

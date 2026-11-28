@@ -42,9 +42,10 @@ be finite and non-negative, and labels/categories are bounded.
 | `ui.interaction.chat_outcome` | categorical | `success`, `http_error`, `network_error`, `aborted` | browser chat client |
 | `ui.client.error_count` | numeric | `count` | browser error collector |
 
-Langfuse observations remain the source of generation latency, model name, tokens, and cost.
-Trace count remains the request-volume source. The explicit runtime points above add bounded
-gate/error/UI series without replacing those native observations.
+With runtime metrics enabled, count the `service.chat.duration_ms` scores for observed HTTP
+request volume. Use the provider-attempt ledger for executions that reached a provider, individual attempts, tokens
+and cost estimates. A single turn may call several providers or retry a call. The local synthetic
+answer eval can separately collect node spans for model comparisons. [Usage accounting](../runbooks/usage-capture.md)
 
 ## Labels
 

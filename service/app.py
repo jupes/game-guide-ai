@@ -621,7 +621,7 @@ def _auth_lookup[T](what: str, call: Callable[[], T]) -> T:
     try:
         return call()
     except _AUTH_BACKEND_ERRORS as exc:
-        log.warning("auth store unavailable (%s)", what, exc_info=True)
+        log.warning("auth store unavailable (%s)", what)
         raise HTTPException(status_code=503, detail="auth backend unavailable") from exc
 
 
@@ -711,8 +711,7 @@ def require_session(
     if session is None:
         raise HTTPException(status_code=401, detail="invalid or expired session")
     # Fails CLOSED — never authorize on a failed lookup (`_auth_lookup` 503s).
-    user = _auth_lookup(f"session user lookup (user_id={session.user_id})",
-                        lambda: store.get_user_by_id(session.user_id))
+    user = _auth_lookup("session user lookup", lambda: store.get_user_by_id(session.user_id))
     if user is None:
         raise HTTPException(status_code=401, detail="account no longer exists")
     # Stash the account this request has already re-read. /auth/me answers from
@@ -750,8 +749,7 @@ def _optional_session_user(request: Request, store: AuthStore) -> User | None:
     session = decode_session(token, _session_secret(), config.SESSION_TTL_DAYS * 86400)
     if session is None:
         return None
-    user = _auth_lookup(f"session user lookup (user_id={session.user_id})",
-                        lambda: store.get_user_by_id(session.user_id))
+    user = _auth_lookup("session user lookup", lambda: store.get_user_by_id(session.user_id))
     if user is not None:
         request.state.auth_user = user
     return user
@@ -1551,8 +1549,8 @@ def chat(
         )
         raise HTTPException(status_code=503, detail="embedding backend unavailable") from exc
     except Exception:
-        # Anything else is a bug in our code — log the full traceback, return 500.
-        log.exception("internal error on /chat (mode=%s)", req.mode.value)
+        # A provider, parser or store may repeat private turn content in its exception.
+        log.error("internal error on /chat (mode=%s)", req.mode.value)
         raise HTTPException(status_code=500, detail="internal error") from None
     finally:
         end_turn(turn_token)

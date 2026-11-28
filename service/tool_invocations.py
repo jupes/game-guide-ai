@@ -78,6 +78,7 @@ from .providers import ProviderClientFactory
 from .session import SessionData
 from .timeline_store import EntryNotStored, TimelineStore, ToolTurnStore, new_entry_id
 from .tool_invocation_store import ATTEMPT_MAX, InvocationNotStored, InvocationRow, ToolInvocationStore
+from .tracing import private_model_tracing
 from .workbench_contracts import (
     CONTRACT_VERSION,
     CardResult,
@@ -321,7 +322,9 @@ class _BoundedClient:
         left = self._remaining_s()
         if left < PROVIDER_CALL_MIN_S:
             raise OutOfTime()
-        return self._inner.invoke(input, config=config, **{**kwargs, "timeout": min(PROVIDER_CALL_MAX_S, left)})
+        # Tools and AI edits invoke the model directly, outside the chat graph.
+        with private_model_tracing():
+            return self._inner.invoke(input, config=config, **{**kwargs, "timeout": min(PROVIDER_CALL_MAX_S, left)})
 
 
 def bounded_client(factory: ProviderClientFactory, alias: str, remaining_s: Callable[[], float]) -> LLMClient:
