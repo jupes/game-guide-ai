@@ -85,6 +85,8 @@ export const REVEAL_COPY = {
   updated: (audience: string): string => `Updated what ${audience} sees`,
   movedTo: (audience: string): string => `Moved to ${audience}`,
   stopped: (title: string): string => `Stopped showing ${title}`,
+  stopConfirmed: 'Stop confirmed.',
+  newerReveal: 'Stop confirmed. A newer reveal is live.',
   stopRetrying: "Couldn't stop showing — retrying. The table may still see it.",
   thisDocument: 'this document',
   stopInvalid: (title: string): string => `Couldn't stop showing ${title}. The table may still see it.`,

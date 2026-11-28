@@ -30,11 +30,12 @@ from service.db import InMemoryDatabase
 from service.document_store import InMemoryDocumentStore
 from service.participant_store import InMemoryParticipantStore
 from service.reveal_scope import TableAudience
-from service.reveal_store import InMemoryRevealStore, RevealBusy, RevealNotFound, RevealPicture
+from service.reveal_store import InMemoryRevealStore, RevealBusy, RevealNotFound, RevealPicture, StopCommandMismatch
 from service.reveals import (
     DisplayCommand,
     Reveals,
     StopAll,
+    StopDocument,
     check_mask,
     slot_clear_for,
 )
@@ -206,7 +207,8 @@ class _PictureFails(InMemoryRevealStore):
         return super().picture(unit, campaign_id, owner_id=owner_id, now=now)
 
 
-def test_a_stop_stays_committed_when_its_picture_cannot_be_read() -> None:
+@pytest.mark.parametrize("target_document", [False, True])
+def test_a_stop_stays_committed_when_its_picture_cannot_be_read(target_document: bool) -> None:
     """T-B10's twin case (critic 13). The Stop commits its clear, its epoch and
     its audit row first; a picture that then fails is `RevealBusy`, and what
     the Stop did stays done — a retry is idempotent."""
@@ -214,12 +216,60 @@ def test_a_stop_stays_committed_when_its_picture_cannot_be_read() -> None:
     service = twin.service()
     twin.confirm(service)
     before = twin.epoch()
+    command = _command()
+    scope = StopDocument(twin.document) if target_document else StopAll()
     rows.armed = True
     with pytest.raises(RevealBusy):
-        service.stop(twin.campaign, owner_id=1, scope=StopAll(), command_id=_command(), now=datetime.now(UTC))
+        service.stop(twin.campaign, owner_id=1, scope=scope, command_id=command, now=datetime.now(UTC))
     assert twin.shown() == {None: None} and twin.live() == []
     assert twin.epoch() == before + 1
     assert twin.actions() == ["reveal.displayed", "reveal.stopped"]
+
+    # Another application instance can display again before the lost acknowledgement is retried.
+    other = twin.service(InMemoryRevealStore(twin.db))
+    fresh = twin.confirm(other).picture
+    answer = other.stop(twin.campaign, owner_id=1, scope=scope, command_id=command, now=datetime.now(UTC))
+    assert answer == fresh and twin.epoch() == before + 2
+    assert twin.actions() == ["reveal.displayed", "reveal.stopped", "reveal.displayed"]
+
+
+def test_a_known_stop_checks_scope_without_requiring_another_document_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    twin, _ = _twin()
+    service = twin.service()
+    command = _command()
+    original = StopDocument(twin.document)
+    first = service.stop(twin.campaign, owner_id=1, scope=original, command_id=command, now=datetime.now(UTC))
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("a committed command is independent of the current document")
+
+    monkeypatch.setattr(twin.documents, "get", unexpected)
+    assert service.stop(twin.campaign, owner_id=1, scope=original, command_id=command, now=datetime.now(UTC)) == first
+    changed = StopDocument("doc_" + "x" * 22)
+    with pytest.raises(StopCommandMismatch):
+        service.stop(twin.campaign, owner_id=1, scope=changed, command_id=command, now=datetime.now(UTC))
+    with pytest.raises(RevealNotFound):
+        service.stop(twin.campaign, owner_id=2, scope=changed, command_id=command, now=datetime.now(UTC))
+
+
+def test_receipt_committed_while_reading_a_removed_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    twin, _ = _twin()
+    service = twin.service()
+    command = _command()
+    scope = StopDocument(twin.document)
+    lookup = twin.documents.get
+
+    def overlapping_delete(*args: Any, **kwargs: Any) -> None:
+        monkeypatch.setattr(twin.documents, "get", lookup)
+        service.stop(twin.campaign, owner_id=1, scope=scope, command_id=command, now=datetime.now(UTC))
+        with twin.db.transaction() as unit:
+            assert twin.documents.set_archived(unit, twin.campaign, twin.document, archived=True)
+            assert twin.documents.delete(unit, twin.campaign, twin.document)
+
+    monkeypatch.setattr(twin.documents, "get", overlapping_delete)
+    answer = service.stop(twin.campaign, owner_id=1, scope=scope, command_id=command, now=datetime.now(UTC))
+    assert answer is not None and answer.reveal_epoch == 1
+    assert twin.actions() == ["reveal.stopped"]
 
 
 # ── check_mask, pure ─────────────────────────────────────────────────────────

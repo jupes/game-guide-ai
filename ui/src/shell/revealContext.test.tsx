@@ -389,6 +389,43 @@ describe('Stop (X-3, REVEAL-22, Critic 3)', () => {
     expect(live.reveals.announcement).toBe('Stopped showing Ondrey')
   })
 
+  it.each([DOC, '*'])('acknowledges a replay of %s when another GM has already shared again', async target => {
+    let attempts = 0
+    const route: Route = call => {
+      if (!isStopPost(call)) return defaultWorkbenchRoute(call)
+      attempts++
+      return attempts === 1 ? { status: 503 } : { status: 200, body: tableLive(['name'], 5) }
+    }
+    const { server, initial } = await mountThenFake(route)
+    answer(initial, tableLive(['name', 'voice'], 3))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    act(() => live.reveals.stop(target, 'Ondrey'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    const deliveries = server.calls.filter(isStopPost)
+    expect(deliveries).toHaveLength(2)
+    expect(deliveries[1].body).toBe(deliveries[0].body)
+    expect(live.reveals.state?.reveal_epoch).toBe(5)
+    expect(live.reveals.stopping.size).toBe(0)
+    expect(live.reveals.announcement).toBe('Stop confirmed. A newer reveal is live.')
+  })
+
+  it('reports only the acknowledgment until a late Stop answer can be reconciled', async () => {
+    const { server } = await mountSelected(() => <></>, { route: deferringReveals })
+    answer(getsOf(server)[0], tableLive(['name'], 3))
+    await waitFor(() => expect(live.reveals.status).toBe('live'))
+    act(() => live.reveals.stop(DOC, 'Ondrey'))
+    act(() => live.reveals.openSheet(DOC))
+    await waitFor(() => expect(getsOf(server)).toHaveLength(2))
+    answer(getsOf(server)[1], tableLive(['name'], 3))
+    await flush()
+    const stop = server.calls.find(isStopPost)!
+    answer(stop, revealPicture(null))
+    await waitFor(() => expect(getsOf(server)).toHaveLength(3))
+    expect(live.reveals.announcement).toBe('Stop confirmed.')
+    answer(getsOf(server)[2], revealPicture(null))
+    await waitFor(() => expect(live.reveals.status).toBe('none'))
+  })
+
   it('a Stop the server refuses outright is not a silent success: stopFailed stays, and it is spoken', async () => {
     const route: Route = (call) =>
       isStopPost(call) ? { status: 422, body: { detail: { code: 'validation', message: 'x', retryable: false } } } : defaultWorkbenchRoute(call)

@@ -40,13 +40,14 @@ It never advances `authz_revision`, never enqueues a job and never notifies.
 
 **A Stop is a narrowing**: owner-scoped, **never the campaign lock and never a
 `lock_timeout` of its own**, never refused for state (X-3). It holds the
-campaign's live session row, clears the document's copies (`gm_stop`) or every
-slot (`stop_all`), advances the reveal epoch **even when nothing was live**,
-writes one `reveal.stopped` row per disclosure it took copies from (or one row
-when it took none), and commits; only then does it read the picture, in a
-transaction of its own, so nothing after the clear can undo it. It is `narrow`'s
-three steps (hold, clear, advance), not a call of `narrow`, because it must
-audit what it cleared; it leaves the state `narrow` with the same scope would.
+campaign's live session row before claiming a fresh command. A matching receipt
+answers the current picture without changing it. A new Stop clears the document's
+copies (`gm_stop`) or every slot (`stop_all`) and advances the reveal epoch even
+when every slot was empty. It audits each affected disclosure, or records one
+`reveal.stopped` event when it cleared none. It commits the receipt, clear,
+epoch and audit together, then reads the picture in a separate transaction.
+With no live session it records only the receipt, so a retry cannot clear a later
+table.
 
 **Why no deadlock cycle is possible.** Every writer of a session's reveal rows
 holds that session's row first (I-6), so all of them serialise on it and the
@@ -112,6 +113,7 @@ from .reveal_store import (
     RevealNotFound,
     RevealPicture,
     RevealStore,
+    StopReceipt,
     VersionNotDisplayable,
 )
 from .table_session_store import SlotClear, TableSession, TableSessionStore, check_command_id
@@ -464,20 +466,17 @@ class Reveals:
         now: datetime,
     ) -> RevealPicture | None:
         """A Stop, in the module docstring's order. None when the campaign has no
-        live session: there is nothing to stop and no epoch to advance, and
-        nothing is written. `RevealNotFound` for a campaign that is not the
-        owner's or a document that is not the campaign's; an archived campaign
-        is **not** refused. `RevealBusy` when the Stop committed and the picture
-        could not be read after it — a retry is idempotent."""
+        live session. The receipt still commits. A matching retry reads the
+        current picture, even after document deletion or session replacement.
+        A fresh Stop requires an owned campaign and, for a single-document
+        Stop, a document in it. Archived campaigns still permit Stop."""
         moment = aware(now, "a clock")
         check_command_id(command_id)
         if not isinstance(scope, (StopDocument, StopAll)):
             raise TypeError("a Stop names one document or every slot")
-        stopped = self._retrying(
+        self._retrying(
             "stop", lambda unit: self._stop(unit, campaign_id, owner_id, scope, command_id, moment)
         )
-        if not stopped:
-            return None
         try:
             with self._db.transaction() as unit:
                 return self._reveals.picture(unit, campaign_id, owner_id=owner_id, now=moment)
@@ -493,17 +492,34 @@ class Reveals:
         scope: StopDocument | StopAll,
         command_id: str,
         moment: datetime,
-    ) -> bool:
+    ) -> None:
         if self._campaigns.get(unit, campaign_id, owner_id=owner_id) is None:
             raise RevealNotFound()
-        if isinstance(scope, StopDocument) and self._documents.get(unit, campaign_id, scope.document_id) is None:
-            raise RevealNotFound()
+        document_id = scope.document_id if isinstance(scope, StopDocument) else None
+        prior = self._reveals.stop_receipt(unit, campaign_id, owner_id, command_id)
+        if prior is not None:
+            prior.check_scope(document_id)
+            return
+        if document_id is not None and self._documents.get(unit, campaign_id, document_id) is None:
+            # A concurrent Stop can commit and its document be deleted between our reads.
+            prior = self._reveals.stop_receipt(unit, campaign_id, owner_id, command_id)
+            if prior is None:
+                raise RevealNotFound()
+            prior.check_scope(document_id)
+            return
         live = self._sessions.live_session_for_campaign(unit, campaign_id)
-        if live is None:
-            return False
-        held = self._sessions.hold(unit, campaign_id, live.id, owner_id=owner_id)
+        held = self._sessions.hold(unit, campaign_id, live.id, owner_id=owner_id) if live is not None else None
+        # End may have won the row while this Stop waited. Never advance the
+        # closed row or follow it to another session with this narrowing.
+        if held is not None and not held.live_at(moment):
+            held = None
+        receipt = StopReceipt(document_id, held.id if held else None, held.reveal_epoch + 1 if held else None)
+        prior = self._reveals.claim_stop(unit, campaign_id, owner_id, command_id, receipt)
+        if prior is not None:
+            prior.check_scope(document_id)
+            return
         if held is None:
-            return False
+            return
         clears = (
             DocumentCopies(scope.document_id, EndReason.GM_STOP)
             if isinstance(scope, StopDocument)
@@ -514,18 +530,16 @@ class Reveals:
         for change in changes:
             self._record_stop(unit, after, owner_id, command_id, change, moment)
         if not changes:
-            named = scope.document_id if isinstance(scope, StopDocument) else None
             reason = EndReason.GM_STOP if isinstance(scope, StopDocument) else EndReason.STOP_ALL
             self._record(
                 unit,
                 after,
                 owner_id,
                 AuditAction.REVEAL_STOPPED,
-                _nothing_stopped(after, command_id, named),
+                _nothing_stopped(after, command_id, document_id),
                 reason.value,
                 moment,
             )
-        return True
 
     # ── The GM's picture ─────────────────────────────────────────────────────
 

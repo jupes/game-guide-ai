@@ -656,7 +656,24 @@ def test_a12_stop_clears_what_it_names_and_never_refuses_for_state(rig: Rig, cli
         quiet = rig.twin.campaigns.create(unit, owner_id=GM_A, name="Quiet").id
     before = rig.actions(quiet)
     assert _stop(client, quiet).json() == {"schema_version": 1, "state": None}
-    assert rig.actions(quiet) == before == [], "no session: nothing written"
+    assert rig.actions(quiet) == before == [], "no session produced a reveal audit event"
+
+
+def test_a_stop_command_cannot_be_reused_for_a_different_scope(rig: Rig, client: TestClient) -> None:
+    command = secrets.token_urlsafe(16)
+    _answer(_stop(client, rig.campaign, command=command, document=rig.document))
+    other = rig.new_document({"name": "A later share"})
+    shared = _answer(_confirm(client, rig.campaign, rig.body(document=other)))
+    audit = rig.actions()
+
+    for target in (None, other):
+        refused = _stop(client, rig.campaign, command=command, document=target)
+        assert refused.status_code == 422
+        detail = _detail(refused)
+        assert (detail["code"], detail["field"], detail["retryable"]) == ("validation_failed", "command_id", False)
+        assert command not in refused.text and other not in refused.text
+    assert _answer(client.get(_path(rig.campaign))) == shared
+    assert rig.actions() == audit
 
 
 @pytest.mark.parametrize(
@@ -953,11 +970,13 @@ def test_a18_a_failed_read_after_a_confirm_or_a_stop_commits_is_a_503_and_its_re
         epoch_after_stop = made.twin.epoch()
         assert epoch_after_stop == epoch + 1
 
-        assert _stop(client, made.campaign, command=stop_command).status_code == 200
-        assert made.actions() == ["reveal.displayed", "reveal.stopped", "reveal.stopped"], (
-            "the documented cost of an idempotent Stop retry: one more audit row"
-        )
-        assert made.twin.epoch() == epoch_after_stop + 1, "and one more epoch"
+        # A second device acts on the fresh epoch before the first one's retry.
+        shared = _answer(_confirm(client, made.campaign, made.body()))
+        assert shared.state is not None and shared.state.reveal_epoch == epoch_after_stop + 1
+        assert any(slot.live for slot in shared.state.slots)
+        assert _answer(_stop(client, made.campaign, command=stop_command)) == shared
+        assert made.actions() == ["reveal.displayed", "reveal.stopped", "reveal.displayed"]
+        assert made.twin.epoch() == shared.state.reveal_epoch
     finally:
         app.dependency_overrides.pop(appmod.get_reveals, None)
         app.dependency_overrides.pop(require_session, None)

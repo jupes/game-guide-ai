@@ -54,6 +54,7 @@ DB_BACKED_TESTS = [
     "tests/test_attachment_expiry_db.py",
     "tests/test_session_dividers_db.py",
     "tests/test_reveal_db.py",
+    "tests/test_reveal_stop_migrations_db.py",
     "tests/test_table_stream_reads_db.py",
     "tests/test_cue_playback_db.py",
     "tests/test_gm_streams_db.py",

@@ -248,6 +248,7 @@ retired, and `0009` drops their tables.
 | `campaign.table_credentials` | a **screen grant**: a browser the owner made a table screen (SEC-48, D-13) | bound to the admission generation it was minted in; live only while unrevoked, its session live and unexpired, and its generation the session's current one — the reader's test, never `revoked_at` alone (`1kg.2.3`). The table link and the join are gone (threat model section 15), and `0012` dropped the join counter |
 | `campaign.reveal_disclosures` | one Confirm's worth of display: a document, the version it pins, a sorted mask of field keys and the audience kind (`0018`, `1kg.7.1`) | at most one **live** disclosure per document (a partial unique index); `(session_id, command_id)` unique, the Confirm's replay key; its session and its document are both of its campaign and its version is one of its document's (composite keys); `ended_at`/`ended_reason` set together, from a closed set; ended rows are kept for replay only |
 | `campaign.reveal_slots` | one audience slot of one session: the table slot or one participant's, and the disclosure it shows (`0018`) | one row per slot per session; one pointer, so a slot shows at most one live projection; it points only at a disclosure of its own session and audience kind; `seq` rises by one each time its content changes; no delete action toward the disclosure, so a shown document cannot be deleted until it is narrowed |
+| `campaign.reveal_stop_receipts` | the owner, campaign, command and target of a GM Stop | A repeat reads the current state. The receipt survives session or document deletion and is removed with the campaign. |
 | `audit.events` | one recorded decision | append-only; `campaign_id_tombstone` has **no** foreign key, so rows outlive their campaign |
 | `campaign.field_eligibility` | one classified field of a document (`0019`, `1ir.2.1`): the flat field key, its class, a principal list for `participants` / `characters` / `groups`, and who set it (`gm` or `default`) | a revealable field with **no row is unclassified**, and a reset deletes the row; a key off the type's allowlist has no row and is `gm_only` by construction, and an orphan row is ignored (ED-5, ED-24); the key is never `all` (ED-8); only a `gm` row is wider than `gm_only` (ED-7); the list is 1 to 100 ids, strictly ascending, each checked live in this campaign when written; `(document_id, campaign_id)` → `documents`, cascading |
 | `campaign.groups` | a GM's named group of seats (`0019`, O-3) | the name is private GM text under the alias rules, unique among live groups by `name_fold` (a partial index); marked removed, never deleted, because a disclosure will remember its group; at most 50 live per campaign |
@@ -721,10 +722,15 @@ shared plus 600 reveal Stops an hour per instance. Audio Stop bypasses both budg
 under SEC-35. Route pins in `test_workbench_write_throttle.py` cover both cases.
 End and Rotate keep the shared budget.
 
-**A failure after a commit never double-acts.** Confirm and Stop answer from a
-read taken after they commit; if it fails the answer is a retryable 503, a retried
-Confirm replays by `command_id`, and a retried Stop is idempotent at the cost of
-one more epoch and one more `reveal.stopped` row.
+**Retry after a lost response.** If the GM's picture cannot be read after a
+successful Confirm or Stop, the route returns a retryable 503. A Confirm replay
+uses the session's command ID. A Stop receipt belongs to the owner and campaign
+and records the requested scope. Reusing that command for the same scope returns
+the current picture, even after a new session starts or the document is deleted.
+A later deliberate share stays visible. Each fresh Stop on a live session still
+advances the reveal epoch, including when the selected slots are empty. Campaign
+deletion removes the receipts. The [migration runbook](migrations.md#reveal-stop-receipts)
+covers clients on different application revisions.
 
 ### The table read (1kg.7.2 PR-2)
 
