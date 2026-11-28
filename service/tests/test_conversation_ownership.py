@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -95,6 +96,31 @@ def test_ownership_outage_omits_legacy_id_and_database_detail_from_logs(env, cap
     records = [record for record in caplog.records if record.name.startswith("service.")]
     assert records and any(record.levelno == logging.WARNING for record in records)
     rendered = "\n".join(logging.Formatter().format(record) for record in records) + response.text
+    assert private_id not in rendered and private_detail not in rendered
+
+
+@pytest.mark.parametrize(("resource", "method", "detail"), [
+    ("messages", "recent", "message history unavailable"),
+    ("attachments", "attachment_summaries", "attachments unavailable"),
+])
+def test_legacy_read_outage_omits_conversation_id_and_driver_detail(env, caplog, monkeypatch, resource, method, detail):
+    private_id = "private-legacy-title"
+    private_detail = "synthetic private driver detail"
+    store = InMemoryMessageStore()
+    store.append(private_id, "sage", "user", "a legacy message")
+    app.dependency_overrides[get_message_store] = lambda: store
+
+    def failed_read(*args):
+        raise psycopg.OperationalError(private_detail)
+
+    monkeypatch.setattr(store, method, failed_read)
+    alice = _signup(env, "alice@example.com")
+    response = alice.get(f"/conversations/{private_id}/{resource}")
+    assert response.status_code == 503 and response.json() == {"detail": detail}
+    assert store.owner_of(private_id) is not None
+    records = [record for record in caplog.records if record.name.startswith("service.")]
+    assert any(record.levelno == logging.WARNING and "OperationalError" in record.getMessage() for record in records)
+    rendered = "\n".join(logging.Formatter().format(record) for record in records)
     assert private_id not in rendered and private_detail not in rendered
 
 

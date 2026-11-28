@@ -416,10 +416,12 @@ class ProbedStore(InMemoryMessageStore):
 
     def rebind_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None, catalog_revision: str,
+        require_existing: bool = False,
     ) -> None:
         self._enter("rebind_conversation_strategy")
         super().rebind_conversation_strategy(
             conversation_id, strategy=strategy, manual_alias=manual_alias, catalog_revision=catalog_revision,
+            require_existing=require_existing,
         )
 
 

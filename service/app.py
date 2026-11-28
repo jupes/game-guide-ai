@@ -1391,7 +1391,7 @@ def chat(
             # turn, so the stored binding follows it and this turn is ordinary.
             _routing_store(lambda: store.rebind_conversation_strategy(
                 conversation_id, strategy=strategy, manual_alias=manual_alias,
-                catalog_revision=CATALOG_REVISION,
+                catalog_revision=CATALOG_REVISION, require_existing=True,
             ))
         else:
             # A healed turn. `fallback_from` is the retired pick's public id;
@@ -1508,10 +1508,8 @@ def chat(
         # content-free line per lost stage the turn carries.
         for attempt in exc.attempts or (exc.attempt(),):
             log.warning(
-                "retrieval stage failed on /chat (mode=%s, conversation_id=%s, source=%s, stage=%s, "
-                "outcome=%s, error=%s)",
-                req.mode.value, conversation_id, attempt.source_kind, attempt.stage, attempt.outcome,
-                attempt.error_class,
+                "retrieval stage failed on /chat (mode=%s, source=%s, stage=%s, outcome=%s, error=%s)",
+                req.mode.value, attempt.source_kind, attempt.stage, attempt.outcome, attempt.error_class,
             )
         raise _retrieval_stage_error(exc) from exc
     except _LLM_ERRORS as exc:
@@ -1521,8 +1519,8 @@ def chat(
         status_code, retryable = ERROR_STATUS[category]
         # The class, never the message: a provider error can echo the prompt (N-1).
         log.warning(
-            "LLM error on /chat (mode=%s, conversation_id=%s, category=%s, error=%s)",
-            req.mode.value, conversation_id, category, type(exc).__name__,
+            "LLM error on /chat (mode=%s, category=%s, error=%s)",
+            req.mode.value, category, type(exc).__name__,
         )
         headers: dict[str, str] = {}
         if category == "rate_limit":
@@ -1541,16 +1539,14 @@ def chat(
     except _DB_ERRORS as exc:
         # Retrieval backend (Postgres/pgvector) unavailable — upstream, retryable.
         log.warning(
-            "retrieval backend error on /chat (mode=%s, conversation_id=%s, error=%s)",
-            req.mode.value, conversation_id, type(exc).__name__,
+            "retrieval backend error on /chat (mode=%s, error=%s)", req.mode.value, type(exc).__name__,
         )
         raise HTTPException(status_code=503, detail="retrieval backend unavailable") from exc
     except EmbeddingUnavailableError as exc:
         # Embedding can't run (missing OPENAI_API_KEY) — service-side
         # unavailability, not a crash (1em.3; previously sys.exit killed the worker).
         log.warning(
-            "embedding unavailable on /chat (mode=%s, conversation_id=%s, error=%s)",
-            req.mode.value, conversation_id, type(exc).__name__,
+            "embedding unavailable on /chat (mode=%s, error=%s)", req.mode.value, type(exc).__name__,
         )
         raise HTTPException(status_code=503, detail="embedding backend unavailable") from exc
     except Exception:
@@ -1595,10 +1591,7 @@ def conversation_messages(
     try:
         messages = store.recent(conversation_id, effective)
     except _DB_ERRORS as exc:
-        log.warning(
-            "history read failed (conversation_id=%s): %s: %s",
-            conversation_id, type(exc).__name__, exc,
-        )
+        log.warning("history read failed (error=%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="message history unavailable") from exc
     return MessagesResponse(conversation_id=conversation_id, messages=messages)
 
@@ -1690,7 +1683,7 @@ def conversation_attachments(
     try:
         summaries = store.attachment_summaries(conversation_id)
     except _DB_ERRORS as exc:
-        log.warning("attachment read failed (conversation_id=%s): %s", conversation_id, exc)
+        log.warning("attachment read failed (error=%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="attachments unavailable") from exc
     return AttachmentsResponse(conversation_id=conversation_id, attachments=summaries)
 

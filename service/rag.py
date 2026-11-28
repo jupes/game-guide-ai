@@ -202,9 +202,8 @@ class RagService:
         attempts = tuple(final.get("attempts") or ())
         for attempt in attempts:
             log.warning(
-                "retrieval stage degraded (mode=%s, conversation_id=%s, source=%s, stage=%s, outcome=%s, "
-                "error=%s)",
-                mode, conversation_id, attempt.source_kind, attempt.stage, attempt.outcome, attempt.error_class,
+                "retrieval stage degraded (mode=%s, source=%s, stage=%s, outcome=%s, error=%s)",
+                mode, attempt.source_kind, attempt.stage, attempt.outcome, attempt.error_class,
             )
         return AnswerOutcome(resp, contexts, attempts)
 

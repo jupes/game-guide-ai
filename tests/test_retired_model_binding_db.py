@@ -20,7 +20,7 @@ import pytest
 from _pg import connect, needs_db, throwaway_database
 
 from service import migrations as mig
-from service.history import PostgresMessageStore
+from service.history import ConversationUnavailable, PostgresMessageStore
 
 CONV = "44444444-4444-4444-4444-444444444444"
 # A second conversation, owned and bound, that no rebind of CONV may touch
@@ -95,16 +95,29 @@ def test_rebind_to_auto_clears_the_manual_alias_in_real_postgres(dsn: str) -> No
 
 @needs_db
 def test_rebind_without_an_existing_ownership_row_is_a_silent_no_op(dsn: str) -> None:
-    """`WHERE conversation_id = %s` matches nothing for an unclaimed id — the
-    same "caller bug, not a race" territory `claim_conversation_strategy`
-    guards with its own `LookupError`, but this path is only ever reached
-    from `/chat` after `conversation_binding` already found a real row, so it
-    intentionally does not re-guard: proven here as "affects nothing", not as
-    a state a real caller can reach."""
+    """An ordinary store rebind leaves an unclaimed id untouched."""
     store = PostgresMessageStore(dsn)
     bystander = _a_bystander(dsn, store)
     store.rebind_conversation_strategy(
         CONV, strategy="manual", manual_alias="kimi-k3", catalog_revision="v2",
     )
+    assert store.conversation_binding(CONV) is None
+    assert store.conversation_binding(BYSTANDER) == bystander
+
+
+@needs_db
+def test_live_rebind_refuses_a_conversation_deleted_since_the_binding_read(dsn: str) -> None:
+    store = PostgresMessageStore(dsn)
+    store.claim_conversation(CONV, _an_owner(dsn))
+    store.claim_conversation_strategy(CONV, strategy="manual", manual_alias="old", catalog_revision="v1")
+    bystander = _a_bystander(dsn, store)
+    assert store.conversation_binding(CONV) == ("manual", "old", "v1")
+    with connect(dsn) as conn:
+        conn.execute("DELETE FROM chat.conversations WHERE conversation_id = %s", (CONV,))
+
+    with pytest.raises(ConversationUnavailable):
+        store.rebind_conversation_strategy(
+            CONV, strategy="auto", manual_alias=None, catalog_revision="v2", require_existing=True,
+        )
     assert store.conversation_binding(CONV) is None
     assert store.conversation_binding(BYSTANDER) == bystander

@@ -40,7 +40,7 @@ class AttachmentLimitReached(Exception):
     """The conversation has no room for another attachment."""
 
 
-class ConversationUnavailable(Exception):
+class ConversationUnavailable(LookupError):
     """A linked conversation that has been permanently deleted cannot be claimed."""
 
 
@@ -112,9 +112,12 @@ class MessageStore(Protocol):
 
     def rebind_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None,
-        catalog_revision: str,
+        catalog_revision: str, require_existing: bool = False,
     ) -> None:
         """Unconditionally overwrite an existing binding.
+
+        A live chat turn requires an existing owner because deletion may have
+        committed since it read the binding.
 
         Unlike `claim_conversation_strategy` this is NOT first-writer-wins — it
         always writes. Used only by the server's own healing of a manual pick
@@ -224,8 +227,10 @@ class InMemoryMessageStore:
 
     def rebind_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None,
-        catalog_revision: str,
+        catalog_revision: str, require_existing: bool = False,
     ) -> None:
+        if require_existing and conversation_id not in self._owners:
+            raise ConversationUnavailable
         self._strategies[conversation_id] = (strategy, manual_alias)
         self._revisions[conversation_id] = catalog_revision
 
@@ -473,7 +478,7 @@ class PostgresMessageStore:
 
     def rebind_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None,
-        catalog_revision: str,
+        catalog_revision: str, require_existing: bool = False,
     ) -> None:
         """Overwrite an existing binding outright — no `WHERE ... IS NULL`
         gate, because the caller (j9w's retirement heal) is deliberately
@@ -485,7 +490,7 @@ class PostgresMessageStore:
                 "WHERE conversation_id = %s",
                 (strategy, manual_alias, catalog_revision, conversation_id),
             )
-            if not updated.rowcount:
+            if require_existing and not updated.rowcount:
                 raise ConversationUnavailable
 
     def owner_of(self, conversation_id: str) -> int | None:
