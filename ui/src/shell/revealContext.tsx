@@ -415,8 +415,17 @@ class RevealStore extends Emitter {
   }
 
   /** A Stop's answer for the scope that pressed it. One that cannot win over what is held means the picture is stale: read it again. */
-  stopped(token: string, campaignId: string, seq: number, state: RevealState | null, fetchImpl: typeof fetch): void {
-    if (!this.apply(token, seq, state)) void this.read(token, campaignId, fetchImpl)
+  stopped(token: string, campaignId: string, seq: number, state: RevealState | null, fetchImpl: typeof fetch,
+    target: { documentId: string; title: string }): void {
+    if (this.snap.token !== token) return
+    if (seq < this.readFloor || this.channelSuspended(token) || !this.apply(token, seq, state)) {
+      void this.read(token, campaignId, fetchImpl)
+      this.announce(token, REVEAL_COPY.stopConfirmed)
+      return
+    }
+    const visible = liveDocumentIds(state)
+    const sharedAgain = target.documentId === STOP_ALL ? visible.length > 0 : visible.includes(target.documentId)
+    this.announce(token, sharedAgain ? REVEAL_COPY.newerReveal : REVEAL_COPY.stopped(target.title))
   }
 
   /** The server refused the Stop request itself: the table may still see it. */
@@ -552,8 +561,7 @@ function RevealProviderRoot({ scope: given, children, fetchImpl = fetch, courier
       void done.then((outcome) => {
         if (outcome.kind !== 'signed_out' && userId !== null) clearPendingStop(userId, campaignId, documentId)
         if (outcome.kind === 'stopped') {
-          store.stopped(token, campaignId, seq, outcome.state, fetchImpl)
-          store.announce(token, REVEAL_COPY.stopped(named))
+          store.stopped(token, campaignId, seq, outcome.state, fetchImpl, { documentId, title: named })
         } else if (outcome.kind === 'gone') {
           void store.read(token, campaignId, fetchImpl)
         } else if (outcome.kind === 'invalid') {

@@ -89,6 +89,7 @@ from service.reveal_store import (
     RevealPicture,
     SlotRow,
     StaleSlots,
+    StopCommandMismatch,
     VersionNotDisplayable,
     Written,
     audit_reveal_invariants,
@@ -1938,7 +1939,7 @@ def test_a_stop_clears_every_copy_advances_the_epoch_on_an_empty_session_and_equ
     of it and a Stop-all every slot, leaving exactly the state `narrow` with
     the same scope leaves on an identical table. A Stop on a session showing
     nothing still advances the epoch and writes its row; a campaign with no
-    live session answers None and writes nothing; an archived campaign's Stop
+    live session answers None without a reveal audit row; an archived campaign's Stop
     is not refused. No Stop moves the audio epoch (fg7k M2)."""
     s, w = served, served.w
 
@@ -1997,6 +1998,129 @@ def test_a_stop_clears_every_copy_advances_the_epoch_on_an_empty_session_and_equ
 
     quiet = _campaign(w)
     assert _stop(s, quiet, StopAll()) is None and _reveal_rows(s, quiet) == []
+
+
+@pytest.mark.parametrize("scope_kind", ["document", "all"])
+@pytest.mark.parametrize("original", ["showing", "empty", "no_session"])
+def test_stop_receipt_preserves_a_later_deliberate_share(served: Served, scope_kind: str, original: str) -> None:
+    s, w = served, served.w
+    campaign = _campaign(w)
+    document = _document(w, campaign)
+    scope = StopDocument(document) if scope_kind == "document" else StopAll()
+    command = _command()
+    session = None if original == "no_session" else _session(w, campaign)
+    if original == "showing":
+        assert session is not None
+        _confirm(s, campaign, session.id, document)
+
+    first = _stop(s, campaign, scope, command=command)
+    if session is None:
+        assert first is None and _reveal_rows(s, campaign) == []
+        session = _session(w, campaign)
+    else:
+        assert first is not None and _entry(first, None).live is None
+        assert first.reveal_epoch == (2 if original == "showing" else 1)
+        assert sum(e.action == AuditAction.REVEAL_STOPPED for e in _reveal_rows(s, campaign)) == 1
+
+    fresh = _confirm(s, campaign, session.id, document).picture
+    before = _state(s, campaign, session.id)
+    assert _stop(s, campaign, scope, command=command) == fresh
+    assert _state(s, campaign, session.id) == before
+    # A deliberate new Stop must still clear the very same disclosure.
+    next_stop = _stop(s, campaign, scope)
+    assert next_stop is not None and _entry(next_stop, None).live is None
+    assert next_stop.reveal_epoch == fresh.reveal_epoch + 1
+
+
+def test_stop_receipt_survives_document_deletion_and_session_replacement(served: Served) -> None:
+    s, w = served, served.w
+    campaign, old, _ = _stage(w, seats=0)
+    retired = _document(w, campaign)
+    _confirm(s, campaign, old.id, retired)
+    stop_doc, stop_all = _command(), _command()
+    _stop(s, campaign, StopDocument(retired), command=stop_doc)
+    _stop(s, campaign, StopAll(), command=stop_all)
+    with w.db.transaction() as unit:
+        assert w.documents.set_archived(unit, campaign, retired, archived=True, now=_now())
+    document_lifecycle_api.delete_document(
+        s.db, _document_lifecycle_stores(s), campaign_id=campaign, document_id=retired, owner_id=w.owner, now=_now()
+    )
+    with w.db.transaction() as unit:
+        w.sessions.end(unit, campaign, old.id, owner_id=w.owner)
+    assert _stop(s, campaign, StopDocument(retired), command=stop_doc) is None
+    assert _stop(s, campaign, StopAll(), command=stop_all) is None
+
+    current = _session(w, campaign)
+    fresh = _confirm(s, campaign, current.id, _document(w, campaign)).picture
+    before = _state(s, campaign, current.id)
+    assert _stop(s, campaign, StopDocument(retired), command=stop_doc) == fresh
+    assert _stop(s, campaign, StopAll(), command=stop_all) == fresh
+    assert _state(s, campaign, current.id) == before
+    with pytest.raises(RevealNotFound):
+        _stop(s, campaign, StopDocument(retired))
+
+
+def test_stop_receipt_is_scoped_to_the_authorized_campaign_and_owner(served: Served) -> None:
+    s, w = served, served.w
+    command = _command()
+    for owner in (w.owner, w.owner, w.other_owner):
+        campaign = _campaign(w, owner=owner)
+        session = _session(w, campaign, owner=owner)
+        document = _document(w, campaign)
+        fresh = _confirm(s, campaign, session.id, document, owner=owner).picture
+        stranger = w.other_owner if owner == w.owner else w.owner
+        before = _state(s, campaign, session.id)
+        with pytest.raises(RevealNotFound):
+            _stop(s, campaign, StopAll(), command=command, owner=stranger)
+        assert _state(s, campaign, session.id) == before
+        first = _stop(s, campaign, StopAll(), command=command, owner=owner)
+        assert first is not None and _entry(first, None).live is None
+        assert first.reveal_epoch == fresh.reveal_epoch + 1
+        with pytest.raises(RevealNotFound):
+            _stop(s, campaign, StopAll(), command=command, owner=stranger)
+        assert _stop(s, campaign, StopAll(), command=command, owner=owner) == first
+        assert sum(e.action == AuditAction.REVEAL_STOPPED for e in _reveal_rows(s, campaign)) == 1
+        with w.db.transaction() as unit:
+            w.sessions.end(unit, campaign, session.id, owner_id=owner)
+
+
+def test_failed_stop_does_not_consume_the_command(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
+    s, w = served, served.w
+    campaign, session, _ = _stage(w, seats=0)
+    document = _document(w, campaign)
+    fresh = _confirm(s, campaign, session.id, document).picture
+    command, before = _command(), _state(s, campaign, session.id)
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(s.audit, "append", unavailable)
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            _stop(s, campaign, StopAll(), command=command)
+    assert _state(s, campaign, session.id) == before
+    committed = _stop(s, campaign, StopAll(), command=command)
+    assert committed is not None and _entry(committed, None).live is None
+    assert committed.reveal_epoch == fresh.reveal_epoch + 1
+    assert _stop(s, campaign, StopAll(), command=command) == committed
+    assert sum(e.action == AuditAction.REVEAL_STOPPED for e in _reveal_rows(s, campaign)) == 1
+
+
+def test_stop_receipt_rejects_changed_scope_without_touching_the_current_picture(served: Served) -> None:
+    s, w = served, served.w
+    campaign, session, _ = _stage(w, seats=0)
+    first, second = _document(w, campaign), _document(w, campaign)
+    doc_id, all_id = _command(), _command()
+    _stop(s, campaign, StopDocument(first), command=doc_id)
+    _stop(s, campaign, StopAll(), command=all_id)
+    fresh = _confirm(s, campaign, session.id, second).picture
+    before = _state(s, campaign, session.id)
+    for command, changed in ((doc_id, StopDocument(second)), (doc_id, StopAll()), (all_id, StopDocument(first))):
+        with pytest.raises(StopCommandMismatch):
+            _stop(s, campaign, changed, command=command)
+        assert _state(s, campaign, session.id) == before
+    assert _stop(s, campaign, StopDocument(first), command=doc_id) == fresh
+    assert _stop(s, campaign, StopAll(), command=all_id) == fresh
 
 
 # ── T-B11: RQ-7, every shipped narrowing clears what it invalidates ──────────
@@ -2659,6 +2783,62 @@ def test_a_confirm_and_a_stop_resolve_in_either_order(pgs: Served, order: str) -
         assert isinstance(one, Displayed) and isinstance(two, RevealPicture)
         assert _by_command(w, session.id, command).ended_reason == EndReason.STOP_ALL
         assert _live(w, session.id) == [] and _epoch(w, session.id) == epoch + 2
+
+
+@needs_db
+@pytest.mark.parametrize("live", [True, False], ids=["live", "before_start"])
+def test_concurrent_stop_receipt_is_committed_once(pgs: Served, live: bool) -> None:
+    s, w = pgs, pgs.w
+    campaign = _campaign(w)
+    document = _document(w, campaign)
+    session = _session(w, campaign) if live else None
+    if session is not None:
+        _confirm(s, campaign, session.id, document)
+    command, paused = _command(), _Paused(w.db)
+    first, second = _race(
+        w.dsn,
+        paused,
+        lambda: _stop(s, campaign, StopAll(), command=command, reveals=s.over(paused)),
+        lambda: _stop(s, campaign, StopAll(), command=command, reveals=s.over(_patient(w.dsn))),
+        on="campaign.table_sessions" if live else "campaign.reveal_stop_receipts",
+    )
+    assert first == second
+    if session is None:
+        assert first is None and _reveal_rows(s, campaign) == []
+        session = _session(w, campaign)
+    else:
+        assert isinstance(first, RevealPicture) and first.reveal_epoch == 2
+        assert _entry(first, None).live is None
+        assert sum(e.action == AuditAction.REVEAL_STOPPED for e in _reveal_rows(s, campaign)) == 1
+    fresh = _confirm(s, campaign, session.id, document).picture
+    assert _stop(s, campaign, StopAll(), command=command) == fresh
+
+
+@needs_db
+def test_stop_waiting_behind_end_cannot_fence_the_replacement_session(pgs: Served) -> None:
+    s, w = pgs, pgs.w
+    campaign, old, _ = _stage(w, seats=0)
+    document = _document(w, campaign)
+    _confirm(s, campaign, old.id, document)
+    command, paused = _command(), _Paused(w.db)
+
+    def finish() -> None:
+        with paused.transaction() as unit:
+            w.sessions.end(unit, campaign, old.id, owner_id=w.owner)
+
+    end, stop = _race(
+        w.dsn,
+        paused,
+        finish,
+        lambda: _stop(s, campaign, StopAll(), command=command, reveals=s.over(_patient(w.dsn))),
+    )
+    assert end is None and stop is None
+    assert not any(e.action == AuditAction.REVEAL_STOPPED for e in _reveal_rows(s, campaign))
+    current = _session(w, campaign)
+    fresh = _confirm(s, campaign, current.id, document).picture
+    before = _state(s, campaign, current.id)
+    assert _stop(s, campaign, StopAll(), command=command) == fresh
+    assert _state(s, campaign, current.id) == before
 
 
 @needs_db

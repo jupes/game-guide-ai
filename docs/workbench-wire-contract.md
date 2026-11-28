@@ -212,7 +212,7 @@ names it starts fresh rather than reading another caller's status or result
 | Play a cue | `command_id`, and the audio epoch it was issued under (AUDIO-28) | a duplicate answers with the current two slots and writes nothing. A fresh play with a stale epoch returns `409 conflict` and requires a fresh GM action |
 | Stop a cue, Stop all | `command_id`, no epoch (X-3) | is idempotent by nature: a slot the cue no longer holds is left alone (AUDIO-9) |
 | Confirm a reveal | `command_id`, and the **session** and reveal epoch it was composed under (REVEAL-5, ED-9) | replays the first outcome; a stale epoch, or an epoch from another session, is `409 conflict` and is never retried automatically — the sheet reloads live state, keeps the GM's draft and asks for a fresh Confirm (REVEAL-15) |
-| Stop a reveal, Stop all reveals | `command_id`, no epoch (X-3) | is idempotent by nature: a document that is no longer live is left alone, and a Stop succeeds on an empty slot (REVEAL-22) |
+| Stop a reveal, Stop all reveals | `command_id`, no epoch (X-3) | A fresh Stop fences earlier reveals even on empty slots. The owner's campaign receipt lets a repeat return the current picture and preserve later shares (REVEAL-22). |
 | Start, End, Rotate a session | `command_id` | a retried Start opens the session already started rather than a second one; End and Rotate are idempotent on an ended or rotated session |
 | Create a conversation | none (`1kg.2.4`) | makes a second conversation, which archive recovers. There is no key store for an uncampaigned conversation to be matched in; a `command_id` can arrive later as an optional field, which is no version bump |
 | Rename, archive, unarchive or link a conversation; bind its channel | none needed | is a no-op: the same title, the same state and the same campaign change nothing, and a channel already bound answers the one that won |
@@ -1565,7 +1565,15 @@ throttle, and one 404 for every stranger (SEC-3). Every answer is
 | --- | --- | --- |
 | `GET /campaigns/{campaign_id}/reveals` | — | `RevealAnswer`: the live session's picture with `stale_text` and `pending_delivery`, else `state: null`. Writes nothing and spends no budget |
 | `POST /campaigns/{campaign_id}/reveals` | `RevealRequest` | `RevealAnswer` with a state. Idempotent by `command_id`: a replay answers the current picture and writes nothing. `409 conflict` for a stale epoch, a session that is not live, or a campaign archived since composing; `422 validation_failed` naming `mask` (with `keys`, for a mask the document cannot honour), `audience`, `document_id` or `version`; `429 throttled_user` past the shared write budget; `503 backend_unavailable`, retryable |
-| `POST /campaigns/{campaign_id}/reveals/stop` | `RevealStopRequest` | `RevealAnswer`, with `state: null` when no session is live (nothing is written then). Never refused for state, and an archived campaign is still stopped. It spends its **own** budget (100 per 600 s per account), never the shared write budget, so autosaves cannot make a Stop fail: `429 throttled_user` with `Retry-After` past it |
+| `POST /campaigns/{campaign_id}/reveals/stop` | `RevealStopRequest` | `RevealAnswer` gives the current picture or `state: null` when no session is live. Archived campaigns can still be stopped. The route has its own budget of 100 per 600 s per account. Exceeding it returns `429 throttled_user` with `Retry-After`. |
+
+Mint one `command_id` per Stop press. After a lost response, send the same body
+again. The first successful Stop records the command even if the campaign has no
+live session. A replay for that owner, campaign and scope acknowledges the command
+and returns the current picture. It preserves intervening reveals, their slot
+sequences and the current epoch. A fresh Stop on an empty live table still fences
+earlier Confirms. Reusing a Stop ID for a different document or for a different
+scope returns a terminal `422 validation_failed` naming `command_id`.
 
 A mask that names `tags`, a withheld key such as `npc.true_identity`, a key blank
 in the pinned version, or an **asset key** (`portrait`) is a 422 whose `keys` are

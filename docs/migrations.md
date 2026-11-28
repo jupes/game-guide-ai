@@ -441,6 +441,32 @@ retained. During a rolling update the database recognizes a ready transition
 or a saved reference from the preceding application revision. Older workers
 leave the new expiry job for a revision that supports it.
 
+### Reveal Stop receipts
+
+A Stop receipt lasts until its campaign is deleted. It contains the owner's ID,
+campaign and command IDs, the requested document ID for a document Stop, and
+the session ID and resulting epoch when the Stop advanced a session. It can
+therefore recognize a retry after a document or session has gone. A Stop
+delivered to the new service when there is no live session also gets a receipt.
+
+Migration 0036 installs the receipt table and a trigger on explicit GM Stop
+audit writes. A single Stop may legitimately write one audit row per affected
+disclosure. The trigger recognizes those rows as one command. A previous
+service revision trying to apply that command again rolls back its entire
+transaction and returns a retryable 503. Retrying on the new revision returns
+the current picture. Fresh Stops from either revision remain effective.
+
+Migration 0037 imports recorded commands for surviving campaigns from before
+the trigger was installed. During the import the trigger also recognizes these
+earlier commands. It ignores disclosures cleared by a Confirm that moved or
+replaced a share. An older service wrote no audit row when a campaign had no
+live session, so those past acknowledgments cannot be reconstructed. All new
+no-session acknowledgments have receipts once traffic leaves the old revision.
+If application traffic is rolled back, keep both migrations in place. The old
+service can still apply a fresh Stop. A client retrying an already committed
+Stop can keep receiving 503 until a receipt-aware revision serves its request.
+Restore that revision and let the client retry with its original command ID.
+
 ## 6. Running the database-backed tests
 
 ```bash

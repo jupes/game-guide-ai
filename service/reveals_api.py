@@ -54,6 +54,7 @@ from .reveal_store import (
     RevealBusy,
     RevealConflict,
     RevealNotFound,
+    StopCommandMismatch,
     VersionNotDisplayable,
 )
 from .reveals import DisplayCommand, GmReveal, Reveals, StopAll, StopDocument
@@ -183,6 +184,8 @@ def reveal_call[T](work: Callable[[], T]) -> T:
         missing = True
     except RevealConflict:
         failure = conflict(ErrorCode.CONFLICT, CONFLICT_MESSAGE)
+    except StopCommandMismatch:
+        failure = invalid("command_id")
     except MaskRefused as exc:
         failure = _mask_refusal(exc.keys)
     except AudienceRefused:

@@ -83,6 +83,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+import psycopg
+
 from . import campaign_identity as ident
 from .campaign_store import (
     Campaign,
@@ -163,6 +165,13 @@ class RevealConflict(CampaignStoreError):
         super().__init__("the table has changed since that command was composed")
 
 
+class StopCommandMismatch(CampaignStoreError):
+    """A GM reused a Stop command for a different scope in this campaign."""
+
+    def __init__(self) -> None:
+        super().__init__("the Stop command was already used for a different scope")
+
+
 class MaskRefused(CampaignStoreError):
     """A mask that is not 1 to 64 distinct revealable field keys. `keys` holds
     the sorted keys at fault that are field-key shaped — never anything else, so
@@ -206,6 +215,19 @@ class RevealBusy(CampaignStoreError):
 
 
 # ── Records ──────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class StopReceipt:
+    """The requested scope, and the original session/epoch if one was fenced."""
+
+    document_id: str | None
+    session_id: str | None
+    reveal_epoch: int | None
+
+    def check_scope(self, document_id: str | None) -> None:
+        if self.document_id != document_id:
+            raise StopCommandMismatch()
 
 
 @dataclass(frozen=True)
@@ -444,6 +466,16 @@ class _Session:
 class RevealStore(Protocol):
     """Disclosures and slots. Every writer holds its session row first (I-6) and
     never calls `lock_campaign`; every read is one statement."""
+
+    def stop_receipt(
+        self, unit: UnitOfWork, campaign_id: str, owner_id: int, command_id: str
+    ) -> StopReceipt | None: ...
+
+    def claim_stop(
+        self, unit: UnitOfWork, campaign_id: str, owner_id: int, command_id: str, receipt: StopReceipt
+    ) -> StopReceipt | None:
+        """Insert and return None, or return the receipt that already owns this command."""
+        ...
 
     def by_command(self, unit: UnitOfWork, session_id: str, command_id: str) -> Disclosure | None:
         """The replay lookup, and **the only read of ended rows** (I-13)."""
@@ -734,6 +766,41 @@ def _content(row: Sequence[Any]) -> SlotContent:
 
 class PostgresRevealStore(_Writes):
     """`campaign.reveal_disclosures` and `campaign.reveal_slots` (0018)."""
+
+    def stop_receipt(self, unit: UnitOfWork, campaign_id: str, owner_id: int, command_id: str) -> StopReceipt | None:
+        row = pg(unit).conn.execute(
+            "SELECT document_id, session_id, reveal_epoch FROM campaign.reveal_stop_receipts "
+            "WHERE campaign_id = %s AND owner_id = %s AND command_id = %s",
+            (campaign_id, owner_id, command_id),
+        ).fetchone()
+        return None if row is None else StopReceipt(*row)
+
+    def claim_stop(
+        self, unit: UnitOfWork, campaign_id: str, owner_id: int, command_id: str, receipt: StopReceipt
+    ) -> StopReceipt | None:
+        transaction = pg(unit)
+        if not transaction.transaction_bounds:
+            # A Stop with no session has no preceding row hold to bound the unique-key wait.
+            transaction.conn.execute(
+                "SELECT set_config('transaction_timeout', %s, true)", (transaction.transaction_bound(None),)
+            )
+        try:
+            inserted = transaction.conn.execute(
+                "INSERT INTO campaign.reveal_stop_receipts "
+                "(campaign_id, owner_id, command_id, document_id, session_id, reveal_epoch) "
+                "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING 1",
+                (campaign_id, owner_id, command_id, receipt.document_id, receipt.session_id, receipt.reveal_epoch),
+            ).fetchone()
+        except psycopg.errors.ForeignKeyViolation:
+            # The sole FK is the owned campaign. Its deletion won since the owner check.
+            raise RevealNotFound() from None
+        if inserted is not None:
+            return None
+        # The winning insert may have committed after our statement's snapshot.
+        prior = self.stop_receipt(unit, campaign_id, owner_id, command_id)
+        if prior is None:
+            raise RevealNotFound()  # The campaign (and its receipts) was deleted.
+        return prior
 
     def _hold(self, unit: UnitOfWork, session_id: str) -> _Session | None:
         transaction = pg(unit)
@@ -1030,6 +1097,29 @@ class InMemoryRevealStore(_Writes):
         self._versions: Staging[Any] = shared_rows(db, "document_versions")
         self.disclosures: Staging[Disclosure] = shared_rows(db, "reveal_disclosures")
         self.slot_rows: Staging[SlotRow] = shared_rows(db, "reveal_slots")
+        self._stop_receipts: Staging[StopReceipt] = shared_rows(db, "reveal_stop_receipts")
+
+    def _stop_key(self, unit: UnitOfWork, campaign_id: str, owner_id: int, command_id: str) -> str:
+        campaign = self._campaigns.visible(fake(unit)).get(campaign_id)
+        if campaign is None or campaign.owner_id != owner_id:
+            raise RevealNotFound()
+        return f"{campaign_id}:{owner_id}:{command_id}"
+
+    def stop_receipt(self, unit: UnitOfWork, campaign_id: str, owner_id: int, command_id: str) -> StopReceipt | None:
+        key = self._stop_key(unit, campaign_id, owner_id, command_id)
+        return self._stop_receipts.visible(fake(unit)).get(key)
+
+    def claim_stop(
+        self, unit: UnitOfWork, campaign_id: str, owner_id: int, command_id: str, receipt: StopReceipt
+    ) -> StopReceipt | None:
+        key = self._stop_key(unit, campaign_id, owner_id, command_id)
+        twin = fake(unit)
+        prior = self._stop_receipts.visible(twin).get(key)
+        if prior is None:
+            if not twin.transaction_bounds:
+                twin.transaction_bound(None)
+            self._stop_receipts.add(twin, key, receipt)
+        return prior
 
     def _hold(self, unit: UnitOfWork, session_id: str) -> _Session | None:
         twin = fake(unit)
