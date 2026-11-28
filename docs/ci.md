@@ -13,7 +13,7 @@ when a newer run queues.
 pull request / push to master
    ├─ changes             classifies the proposed merge on a pull request
    ├─ docs-check          checks threat model cross-references
-   ├─ python-tests        ruff · mypy · pytest (service, ingestion, repo guards) ─┐
+   ├─ python-tests        ruff · mypy · Workbench scorecards · pytest            ─┐
    ├─ python-db-tests     pytest against a real PostgreSQL service ──────────────┤
    ├─ ui-tests            typecheck · lint · vitest ───────────────────────────┤
    ├─ contract-parity     Pydantic vs Zod, differential fuzz                   │
@@ -65,6 +65,10 @@ adds no flake. `force_deploy` does not waive it (agent-forge-harness-oe6). See
 
 `python-tests` runs `ruff` and `mypy` before pytest; both are configured in
 [`pyproject.toml`](../pyproject.toml).
+
+The same job scores every Workbench reference output against its synthetic input. This
+step needs the locked Python environment and uses no provider key or corpus database.
+See [Workbench tool qualification](observability/workbench-tool-eval.md).
 
 `mypy` runs with **`warn_unreachable = true`**. Its scope is mypy's own
 `files = ["service", "config.py"]` — it is the **Python** gate over those two

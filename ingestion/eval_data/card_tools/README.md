@@ -7,8 +7,8 @@ input a live model qualification run scores.
 
 - Checked by `service/tests/test_card_tools_cases.py`: every row's shape, the coverage below, the
   licence, and that every case builds its messages offline within the context bound.
-- **The runner, the scorecards, the thresholds and enabling any tool are `1kg.4.6`'s.** Nothing
-  here calls a model.
+- Each case has a reference output in `replies.jsonl`. CI scores all 36 against the card
+  contracts and grounding rules. For a measured candidate, see [Workbench tool qualification](../../../docs/observability/workbench-tool-eval.md).
 
 ## Provenance and licence
 

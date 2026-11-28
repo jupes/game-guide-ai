@@ -7,8 +7,8 @@ selection-scope coverage. They are the offline fixture set for bead `agent-forge
 
 - Checked by `service/tests/test_document_editing_cases.py`: every row's shape, the coverage
   below, the licence, and that every case builds its messages offline within the payload bound.
-- **The runner, the scorecards, the thresholds and enabling AI edits are `1kg.4.6`'s.** Nothing
-  here calls a model.
+- Each case has a reference output in `replies.jsonl`. CI scores all 27 across document,
+  field and selection edits. For a measured candidate, see [Workbench tool qualification](../../../docs/observability/workbench-tool-eval.md).
 
 ## Provenance and licence
 

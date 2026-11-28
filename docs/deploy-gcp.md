@@ -1131,7 +1131,8 @@ A tool then runs when a GM asks for it in the Workbench. Each run is a billable 
 call and passes the same cost guards, per-user window and pilot-day cap as any
 Workbench operation (`docs/ARCHITECTURE.md`, the tool-invocation section).
 `docs/ARCHITECTURE.md` also names what a production owner should settle before naming a
-tool: E-8's chosen limits, the tool's `1kg.4.6` threshold and the SEC-39 terms record.
+tool: E-8's chosen limits, the SEC-39 terms record and the tool's measured quality, latency
+and cost result. See [Workbench tool qualification](observability/workbench-tool-eval.md).
 There are no production users today, so this is your call; it is recorded here so it is
 made on purpose.
 

@@ -144,6 +144,8 @@ jobs:
         run: uv run --frozen --no-sync ruff check .
       - name: Typecheck (mypy — service/ + config.py)
         run: uv run --frozen --no-sync mypy
+      - name: Score Workbench tools against offline synthetic references
+        run: uv run --frozen --no-sync python -m ingestion.workbench_eval
       # -n auto --dist loadfile (agent-forge-harness-eddy): auto picks one worker
       # per available core (this repo is public, so GitHub's 4 vCPU Linux runner —
       # docs/ci.md), and loadfile keeps every test module's fixtures — including

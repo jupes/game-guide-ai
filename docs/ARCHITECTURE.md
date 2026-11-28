@@ -1328,7 +1328,7 @@ guards, fencing and the `401`/`404`. It ships dark: nothing calls it until a too
   allowlisted client and its alias (this module never builds a client, resolves a model or
   reads a tier: D-8, D-9); pass `between_attempts=ctx.check_cancelled`; take
   `campaign_id` from the fenced admission. Synthetic eval cases live in
-  `ingestion/eval_data/document_generation/`; the runner is `1kg.4.6`'s.
+  `ingestion/eval_data/document_generation/`. See the [Workbench evaluation runbook](observability/workbench-tool-eval.md).
 
 ## Workbench routes: the posture every new route inherits
 
@@ -1498,13 +1498,12 @@ scaffolding.
 
 **Off by default.** A tool runs only when `WORKBENCH_ENABLED_TOOLS` names it,
 its registry capability is in `WORKBENCH_CAPABILITIES`, and an executor is
-registered for it. `npc` and `encounter` are registered (`1kg.4.4`; `recap`
-follows, and `1kg.4.3` and `1kg.8.3` add theirs), and registered is not
-enabled: with the variables unset every tool still answers `409 tool_disabled`.
+registered for it. Eight text tools have executors. With the variables unset
+every tool still answers `409 tool_disabled`.
 Availability is decided in one function,
 `tool_availability`, which `1kg.9.6` replaces. Setting `WORKBENCH_ENABLED_TOOLS`
-in production needs E-8's owner-chosen limits, the tool's `1kg.4.6` threshold
-and the SEC-39 terms record; `portrait` and `map` are paid under D-3, so
+in production needs E-8's owner-chosen limits, a passing [measured tool scorecard](observability/workbench-tool-eval.md)
+and the SEC-39 terms record. `portrait` and `map` are paid under D-3, so
 `WORKBENCH_CAPABILITIES=image_generation` stays unset in production until
 `yje.4.1`'s entitlement gate covers them. An unknown id in either variable
 fails startup.
