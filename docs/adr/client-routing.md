@@ -128,8 +128,15 @@ workspace from a URL means deciding what it restores (channel, conversation,
 campaign, open document), which is `1kg.2.5`'s "deep-link-safe restoration",
 not this bead's.
 
-**Unknown paths keep answering a JSON 404 in production.** nginx
-(Compose/E2E) and the Vite dev server still serve `index.html` for any
+**Unknown paths keep answering a JSON 404 in production.** The bundled
+application delegates GET and HEAD to its static mount after the API routes.
+For other methods, a known API path retains its normal method response and
+`Allow` header. A request to an unknown API path receives the same JSON 404
+as it does without the UI installed. A write to a regular file in the release
+bundle still receives 405. FastAPI can redirect a trailing slash on a
+registered API path before evaluating its method, as in a service-only image.
+
+The nginx configuration for Compose and E2E and the Vite dev server still serve `index.html` for any
 unmatched path via their own SPA fallback, so a mistyped URL meets the
 client's "render Landing, replace with `/`" behaviour there; in production,
 an unknown path never reaches the SPA at all -- the service answers `404

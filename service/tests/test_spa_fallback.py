@@ -17,10 +17,9 @@ on pytest's file ordering. `_fresh_app()` gives byte-identical answers
 whether or not this checkout has a real `ui/dist` built, because it removes
 exactly the routes `install_spa` would have added and nothing else.
 
-The one exception, and why it is safe: `test_the_csp_middleware_still_wraps_an_allowlisted_route`
-drives a request through the REAL `service.app.app` (LA-3) because that is
-the only way to exercise its actual middleware stack -- a fresh `FastAPI()`
-carries none. It follows the exact save/mutate/restore pattern already used
+The middleware smoke tests drive requests through the REAL `service.app.app`
+because a fresh `FastAPI()` carries no middleware. They use the same
+save/mutate/restore pattern already used
 by `service/tests/test_app.py::test_chat_resolves_with_static_mount` and
 `service/tests/test_security_headers.py::test_the_spa_document_from_the_static_mount_carries_the_policy`
 (both un-edited by this change): capture `app.router.routes`, install onto
@@ -40,7 +39,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.routing import Mount
 
+import config
 import service.app as service_app
+from service import google_oidc
 from service.security_headers import CONTENT_SECURITY_POLICY, TABLE_PAGE_HEADERS
 from service.spa_fallback import (
     CLIENT_ROUTES,
@@ -110,6 +111,85 @@ def routed_client(tmp_dist: Path) -> TestClient:
     return TestClient(app)
 
 
+@pytest.fixture(params=["service-only", "with-bundle"])
+def api_client(request: pytest.FixtureRequest, tmp_dist: Path) -> TestClient:
+    app = _fresh_app()
+    install_spa(app, tmp_dist if request.param == "with-bundle" else tmp_dist / "not-built")
+    return TestClient(app, follow_redirects=False)
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("POST", "/auth/no-such-operation"),
+    ("PUT", "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assetz/ast_bbbbbbbbbbbbbbbbbbbbbb"),
+    ("PATCH", "/no-such-api"),
+    ("DELETE", "/table/no-such-operation"),
+    ("OPTIONS", "/auth/no-such-operation"),
+    ("POST", "/auth/no-such-operation/"),
+])
+def test_unknown_non_read_api_paths_have_a_neutral_json_404(api_client: TestClient, method: str, path: str) -> None:
+    response = api_client.request(method, path)
+    assert (response.status_code, response.content) == (404, b'{"detail":"Not Found"}')
+    assert response.headers["content-type"] == "application/json"
+    assert "allow" not in response.headers
+    assert "location" not in response.headers
+
+
+def test_known_trailing_slash_write_keeps_the_route_redirect(api_client: TestClient) -> None:
+    response = api_client.post("/auth/login/?source=test")
+    assert response.status_code == 307
+    assert response.headers["location"] == "http://testserver/auth/login?source=test"
+
+
+def test_non_read_static_route_requires_an_existing_file(routed_client: TestClient) -> None:
+    for filename, status, detail in (
+        ("app-abc123.js", 405, "Method Not Allowed"),
+        ("app-missing.js", 404, "Not Found"),
+    ):
+        response = routed_client.post(f"/assets/{filename}", follow_redirects=False)
+        assert response.status_code == status
+        assert response.json() == {"detail": detail}
+        assert response.headers["content-type"] == "application/json"
+        assert "location" not in response.headers
+
+
+@pytest.mark.parametrize(("method", "path", "allow"), [
+    ("DELETE", "/healthz", "GET"),
+    ("PATCH", "/auth/login", "POST"),
+    ("PUT", "/chat", "POST"),
+    ("OPTIONS", "/campaigns", "GET"),
+])
+def test_wrong_method_on_an_api_path_preserves_its_allow_header(
+    api_client: TestClient, method: str, path: str, allow: str,
+) -> None:
+    response = api_client.request(method, path)
+    assert (response.status_code, response.content) == (405, b'{"detail":"Method Not Allowed"}')
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["allow"] == allow
+
+
+def test_disabled_sign_in_is_indistinguishable_from_an_unknown_api_path(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for setting in ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_REDIRECT_URI"):
+        monkeypatch.setattr(config, setting, "")
+
+    def unexpected_provider_call(*args: object, **kwargs: object) -> None:
+        pytest.fail("disabled sign-in reached the provider")
+
+    monkeypatch.setattr(google_oidc, "http_client", unexpected_provider_call)
+    monkeypatch.setattr(google_oidc, "authorization_url", unexpected_provider_call)
+    for method, path in (("GET", "/auth/google/start"), ("GET", "/auth/google/callback"),
+                         ("POST", "/auth/google/start"), ("POST", "/auth/google/unlink")):
+        headers = {"Sec-Fetch-Site": "cross-site"}
+        unknown = api_client.request(method, "/auth/no-such-sign-in", headers=headers)
+        response = api_client.request(method, path, headers=headers)
+        assert response.status_code == unknown.status_code == 404, path
+        assert response.content == unknown.content == b'{"detail":"Not Found"}'
+        assert response.headers["content-type"] == unknown.headers["content-type"] == "application/json"
+        for name in ("allow", "location", "set-cookie"):
+            assert name not in response.headers and name not in unknown.headers
+
+
 # ── A1 -- cold load of an allowlisted path ───────────────────────────────────
 
 
@@ -123,6 +203,8 @@ def test_allowlisted_path_serves_index_html(
     assert response.headers["content-type"].startswith("text/html")
     if method == "GET":
         assert response.content == (tmp_dist / "index.html").read_bytes()
+    else:
+        assert response.content == b""
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
@@ -138,6 +220,8 @@ def test_table_deep_link_serves_a_shell_with_its_own_policy(
         assert response.headers[name] == value
     if method == "GET":
         assert response.content == (tmp_dist / "table.html").read_bytes()
+    else:
+        assert response.content == b""
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
@@ -189,10 +273,13 @@ def test_healthz_is_unaffected(routed_client: TestClient) -> None:
 # ── A3 -- /assets is not shadowed, and API routes still win ──────────────────
 
 
-def test_assets_are_not_shadowed(routed_client: TestClient, tmp_dist: Path) -> None:
-    response = routed_client.get("/assets/app-abc123.js")
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_assets_are_not_shadowed(routed_client: TestClient, tmp_dist: Path, method: str) -> None:
+    response = routed_client.request(method, "/assets/app-abc123.js")
     assert response.status_code == 200
-    assert response.content == (tmp_dist / "assets" / "app-abc123.js").read_bytes()
+    asset = (tmp_dist / "assets" / "app-abc123.js").read_bytes()
+    assert response.content == (asset if method == "GET" else b"")
+    assert int(response.headers["content-length"]) == len(asset)
     # Deliberately not asserting the exact subtype: `mimetypes` reads the
     # Windows registry, so it is a per-machine fact on this dev box and would
     # differ from CI's Linux runner. Only the shape that matters is pinned.
@@ -291,6 +378,8 @@ def _spa_installed_on_the_real_app(tmp_dist: Path) -> Iterator[None]:
     try:
         # Inside the `try`: an install that fails partway through must not
         # leak the routes it did register.
+        # A checkout with its own built UI must serve the explicit fixture too.
+        service_app.app.router.routes[:] = [route for route in saved_routes if not _is_spa_route(route)]
         install_spa(service_app.app, tmp_dist)
         yield
     finally:
@@ -304,6 +393,25 @@ def test_the_csp_middleware_still_wraps_an_allowlisted_route(
     response = TestClient(service_app.app).get("/profile")
     assert response.status_code == 200
     assert response.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
+
+
+def test_bundled_application_preserves_api_errors_and_serves_its_asset(
+    _spa_installed_on_the_real_app: None, tmp_dist: Path,
+) -> None:
+    client = TestClient(service_app.app, follow_redirects=False)
+    missing = client.post("/auth/no-such-operation")
+    wrong_method = client.delete("/healthz")
+    assert (missing.status_code, missing.json()) == (404, {"detail": "Not Found"})
+    assert "allow" not in missing.headers
+    assert (wrong_method.status_code, wrong_method.json()) == (405, {"detail": "Method Not Allowed"})
+    assert wrong_method.headers["allow"] == "GET"
+    for response in (missing, wrong_method):
+        assert response.headers["content-type"] == "application/json"
+        assert response.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
+
+    asset = client.get("/assets/app-abc123.js")
+    assert asset.status_code == 200
+    assert asset.content == (tmp_dist / "assets" / "app-abc123.js").read_bytes()
 
 
 def test_the_csp_header_is_absent_when_the_middleware_is_bypassed() -> None:
