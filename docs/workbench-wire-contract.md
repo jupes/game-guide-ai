@@ -1065,6 +1065,7 @@ would otherwise answer a player's `GET /campaigns/offers` with the role refusal.
 | `PATCH /campaigns/{campaign_id}` | the `Campaign` after a rename, archive, restore or tone-line change. The body is a `CampaignPatchRequest` |
 | `POST /campaigns/{campaign_id}/conclude` | the `Campaign`, marked concluded (bead `cfx`). No body; a repeat changes nothing |
 | `POST /campaigns/{campaign_id}/reopen` | the `Campaign`, no longer concluded. No body; a repeat changes nothing |
+| `POST /campaigns/{campaign_id}/delete` | The GM submits a `CampaignDeleteRequest` with their current password. A committed deletion or a replay by its original owner returns `204`. Other and unknown campaigns return the same `404`. |
 | `GET /campaigns/{campaign_id}/participants?limit&cursor&include_removed` | `SeatPage`, oldest first |
 | `POST /campaigns/{campaign_id}/participants` | `201` and the new, open `Seat`. The body is a `SeatCreateRequest` |
 | `POST …/participants/{participant_id}/offer` | **`204` with no body, whatever the address holds**. The body is a `SeatOfferRequest` |
@@ -1110,6 +1111,34 @@ reads are the design lane's. Withdrawing an offer is the GM's Remove.
 campaign lock, and then changes the fact under the lock; if the lock cannot be
 had in time the answer is `503 backend_unavailable`, retryable, and the change
 is *not applied yet*. Archive ends no session.
+
+### Permanent campaign deletion
+
+The GM opens **Campaign settings → Delete campaign** and confirms the campaign
+name shown in the dialog by entering their password. The action applies to a
+live, concluded or archived campaign. Conclude and archive remain reversible.
+A wrong password returns the usual SEC-40 `403` before any table or data changes.
+
+The service ends the live session first. Open player and shared screens lose
+their projections and audio. If the database is busy after End, the GM can
+retry deletion and the table stays ended. The final transaction removes
+owned campaign conversations (including archived threads), their messages
+and attachments, documents and versions, tool runs, seats, sessions, and media
+rows. A legacy relationship to someone else's data requires an operator to
+resolve the inconsistency. The authenticated owner sees a content-free `409`.
+
+The database commits one content-free deletion receipt and durable jobs to
+remove media bytes. A retry after a lost acknowledgement can read that receipt
+on another service instance. Private uploads become inaccessible as soon as the
+rows disappear. The outbox retries physical removal. An opaque keyed digest
+prevents an old chat client from recreating an erased conversation ID.
+
+Database backups and recovery logs can retain earlier copies through the
+operator's configured recovery window. Operators must record the actual window
+for the deployment and reapply later erasures before returning a restored copy
+to service. The pilot's media storage policy disables backup, object versioning
+and soft delete. Content-free audit records follow their own retention policy.
+[Pilot media storage and recovery policy](adr/gm-workbench-media-and-realtime.md)
 
 ### The tavern card (bead `cfx`)
 

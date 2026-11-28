@@ -318,10 +318,10 @@ def test_a_reranker_fault_is_recorded_and_the_vector_order_kept(caplog: pytest.L
     assert (reranker.calls, llm.calls) == (1, 1)
     [record] = _rag_warnings(caplog)
     line = record.getMessage()
-    assert all(word in line for word in ("stage=rerank", "source=local", "outcome=error", "error=RuntimeError",
-                                         f"conversation_id={CONV}")), line
+    assert all(word in line for word in ("mode=sage", "stage=rerank", "source=local", "outcome=error",
+                                         "error=RuntimeError")), line
     assert record.exc_info is None
-    assert CANARY not in caplog.text
+    assert CANARY not in caplog.text and CONV not in caplog.text
 
 
 @pytest.mark.parametrize("order", [[0, 0], [0], [0, 5], [0, 1, 2]],
@@ -499,8 +499,17 @@ def test_the_untyped_chat_branches_log_the_class_never_the_message(
     assert (response.status_code, response.json()) == (503, {"detail": detail})
     _assert_response_content_free(response)
     assert line in caplog.text
+    assert "mode=sage" in caplog.text
     assert f"error={type(exc).__name__}" in caplog.text
-    assert CANARY not in caplog.text
+    assert CANARY not in caplog.text and CONV not in caplog.text
+
+
+def test_chat_generation_fault_logs_the_mode_category_and_class_only(stub_chat, caplog) -> None:
+    response, svc = stub_chat(_status(openai.RateLimitError, 429))
+    assert svc.calls == 1 and response.status_code == 429
+    assert response.json()["detail"]["category"] == "rate_limit"
+    assert "LLM error on /chat (mode=sage, category=rate_limit, error=RateLimitError)" in caplog.text
+    assert CANARY not in caplog.text and CONV not in caplog.text
 
 
 def test_the_typed_chat_branch_logs_every_attempt_it_carries(
@@ -519,4 +528,5 @@ def test_the_typed_chat_branch_logs_every_attempt_it_carries(
     assert all(word in lines[0] for word in ("stage=embed", "outcome=unavailable", "error=RateLimitError"))
     assert all(word in lines[1] for word in ("stage=secondary", "source=secondary", "outcome=timeout",
                                              "error=PoolTimeout"))
-    assert CANARY not in caplog.text
+    assert all("mode=sage" in line for line in lines)
+    assert CANARY not in caplog.text and CONV not in caplog.text

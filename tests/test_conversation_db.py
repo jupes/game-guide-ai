@@ -45,13 +45,14 @@ from service.campaign_store import InMemoryCampaignStore, MissingParent, Postgre
 from service.campaign_store import shared_rows as twin_table
 from service.conversation_store import (
     Conversation,
+    ForeignCampaignConversation,
     InMemoryConversationStore,
     InvalidCursor,
     PostgresConversationStore,
     new_conversation_id,
 )
 from service.db import Database, InMemoryDatabase, PoolSettings
-from service.history import AttachmentLimitReached, PostgresMessageStore
+from service.history import AttachmentLimitReached, ConversationUnavailable, PostgresMessageStore
 from service.model_catalog import CATALOG_REVISION, enabled_profiles
 
 #: A fixed clock, so a test can place rows in a known order without sleeping.
@@ -942,6 +943,201 @@ def _until_blocked(dsn: str) -> bool:
             return True
         threading.Event().wait(0.1)
     return False
+
+
+def test_delete_is_owner_scoped_idempotent_and_rolled_back_with_its_parent(world: World) -> None:
+    campaign = _a_campaign(world)
+    linked = _create(world, campaign_id=campaign)
+    adjacent = _create(world)
+    with pytest.raises(MissingParent), world.db.transaction() as unit:
+        world.conversations.delete_campaign_conversations(unit, campaign, owner_id=world.other_owner)
+    with pytest.raises(RuntimeError, match="roll back"), world.db.transaction() as unit:
+        assert world.conversations.delete_campaign_conversations(unit, campaign, owner_id=world.owner) == 1
+        assert world.conversations.get_for_owner(unit, linked.id, owner_id=world.owner) is None
+        raise RuntimeError("roll back")
+    assert set(_ids(world)) == {linked.id, adjacent.id}
+    with world.db.transaction() as unit:
+        assert world.conversations.delete_campaign_conversations(unit, campaign, owner_id=world.owner) == 1
+        assert world.conversations.delete_campaign_conversations(unit, campaign, owner_id=world.owner) == 0
+    assert _ids(world) == [adjacent.id]
+
+
+@needs_db
+@pytest.mark.parametrize("legacy_writer", [False, True])
+def test_a_claim_waiting_on_deletion_cannot_resurrect_linked_legacy_history(dsn: str, legacy_writer: bool) -> None:
+    owner, db = _an_owner(dsn), _database(dsn)
+    conversations, messages = PostgresConversationStore(), PostgresMessageStore(dsn)
+    # Old arbitrary user-supplied IDs include human-readable text, not just UUIDs.
+    retired = "Private title from a legacy client"
+    assert messages.claim_conversation(retired, owner) == owner
+    with db.transaction() as unit:
+        campaign = PostgresCampaignStore().create(unit, owner_id=owner, name="A").id
+        assert conversations.link_campaign(unit, retired, owner_id=owner, campaign_id=campaign)
+    messages.append_exchange(retired, "sage", "private question", "private answer")
+    messages.append_attachment(retired, "notes.txt", "text/plain", "private handout")
+
+    def claim() -> None:
+        if legacy_writer:
+            with pytest.raises(psycopg.DatabaseError) as refused, connect(dsn) as conn:
+                conn.execute(
+                    "INSERT INTO chat.conversations (conversation_id,user_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                    (retired, owner),
+                )
+            assert refused.value.sqlstate == "GGC01"
+        else:
+            with pytest.raises(ConversationUnavailable):
+                messages.claim_conversation(retired, owner)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction() as unit:
+            assert conversations.delete_campaign_conversations(unit, campaign, owner_id=owner) == 1
+            pending = pool.submit(claim)
+            assert _until_blocked(dsn)
+        pending.result(timeout=PATIENCE)
+    assert messages.owner_of(retired) is None
+    assert messages.recent(retired, 10) == [] and messages.attachments_for(retired) == []
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        messages.append_exchange(retired, "sage", "late", "late response")
+    with pytest.raises(ConversationUnavailable):
+        messages.append_attachment(retired, "late.txt", "text/plain", "late content")
+    with pytest.raises(ConversationUnavailable):
+        messages.claim_conversation_strategy(retired, strategy="automatic", manual_alias=None, catalog_revision="v1")
+    assert messages.claim_conversation(str(uuid.uuid4()), owner) == owner
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT octet_length(digest) FROM chat.retired_conversations").fetchall() == [(32,)]
+        assert conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema='chat' AND table_name='retired_conversations'"
+        ).fetchall() == [("digest",)]
+
+
+@needs_db
+@pytest.mark.parametrize("isolation", [psycopg.IsolationLevel.REPEATABLE_READ, psycopg.IsolationLevel.SERIALIZABLE])
+def test_an_old_transaction_snapshot_cannot_reclaim_a_post_snapshot_retirement(dsn: str, isolation) -> None:
+    owner, db = _an_owner(dsn), _database(dsn)
+    conversations = PostgresConversationStore()
+    messages = PostgresMessageStore(dsn)
+    retired = str(uuid.uuid4())
+    messages.claim_conversation(retired, owner)
+    with db.transaction() as unit:
+        campaign = PostgresCampaignStore().create(unit, owner_id=owner, name="A").id
+        conversations.link_campaign(unit, retired, owner_id=owner, campaign_id=campaign)
+    insert = "INSERT INTO chat.conversations(conversation_id,user_id) VALUES(%s,%s) ON CONFLICT DO NOTHING"
+    with pytest.raises(psycopg.DatabaseError) as refusal, connect(dsn, autocommit=False) as stale:
+        stale.isolation_level = isolation
+        assert stale.execute("SELECT 1 FROM chat.conversations WHERE conversation_id=%s", (retired,)).fetchone()
+        with db.transaction() as unit:
+            assert conversations.delete_campaign_conversations(unit, campaign, owner_id=owner) == 1
+        stale.execute(insert, (retired, owner))
+    assert refusal.value.sqlstate in {"GGC01", "40001"}
+    assert messages.owner_of(retired) is None
+
+    fresh = str(uuid.uuid4())
+    with connect(dsn, autocommit=False) as client:
+        client.isolation_level = isolation
+        with client.transaction(force_rollback=True):
+            client.execute(insert, (fresh, owner))
+        assert messages.owner_of(fresh) is None
+        client.execute(insert, (fresh, owner))
+    assert messages.owner_of(fresh) == owner
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM chat.retired_conversations").fetchone() == (1,)
+
+
+@needs_db
+@pytest.mark.parametrize("operation", ["create", "link"])
+def test_create_and_link_recheck_parent_after_a_winning_campaign_deletion(dsn: str, operation: str) -> None:
+    owner, db = _an_owner(dsn), _database(dsn)
+    conversations = PostgresConversationStore()
+    with db.transaction() as unit:
+        campaign = PostgresCampaignStore().create(unit, owner_id=owner, name="A").id
+        thread = conversations.create(unit, owner_id=owner, campaign_id=None, started_mode="sage", title=None)
+
+    def enter() -> None:
+        with db.transaction() as unit:
+            if operation == "link":
+                assert not conversations.link_campaign(unit, thread.id, owner_id=owner, campaign_id=campaign)
+            else:
+                with pytest.raises(MissingParent):
+                    conversations.create(unit, owner_id=owner, campaign_id=campaign, started_mode="gm", title=None)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connect(dsn, autocommit=False) as deleter:
+            deleter.execute("SELECT id FROM campaign.campaigns WHERE id=%s FOR UPDATE", (campaign,))
+            entered = pool.submit(enter)
+            assert _until_blocked(dsn)
+            deleter.execute("DELETE FROM campaign.campaigns WHERE id=%s", (campaign,))
+        entered.result(timeout=PATIENCE)
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT conversation_id,campaign_id FROM chat.conversations").fetchall() == [
+            (thread.id, None)
+        ]
+
+
+@needs_db
+@pytest.mark.parametrize("corruption", ["owner", "outside_entry", "outside_message"])
+def test_preflight_refuses_crossed_links_without_destroying_either_history(dsn: str, corruption: str) -> None:
+    owner, db = _an_owner(dsn), _database(dsn)
+    store, messages = PostgresConversationStore(), PostgresMessageStore(dsn)
+    with db.transaction() as unit:
+        campaign = PostgresCampaignStore().create(unit, owner_id=owner, name="A").id
+        inside = store.create(unit, owner_id=owner, campaign_id=campaign, title=None, started_mode="gm").id
+        outside = store.create(unit, owner_id=owner, campaign_id=None, title=None, started_mode="gm").id
+    if corruption == "owner":
+        with connect(dsn) as conn:
+            other = conn.execute(
+                "INSERT INTO auth.users(email,password_hash) VALUES('second@example.com','x') RETURNING id"
+            ).fetchone()[0]
+            conn.execute("UPDATE chat.conversations SET user_id=%s WHERE conversation_id=%s", (other, inside))
+    else:
+        message_thread, entry_thread = (inside, outside) if corruption == "outside_entry" else (outside, inside)
+        message = messages.append(message_thread, "gm", "user", "another thread's text")
+        with connect(dsn) as conn:
+            conn.execute(
+                "INSERT INTO chat.timeline_entries(entry_id,conversation_id,entry_kind,schema_version,"
+                "created_at,payload,user_message_id) VALUES (%s,%s,'chat',1,now(),'{}',%s)",
+                ("ent_" + "x" * 22, entry_thread, message),
+            )
+    with pytest.raises(ForeignCampaignConversation), db.transaction() as unit:
+        store.delete_campaign_conversations(unit, campaign, owner_id=owner)
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM chat.conversations").fetchone()[0] == 2
+        assert conn.execute("SELECT count(*) FROM chat.retired_conversations").fetchone()[0] == 0
+
+
+@needs_db
+@pytest.mark.parametrize("kind", ["tool", "edit"])
+@pytest.mark.parametrize("edge", ["campaign", "thread", "entry"])
+def test_crossed_invocation_edges_are_refused_from_either_side(dsn: str, kind: str, edge: str) -> None:
+    owner, db = _an_owner(dsn), _database(dsn)
+    campaigns, store = PostgresCampaignStore(), PostgresConversationStore()
+    with db.transaction() as unit:
+        a = campaigns.create(unit, owner_id=owner, name="A").id
+        b = campaigns.create(unit, owner_id=owner, name="B").id
+        first = store.create(unit, owner_id=owner, campaign_id=a, title=None, started_mode="gm").id
+        second = store.create(unit, owner_id=owner, campaign_id=b, title=None, started_mode="gm").id
+    entry = "ent_" + "z" * 22
+    with connect(dsn) as conn:
+        conn.execute(
+            "INSERT INTO chat.timeline_entries(entry_id,conversation_id,entry_kind,schema_version,created_at,payload)"
+            " VALUES(%s,%s,%s,1,now(),'{}')", (entry, first if edge == "entry" else second, kind),
+        )
+        common = "owner_id,campaign_id,conversation_id,entry_id,invocation_id,status,attempt,attempt_deadline,"
+        common += "cancel_requested,schema_version,created_at,updated_at"
+        values = "%s,%s,%s,%s,'zzzzzzzzzzzzzzzz','working',1,now(),false,1,now(),now()"
+        args = (owner, a if edge == "campaign" else b, first if edge == "thread" else second, entry)
+        if kind == "tool":
+            conn.execute(f"INSERT INTO campaign.tool_invocations({common},tool_id,brief) "
+                         f"VALUES({values},'npc','scoped brief')", args)
+        else:
+            conn.execute(f"INSERT INTO campaign.document_edits({common},document_id,document_type,document_title,"
+                         f"scope_kind,instruction_kind,instruction_text,base_write_revision) "
+                         f"VALUES({values},%s,'npc','private','document','text','scope',1)", (*args, "doc_" + "x" * 22))
+    for campaign in (a, b):
+        with pytest.raises(ForeignCampaignConversation), db.transaction() as unit:
+            store.delete_campaign_conversations(unit, campaign, owner_id=owner)
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM chat.conversations").fetchone() == (2,)
 
 
 @needs_db

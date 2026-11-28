@@ -23,6 +23,7 @@ import { ConversationStoreProvider } from './ConversationStoreContext'
 import { MemoryConversationStore } from './conversationStore'
 import type { CanvasDirtySource, FlushOutcome } from './lossGuard'
 import { WorkspaceShell } from './WorkspaceShell'
+import * as campaignApi from './campaignApi'
 
 let widthStub: MatchMediaWidthStub | null = null
 
@@ -78,6 +79,110 @@ class TestSource implements CanvasDirtySource {
     this.dirty = false
   }
 }
+
+describe('campaign deletion in the GM workspace', () => {
+  it('opens above the mobile drawer, focuses the password, and restores the action on Cancel', async () => {
+    const user = userEvent.setup()
+    const { server } = await mountShell(390)
+    await user.click(screen.getByRole('button', { name: 'Open navigation' }))
+    const opener = within(screen.getByRole('group', { name: 'Campaign settings' })).getByRole('button', { name: 'Delete campaign' })
+    await user.click(opener)
+    const dialog = await screen.findByRole('dialog', { name: 'Delete Name of cmp_A?' })
+    expect(dialog.closest('[inert]')).toBeNull()
+    expect(opener.closest('[inert]')).not.toBeNull()
+    expect(within(dialog).getByLabelText('Your password')).toHaveFocus()
+    expect(dialog).toHaveTextContent(/linked conversations and their history/)
+    expect(dialog).toHaveTextContent(/live table will end/)
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(await within(dialog).findByRole('alert')).toBeVisible()
+    expect(server.deleteCalls()).toHaveLength(0)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(opener.closest('[inert]')).toBeNull()
+    expect(live.campaign.scope?.campaignId).toBe('cmp_A')
+  })
+
+  it('preserves the canvas loss guard before opening the destructive confirmation', async () => {
+    const user = userEvent.setup()
+    const { server } = await mountShell(390, WITH_DOC)
+    await waitFor(() => expect(live.state.doc.kind).toBe('open'))
+    act(() => { live.actions.registerDirtySource(new TestSource()) })
+    await user.click(screen.getByRole('button', { name: 'Open navigation' }))
+    await user.click(screen.getByRole('button', { name: 'Delete campaign' }))
+    const guard = await screen.findByRole('dialog', { name: 'You have unsaved changes to Ondrey' })
+    await user.click(within(guard).getByRole('button', { name: 'Keep editing' }))
+    expect(screen.queryByRole('dialog', { name: 'Delete Name of cmp_A?' })).toBeNull()
+    expect(live.campaign.scope?.campaignId).toBe('cmp_A')
+    expect(server.deleteCalls()).toHaveLength(0)
+  })
+
+  it('recovers from a rejected deletion promise and restores focus after the sidebar becomes a closed drawer', async () => {
+    vi.spyOn(campaignApi, 'deleteCampaign').mockRejectedValueOnce(new Error('unreadable response'))
+    const user = userEvent.setup()
+    await mountShell(1280)
+    await user.click(screen.getByRole('button', { name: 'Delete campaign' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Name of cmp_A?' }))
+    const password = dialog.getByLabelText('Your password')
+    await user.type(password, 'test-password')
+    await user.click(dialog.getByRole('button', { name: 'Delete' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Couldn’t confirm deletion')
+    expect(dialog.getByRole('button', { name: 'Delete' })).not.toHaveAttribute('aria-disabled', 'true')
+    expect(password).toHaveFocus()
+    expect(live.campaign.scope?.campaignId).toBe('cmp_A')
+    resizeTo(390)
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open navigation' })).toHaveFocus())
+  })
+
+  it('exposes the retry deadline while keeping Cancel available and never automatically retries deletion', async () => {
+    const send = vi.spyOn(campaignApi, 'deleteCampaign').mockImplementation(async () => ({
+      kind: 'throttled', retryAt: Date.now() + 1000,
+    }))
+    const user = userEvent.setup()
+    await mountShell(1280)
+    await user.click(screen.getByRole('button', { name: 'Delete campaign' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Name of cmp_A?' }))
+    await user.type(dialog.getByLabelText('Your password'), 'test-password')
+    const confirm = dialog.getByRole('button', { name: 'Delete' })
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(confirm) })
+      expect(dialog.getByRole('alert')).toHaveTextContent('Try again after')
+      expect(confirm).toHaveAttribute('aria-disabled', 'true')
+      expect(dialog.getByRole('button', { name: 'Cancel' })).not.toHaveAttribute('aria-disabled', 'true')
+      act(() => { vi.advanceTimersByTime(999); fireEvent.click(confirm) })
+      expect(send).toHaveBeenCalledTimes(1)
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(confirm).not.toHaveAttribute('aria-disabled', 'true')
+      expect(dialog.queryByRole('alert')).toBeNull()
+      expect(send).toHaveBeenCalledTimes(1)
+      await act(async () => { fireEvent.click(confirm) })
+      expect(send).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a lost acknowledgement retryable under the same named campaign and navigates only on 204', async () => {
+    const user = userEvent.setup()
+    let attempts = 0
+    const { server } = await mountShell(1280, {
+      route: call => call.url === '/campaigns/cmp_A/delete' ? (++attempts === 1 ? 'network' : { status: 204 }) : defaultWorkbenchRoute(call),
+    })
+    await user.click(screen.getByRole('button', { name: 'Delete campaign' }))
+    const modal = within(await screen.findByRole('dialog', { name: 'Delete Name of cmp_A?' }))
+    const password = modal.getByLabelText('Your password')
+    await user.type(password, 'test-password')
+    await user.click(modal.getByRole('button', { name: 'Delete' }))
+    expect(await modal.findByRole('alert')).toHaveTextContent('Couldn’t confirm deletion')
+    expect(live.nav.screen).toBe('workspace')
+    expect(live.campaign.scope?.campaignId).toBe('cmp_A')
+    await user.click(modal.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(live.nav.screen).toBe('tavern'))
+    expect(live.campaign.selection.kind).toBe('none')
+    expect(server.deleteCalls().map(call => JSON.parse(call.body!))).toEqual(Array(2).fill({ schema_version: 1, password: 'test-password' }))
+  })
+})
 
 describe('the wide layout (LAYOUT-1)', () => {
   it('with no document is today’s layout: a sidebar, no rail, no canvas, no switch', async () => {

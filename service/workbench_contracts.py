@@ -3919,19 +3919,23 @@ class SeatOfferRequest(_Contract):
     email: EmailAddress
 
 
-class SeatRemoveRequest(_Contract):
-    """``POST …/participants/{id}/remove``: removing a seat asks for the
-    password again (SEC-40). Write-only, hidden from ``repr``, never echoed."""
+class _ReauthenticatedRequest(_Contract):
+    """An SEC-40 password is write-only and excluded from representations."""
 
     schema_version: SchemaVersion
     password: Annotated[SecretStr, Field(min_length=1, max_length=PASSWORD_MAX_CHARS), AfterValidator(_a_password)]
 
 
-class ArchivedDeleteRequest(_Contract):
+class SeatRemoveRequest(_ReauthenticatedRequest):
+    """Remove a campaign seat after checking the owner's current password."""
+
+
+class CampaignDeleteRequest(_ReauthenticatedRequest):
+    """Permanently delete the campaign named by the path and its owned contents."""
+
+
+class ArchivedDeleteRequest(_ReauthenticatedRequest):
     """Write-only reauthentication body for deleting an archived resource."""
-
-    schema_version: SchemaVersion
-    password: Annotated[SecretStr, Field(min_length=1, max_length=PASSWORD_MAX_CHARS), AfterValidator(_a_password)]
 
 
 class DocumentDeleteRequest(ArchivedDeleteRequest):
@@ -4123,6 +4127,7 @@ CONTRACT_SCHEMAS: dict[str, TypeAdapter[Any]] = {
     "DocumentCreateRequest": TypeAdapter(DocumentCreateRequest),
     "RestoreRequest": TypeAdapter(RestoreRequest),
     "DocumentDeleteRequest": TypeAdapter(DocumentDeleteRequest),
+    "CampaignDeleteRequest": TypeAdapter(CampaignDeleteRequest),
     "EditRequest": TypeAdapter(EditRequest),
     "EditInvocation": TypeAdapter(EditInvocation),
     "LibraryQuery": TypeAdapter(LibraryQuery),

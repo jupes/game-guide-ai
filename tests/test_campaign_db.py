@@ -50,7 +50,7 @@ import pytest
 from _pg import connect, needs_db, throwaway_database
 from fastapi import HTTPException
 
-from service import campaign_identity
+from service import campaign_identity, screen_grant_cleanup
 from service import migrations as mig
 from service.audit_log import (
     ActorKind,
@@ -123,12 +123,14 @@ from service.seat_offer_store import (
     throttle_wait_s,
 )
 from service.table_session_store import (
+    GRANT_SWEEP_BATCH,
     SCREENS_PER_SESSION,
     InMemoryTableSessionStore,
     PostgresTableSessionStore,
     ScreenGrant,
     TableSession,
     no_slots,
+    sweep_retired_screen_grants,
 )
 from service.table_sessions import (
     EXPIRE_KIND,
@@ -4168,6 +4170,8 @@ def test_the_expiry_job_finalises_a_due_session_once_and_an_early_run_waits_for_
     campaign = _a_campaign(world)
     t0 = datetime.now(UTC)
     session = _lifecycle(world).start(world.owner, campaign, command_id=_command(), now=t0).session
+    with world.db.transaction() as unit:
+        grant, _secret = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner, now=t0)
     job = Job(1, EXPIRE_KIND, {"session_id": session.id, "campaign_id": campaign}, 1, t0)
 
     early = _lifecycle(world, clock=lambda: t0 + timedelta(hours=1)).expire_handler()
@@ -4175,6 +4179,7 @@ def test_the_expiry_job_finalises_a_due_session_once_and_an_early_run_waits_for_
     early.run(job, JobContext())
     with world.db.transaction() as unit:
         assert world.sessions.get(unit, session.id).is_live
+        assert [g.id for g in world.sessions.screens(unit, session.id)] == [grant.id]
     expiries = [row for row in _queued(world) if row[0] == EXPIRE_KIND]
     assert [row[3] for row in expiries] == [session.expires_at, session.expires_at], (
         "the early run enqueued a fresh job at the expiry"
@@ -4185,6 +4190,7 @@ def test_the_expiry_job_finalises_a_due_session_once_and_an_early_run_waits_for_
     with world.db.transaction() as unit:
         finalised = world.sessions.get(unit, session.id)
         assert finalised.state == "expired" and finalised.ended_at == session.expires_at
+        assert world.sessions.screens(unit, session.id) == []
     written = _written(world, campaign)
     due.expire_handler().run(job, JobContext())
     assert _written(world, campaign) == written, "a second run changes nothing"
@@ -4417,6 +4423,75 @@ def _pg_lifecycle(db: Any) -> TableSessions:
         jobs=jobs,
         reconcile=_reconciliation(jobs),
     )
+
+
+@needs_db
+def test_screen_grant_sweep_is_bounded_dry_run_skips_busy_rows_and_preserves_live(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    db = _database(dsn)
+    lifecycle = _pg_lifecycle(db)
+    created = datetime.now(UTC)
+    session = lifecycle.start(owner, CAMPAIGN, command_id=_command(), now=created).session
+    old_generation = lifecycle.mint_screen(owner, CAMPAIGN, now=created)
+    lifecycle.rotate(owner, CAMPAIGN, session.id, command_id=_command(), now=created)
+    revoked = lifecycle.mint_screen(owner, CAMPAIGN, now=created)
+    lifecycle.revoke_screen(owner, CAMPAIGN, revoked.grant.id, now=created)
+    active = lifecycle.mint_screen(owner, CAMPAIGN, now=created)
+
+    def sweep(*, dry_run: bool, limit: int = 100, now: datetime = created) -> int:
+        with db.transaction() as unit:
+            return sweep_retired_screen_grants(unit, now=now, dry_run=dry_run, limit=limit)
+
+    monkeypatch.setenv("DATABASE_URL", dsn)
+    assert screen_grant_cleanup.main(["--limit", "1"]) == 0
+    assert capsys.readouterr().out == "Eligible in this batch: 1\n"
+    assert sweep(dry_run=True) == 2
+    with connect(dsn, autocommit=False) as locker:
+        locker.execute("SELECT id FROM campaign.table_credentials WHERE id=%s FOR UPDATE", (revoked.grant.id,))
+        assert sweep(dry_run=False, limit=1) == 1
+        assert sweep(dry_run=False) == 0
+        assert sweep(dry_run=True) == 1
+    assert screen_grant_cleanup.main(["--apply", "--limit", "1"]) == 0
+    assert capsys.readouterr().out == "Removed: 1\n"
+    assert sweep(dry_run=False) == 0
+    assert lifecycle.resolve_screen(old_generation.secret, now=created) is None
+    assert lifecycle.resolve_screen(active.secret, now=created) is not None
+    assert sweep(dry_run=True, now=session.expires_at) == 1
+    assert sweep(dry_run=False, now=session.expires_at) == 1
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM campaign.table_credentials").fetchone() == (0,)
+
+
+@needs_db
+def test_expiry_worker_reschedules_full_cleanup_batches_for_an_already_ended_table(dsn: str, owner: int) -> None:
+    db = _database(dsn)
+    lifecycle = _pg_lifecycle(db)
+    session = lifecycle.start(owner, CAMPAIGN, command_id=_command()).session
+    lifecycle.end(owner, CAMPAIGN, session.id)
+    newer = lifecycle.start(owner, CAMPAIGN, command_id=_command()).session
+    kept = lifecycle.mint_screen(owner, CAMPAIGN)
+    with connect(dsn) as conn:
+        # A session can accumulate many grants over repeated revokes and joins.
+        conn.execute(
+            """INSERT INTO campaign.table_credentials(id,session_id,link_generation,credential_digest,revoked_at)
+               SELECT 'tcr_' || lpad(n::text,22,'0'), %s, 1, lpad(to_hex(n),64,'0'), now()
+               FROM generate_series(1,%s) n""", (session.id, GRANT_SWEEP_BATCH + 1),
+        )
+    job = Job(1, EXPIRE_KIND, {"session_id": session.id, "campaign_id": CAMPAIGN}, 1, session.expires_at)
+
+    def pending() -> int:
+        return _scalar(dsn, "SELECT count(*) FROM app.jobs WHERE kind=%s AND payload->>'session_id'=%s",
+                       (EXPIRE_KIND, session.id))
+
+    queued = pending()
+    lifecycle.expire_handler().run(job, JobContext())
+    assert _scalar(dsn, "SELECT count(*) FROM campaign.table_credentials WHERE session_id=%s", (session.id,)) == 1
+    assert pending() == queued + 1
+    lifecycle.expire_handler().run(job, JobContext())
+    assert _scalar(dsn, "SELECT count(*) FROM campaign.table_credentials WHERE session_id=%s", (session.id,)) == 0
+    assert pending() == queued + 1
+    assert lifecycle.resolve_screen(kept.secret).session_id == newer.id
 
 
 class _HeldOpen:

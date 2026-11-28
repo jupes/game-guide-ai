@@ -2749,19 +2749,20 @@ export const SeatOfferRequestSchema = refusingProtoKeys(
 )
 export type SeatOfferRequest = z.infer<typeof SeatOfferRequestSchema>
 
-/** SEC-40: removing a seat asks for the password again. Never logged or echoed. */
-export const SeatRemoveRequestSchema = refusingProtoKeys(
+/** SEC-40 operations confirm the current account password in the request body. */
+const ReauthenticatedRequestSchema = refusingProtoKeys(
   z.strictObject({ schema_version: z.literal(CONTRACT_VERSION), password: text(1, PASSWORD_MAX_CHARS) }),
 )
+export const SeatRemoveRequestSchema = ReauthenticatedRequestSchema
 export type SeatRemoveRequest = z.infer<typeof SeatRemoveRequestSchema>
+export const CampaignDeleteRequestSchema = ReauthenticatedRequestSchema
+export type CampaignDeleteRequest = z.infer<typeof CampaignDeleteRequestSchema>
 
 /**
  * SEC-40: deleting a document, and its whole history, asks for the password
  * again. Only an archived document can be deleted. Never logged or echoed.
  */
-export const DocumentDeleteRequestSchema = refusingProtoKeys(
-  z.strictObject({ schema_version: z.literal(CONTRACT_VERSION), password: text(1, PASSWORD_MAX_CHARS) }),
-)
+export const DocumentDeleteRequestSchema = ReauthenticatedRequestSchema
 export type DocumentDeleteRequest = z.infer<typeof DocumentDeleteRequestSchema>
 
 /** An offer as its invitee sees it: the GM's own words and the dates (SEC-50(4)). */
@@ -2908,6 +2909,7 @@ export const CONTRACT_SCHEMAS: Record<string, ZodType> = {
   DocumentCreateRequest: DocumentCreateRequestSchema,
   RestoreRequest: RestoreRequestSchema,
   DocumentDeleteRequest: DocumentDeleteRequestSchema,
+  CampaignDeleteRequest: CampaignDeleteRequestSchema,
   EditRequest: EditRequestSchema,
   EditInvocation: EditInvocationSchema,
   LibraryQuery: LibraryQuerySchema,

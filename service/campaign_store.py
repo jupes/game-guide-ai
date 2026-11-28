@@ -295,6 +295,7 @@ class Staging[T]:
         #: survives, that address cannot be reused. The trade: a unit that never
         #: commits or rolls back keeps one entry alive here.
         self._staged: dict[InMemoryTransaction, dict[str, T]] = {}
+        self._removed: dict[InMemoryTransaction, set[str]] = {}
 
     def _mine(self, unit: InMemoryTransaction) -> dict[str, T]:
         # The only way to write, so the claim is taken here — first, before a
@@ -303,16 +304,25 @@ class Staging[T]:
         unit.claim_writer()
         if unit not in self._staged:
             self._staged[unit] = {}
+            self._removed[unit] = set()
 
             def publish() -> None:
+                for key in self._removed.pop(unit):
+                    self._rows.pop(key, None)
                 self._rows.update(self._staged.pop(unit, {}))
 
             def discard() -> None:
+                self._removed.pop(unit, None)
                 self._staged.pop(unit, None)
 
             unit.on_publish(publish)
             unit.on_rollback(discard)
         return self._staged[unit]
+
+    def remove(self, unit: InMemoryTransaction, key: str) -> None:
+        """Remove this writer's row on commit, retaining it for other readers until then."""
+        self._mine(unit).pop(key, None)
+        self._removed[unit].add(key)
 
     def add(self, unit: InMemoryTransaction, key: str, row: T) -> None:
         """A new row, invisible to every other reader until this unit commits."""
@@ -321,7 +331,11 @@ class Staging[T]:
     def visible(self, unit: InMemoryTransaction) -> dict[str, T]:
         """Committed rows, plus this transaction's own uncommitted ones — what
         a uniqueness check must look at, and nothing more."""
-        return {**self._rows, **self._staged.get(unit, {})}
+        visible = self._rows.copy()
+        for key in self._removed.get(unit, ()):
+            visible.pop(key, None)
+        visible.update(self._staged.get(unit, {}))
+        return visible
 
     def replace(self, unit: InMemoryTransaction, key: str, row: T) -> None:
         """Change a row that is already visible. Deliberately the same mechanism

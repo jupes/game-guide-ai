@@ -85,6 +85,7 @@ from .jobs import Job, JobContext, JobHandler, JobQueue
 from .table_session_store import (
     ENDED,
     EXPIRED,
+    GRANT_SWEEP_BATCH,
     LIVE,
     ROTATED,
     Closing,
@@ -344,14 +345,26 @@ class TableSessions:
         moment = self._now(now)
 
         def work(unit: UnitOfWork) -> Outcome:
-            closing = self._sessions.end(
-                unit, campaign_id, session_id, owner_id=owner_id, now=moment
-            )
-            if closing is None:
-                raise MissingParent("no such table session for that owner")
-            return self._settle(unit, closing, owner_id, moment)
+            return self._end_in_transaction(unit, owner_id, campaign_id, session_id, moment)
 
         return self._retrying("end", work)
+
+    def end_live_in_transaction(
+        self, unit: UnitOfWork, owner_id: int, campaign_id: str, *, now: datetime,
+    ) -> Outcome | None:
+        """End the current table as part of an already owner-checked narrowing."""
+        live = self._sessions.live_session_for_campaign(unit, campaign_id)
+        if live is None:
+            return None
+        return self._end_in_transaction(unit, owner_id, campaign_id, live.id, now)
+
+    def _end_in_transaction(
+        self, unit: UnitOfWork, owner_id: int, campaign_id: str, session_id: str, moment: datetime,
+    ) -> Outcome:
+        closing = self._sessions.end(unit, campaign_id, session_id, owner_id=owner_id, now=moment)
+        if closing is None:
+            raise MissingParent("no such table session for that owner")
+        return self._settle(unit, closing, owner_id, moment)
 
     def rotate(
         self,
@@ -590,20 +603,20 @@ class TableSessions:
         return JobHandler(self._run_expire, max_attempts=None)
 
     def _run_expire(self, job: Job, context: JobContext) -> None:
-        """Nothing to do for a session that is gone or no longer live; finalise
-        one that is due; and for one not due yet — a clock between instances —
-        enqueue a fresh job at its expiry and complete, never raise. Every reader
-        compares `expires_at` with the clock anyway (SEC-42): this is the trigger
-        for expiry's reconciliation, not the revocation."""
+        """Finalise a due session and drain its unusable credentials in bounded batches.
+
+        An early delivery waits for the original expiry. Every reader independently
+        checks the deadline (SEC-42), including while a cleanup batch is pending.
+        """
         session_id, campaign_id = job.payload.get("session_id"), job.payload.get("campaign_id")
         if not isinstance(session_id, str) or not isinstance(campaign_id, str):
             return
         moment = self._now(None)
         with self._db.transaction() as unit:
             current = self._sessions.get(unit, session_id)
-        if current is None or current.campaign_id != campaign_id or not current.is_live:
+        if current is None or current.campaign_id != campaign_id:
             return
-        if not current.is_expired(moment):
+        if current.is_live and not current.is_expired(moment):
             with self._db.transaction() as unit:
                 self._jobs.enqueue(
                     unit,
@@ -613,4 +626,11 @@ class TableSessions:
                     now=moment,
                 )
             return
-        self.expire(campaign_id, session_id, now=moment)
+        if current.is_live:
+            self.expire(campaign_id, session_id, now=moment)
+        with self._db.transaction() as unit:
+            removed = self._sessions.remove_retired_grants(unit, session_id, now=moment)
+            if removed == GRANT_SWEEP_BATCH:
+                self._jobs.enqueue(
+                    unit, EXPIRE_KIND, {"session_id": session_id, "campaign_id": campaign_id}, now=moment
+                )

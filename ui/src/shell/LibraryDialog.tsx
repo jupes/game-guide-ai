@@ -32,6 +32,8 @@ export interface LibraryDialogProps {
   cancelLabel: string
   /** The request is in flight. */
   busy: boolean
+  /** A retry deadline can block confirmation while Cancel remains available. */
+  confirmDisabled?: boolean
   allowDismissWhileBusy?: boolean
   destructive?: boolean
   /** Which control takes focus when the dialog opens: the field `fieldRef` names, or Cancel. */
@@ -46,7 +48,7 @@ export interface LibraryDialogProps {
 
 export function LibraryDialog({
   heading, body, children, confirmLabel, cancelLabel, busy, destructive = false, initialFocus, fieldRef,
-  error = null, returnFocus, onConfirm, onCancel, allowDismissWhileBusy = false,
+  error = null, returnFocus, onConfirm, onCancel, allowDismissWhileBusy = false, confirmDisabled = false,
 }: LibraryDialogProps): React.JSX.Element {
   const id = React.useId()
   const headingId = `${id}-heading`
@@ -94,7 +96,7 @@ export function LibraryDialog({
           noValidate
           onSubmit={(event) => {
             event.preventDefault()
-            if (!busy) onConfirm()
+            if (!busy && !confirmDisabled) onConfirm()
           }}
         >
           <h2 id={headingId} className="library-dialog__heading">
@@ -126,7 +128,7 @@ export function LibraryDialog({
             <button
               type="submit"
               className={`library-dialog__button ${destructive ? 'library-dialog__button--destructive' : 'library-dialog__button--primary'}`}
-              aria-disabled={busy || undefined}
+              aria-disabled={busy || confirmDisabled || undefined}
             >
               {confirmLabel}
             </button>

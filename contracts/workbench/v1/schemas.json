@@ -17,6 +17,7 @@
     "DocumentCreateRequest",
     "RestoreRequest",
     "DocumentDeleteRequest",
+    "CampaignDeleteRequest",
     "EditRequest",
     "EditInvocation",
     "LibraryQuery",

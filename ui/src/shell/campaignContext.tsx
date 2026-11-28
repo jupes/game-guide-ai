@@ -37,12 +37,19 @@
 import * as React from 'react'
 import { CampaignCreateRequestSchema, CONTRACT_VERSION, type Campaign, type PlayerSeat } from '../gm/contracts'
 import { AppNavContext, type AppNavState } from './AppNav'
+import { notifyUnauthorized } from '../api'
+import { ConversationStoreContext } from './ConversationStoreContext'
+import type { ConversationStore } from './conversationStore'
+import { clearCampaignPendingStops } from './revealStopMarker'
 import {
   concludeCampaign,
   createCampaign as postCampaign,
+  deleteCampaign,
+  type CampaignDeleteResult,
   getCampaign,
   getConversation,
   listCampaigns,
+  listOwnConversations,
   listSeats,
   reopenCampaign,
 } from './campaignApi'
@@ -146,6 +153,8 @@ export interface CampaignContextValue {
    * any other object is re-read by id (`restoring` first). */
   selectCampaign(campaign: Campaign): Promise<SwitchOutcome>
   clearCampaign(): Promise<SwitchOutcome>
+  prepareCampaignDeletion(scopeKey: string): Promise<boolean>
+  deleteSelectedCampaign(scopeKey: string, password: string): Promise<CampaignDeleteResult>
   /** Only in `failed`; a no-op while its own request is in flight. */
   retrySelection(): void
   /** Single-flight; guards run before the POST; on `created` the campaign
@@ -183,7 +192,7 @@ interface Snapshot {
   readonly campaignThreads: readonly string[]
 }
 
-type Nav = Pick<AppNavState, 'screen' | 'mode' | 'conversationId' | 'setMode' | 'setConversationId' | 'backToLanding'>
+type Nav = Pick<AppNavState, 'screen' | 'mode' | 'conversationId' | 'setMode' | 'setConversationId' | 'backToLanding' | 'openTavern'>
 
 const IDLE: CampaignList = { kind: 'idle' }
 const NONE: CampaignSelection = { kind: 'none' }
@@ -246,6 +255,8 @@ class CampaignStore {
   private busy: object | null = null
   private creating: Promise<CreateOutcome> | null = null
   private created: Campaign | null = null
+  private readonly knownCampaignThreads = new Map<string, string>()
+  private deleteRetryAt = 0
   private transitional: { base: Snapshot; account: string; value: Snapshot } | null = null
   /** The scope's GM threads (PR-2, critic 8), kept here so every consumer shares them. */
   readonly threadStore = new ThreadStore({
@@ -253,6 +264,7 @@ class CampaignStore {
     isCurrentScope: (key) => this.isCurrentScope(key),
     claim: (key, ids) => {
       if (this.snap.scope?.key !== key) return
+      this.rememberThreads(this.snap.scope.campaignId, ids)
       const threads = ids.reduce(withThread, this.snap.threads)
       const campaignThreads = ids.reduce(withThread, this.snap.campaignThreads)
       if (threads !== this.snap.threads || campaignThreads !== this.snap.campaignThreads) {
@@ -341,7 +353,9 @@ class CampaignStore {
     const controller = new AbortController()
     this.controllers.add(controller)
     const base = this.fetchImpl ?? fetch
-    return ((input: RequestInfo | URL, init?: RequestInit) => base(input, { ...init, signal: controller.signal })
+    return ((input: RequestInfo | URL, init?: RequestInit) => base(input, {
+      ...init, signal: init?.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal,
+    })
       .finally(() => this.controllers.delete(controller))) as typeof fetch
   }
 
@@ -378,6 +392,8 @@ class CampaignStore {
       this.busy = null
       this.creating = null
       this.created = null
+      this.knownCampaignThreads.clear()
+      this.deleteRetryAt = 0
       for (const controller of this.controllers) controller.abort()
       this.controllers.clear()
       this.threadStore.reset()
@@ -565,6 +581,7 @@ class CampaignStore {
       this.set({ ...this.snap, pendingThread: null })
       return
     }
+    this.rememberThreads(selection.campaign.campaign_id, [thread])
     this.set({
       ...this.snap,
       pendingThread: null,
@@ -606,6 +623,83 @@ class CampaignStore {
       this.select({ selection: NONE, scope: null, pendingThread: null, threads: [] })
       return 'switched'
     })
+  }
+
+  private rememberThreads(campaignId: string, ids: readonly string[]): void {
+    for (const id of ids) this.knownCampaignThreads.set(id, campaignId)
+  }
+
+  /** Old personal chats can be linked server-side after a title was saved on this
+   * device. Only an owner's index entry can prove that title belongs to this deletion. */
+  private async matchLocalAliases(scope: CampaignScope, local: ConversationStore): Promise<void> {
+    const unknown = new Set<string>()
+    for (const mode of ['gm', 'sage', 'rules', 'spell'] as const) {
+      for (const row of local.list(mode)) if (!this.knownCampaignThreads.has(row.id)) unknown.add(row.id)
+    }
+    if (!unknown.size) return
+    const signal = AbortSignal.timeout(3000)
+    let cursor: string | null = null
+    // At most 1,000 threads and a single total latency budget. Stop early as soon as
+    // every candidate is matched. A partial lookup never removes an unverified alias.
+    for (let n = 0; n < 10 && !signal.aborted; n++) {
+      const page = await listOwnConversations(cursor, this.fetcher(), { campaignId: scope.campaignId, signal })
+      if (!this.isCurrentScope(scope.key) || !page) return
+      for (const item of page.items) {
+        if (item.kind === 'ok' && item.value.campaign_id === scope.campaignId && unknown.delete(item.value.conversation_id)) {
+          this.knownCampaignThreads.set(item.value.conversation_id, scope.campaignId)
+        }
+      }
+      cursor = page.next_cursor
+      if (!cursor || !unknown.size) return
+    }
+  }
+
+  prepareCampaignDeletion = async (scopeKey: string): Promise<boolean> => {
+    if (!this.isCurrentScope(scopeKey) || this.creating !== null) return false
+    const allowed = await this.guarded({ campaignId: null }, () => 'switched')
+    return allowed === 'switched' && this.nav.mode === 'gm' && this.nav.screen === 'workspace'
+  }
+
+  async deleteSelectedCampaign(scopeKey: string, password: string, account: string, local: ConversationStore): Promise<CampaignDeleteResult> {
+    const { scope } = this.snap
+    if (!scope || scope.key !== scopeKey || this.nav.mode !== 'gm' || this.nav.screen !== 'workspace') return { kind: 'failed' }
+    const { campaignId } = scope
+    const epoch = this.epoch
+    if (Date.now() < this.deleteRetryAt) return { kind: 'throttled', retryAt: this.deleteRetryAt }
+    await this.matchLocalAliases(scope, local)
+    if (!this.isCurrentScope(scopeKey) || this.nav.mode !== 'gm' || this.nav.screen !== 'workspace') return { kind: 'failed' }
+    const result = await deleteCampaign(campaignId, password, this.fetcher())
+    if (epoch !== this.epoch) return { kind: 'failed' }
+    if (result.kind === 'throttled') this.deleteRetryAt = Math.max(this.deleteRetryAt, result.retryAt)
+    if (result.kind === 'unauthorized' && this.isCurrentScope(scopeKey)) notifyUnauthorized()
+    if (result.kind !== 'ok') return result
+
+    const returnToTavern = this.isCurrentScope(scopeKey) && this.nav.screen === 'workspace' && this.nav.mode === 'gm'
+    const { list, selection } = this.snap
+    if (this.created?.campaign_id === campaignId) this.created = null
+    const retired = new Set<string>()
+    for (const [id, linkedCampaign] of this.knownCampaignThreads) {
+      if (linkedCampaign !== campaignId) continue
+      retired.add(id)
+      if (local.get(id)) local.remove(id)
+      this.knownCampaignThreads.delete(id)
+    }
+    clearCampaignPendingStops(account, campaignId)
+    if (campaignIdOf(selection) === campaignId) {
+      this.select({ selection: NONE, scope: null, pendingThread: null, threads: [] })
+      this.threadStore.reset()
+    }
+    if (retired.size) {
+      if (this.nav.conversationId && retired.has(this.nav.conversationId)) this.nav.setConversationId(null)
+      this.set({ ...this.snap, campaignThreads: this.snap.campaignThreads.filter(id => !retired.has(id)) })
+    }
+    if (list.kind !== 'idle') {
+      ++this.listSeq
+      this.set({ ...this.snap, list: { ...list, items: list.items.filter(row => row.campaign_id !== campaignId) } })
+      if (list.kind === 'loading' || (list.kind === 'ready' && list.loadingMore)) this.readFirstPage()
+    }
+    if (returnToTavern) this.nav.openTavern?.()
+    return result
   }
 
   retrySelection = (): void => {
@@ -772,6 +866,8 @@ const INERT: CampaignContextValue = {
   loadMoreCampaigns: () => {},
   selectCampaign: inertOutcome<SwitchOutcome>('unchanged'),
   clearCampaign: inertOutcome<SwitchOutcome>('unchanged'),
+  prepareCampaignDeletion: inertOutcome(false),
+  deleteSelectedCampaign: inertOutcome<CampaignDeleteResult>({ kind: 'failed' }),
   retrySelection: () => {},
   createCampaign: inertOutcome<CreateOutcome>(FAILED),
   setConcluded: inertOutcome<ConcludeOutcome>('failed'),
@@ -801,6 +897,7 @@ export function CampaignProvider({ children, restore = null, fetchImpl }: Campai
   // Read directly, not through useCurrentUser (which throws): standalone
   // mounts in tests and stories get a signed-out, disabled provider.
   const currentUser = React.useContext(CurrentUserContext)
+  const local = React.useContext(ConversationStoreContext)
   const nav = React.useContext(AppNavContext)
   const authStatus = currentUser?.authStatus ?? 'checking'
   const userId = currentUser?.user.id ?? 'guest'
@@ -841,6 +938,8 @@ export function CampaignProvider({ children, restore = null, fetchImpl }: Campai
     loadMoreCampaigns: store.loadMoreCampaigns,
     selectCampaign: store.selectCampaign,
     clearCampaign: store.clearCampaign,
+    prepareCampaignDeletion: store.prepareCampaignDeletion,
+    deleteSelectedCampaign: (key, password) => store.deleteSelectedCampaign(key, password, userId, local),
     retrySelection: store.retrySelection,
     createCampaign: store.createCampaign,
     setConcluded: store.setConcluded,
@@ -850,7 +949,7 @@ export function CampaignProvider({ children, restore = null, fetchImpl }: Campai
     isCurrentScope: store.isCurrentScope,
     // Only these four snapshot fields reach the value, so a change to the document key,
     // the thread bookkeeping or anything else does not re-render a useCampaign consumer (C-13).
-  }), [snap.enabled, snap.list, snap.selection, snap.scope, store])
+  }), [snap.enabled, snap.list, snap.selection, snap.scope, store, userId, local])
   const documentValue = React.useMemo<CampaignDocumentValue>(() => ({
     documentKey: snap.documentKey,
     setDocumentKey: store.setDocumentKey,

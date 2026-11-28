@@ -22,6 +22,8 @@ import {
 } from './campaignContext'
 import type { IdentityChannelLike } from './identityBroadcast'
 import { revealSignOutNotice } from './revealSignOut'
+import { ConversationStoreContext } from './ConversationStoreContext'
+import { MemoryConversationStore, type ConversationStore } from './conversationStore'
 import { clearPendingStop, readPendingStops, writePendingStop } from './revealStopMarker'
 import type { CampaignRestore } from './workspaceFragment'
 
@@ -68,7 +70,9 @@ function stubServer(route: Route = defaultRoute) {
       signal: init?.signal ?? null,
       reply: (r) => (r === 'network'
         ? reject(new TypeError('Failed to fetch'))
-        : resolve(new Response(JSON.stringify(r.body ?? {}), { status: r.status }))),
+        : resolve(new Response(r.status === 204 ? null : JSON.stringify(r.body ?? {}), {
+          status: r.status, headers: { 'Content-Type': 'application/json' },
+        }))),
     }
     calls.push(call)
     const answer = route(call)
@@ -116,7 +120,7 @@ function Probe(): React.JSX.Element {
   return <p data-testid="probe">{`${c.selection.kind}|${names}`}</p>
 }
 
-interface MountOptions { role?: 'dm' | 'player'; restore?: CampaignRestore; route?: Route; hash?: string; me?: api.AuthResult }
+interface MountOptions { role?: 'dm' | 'player'; restore?: CampaignRestore; route?: Route; hash?: string; me?: api.AuthResult; local?: ConversationStore }
 async function mount(options: MountOptions = {}) {
   const server = stubServer(options.route)
   const signal = channels()
@@ -125,9 +129,11 @@ async function mount(options: MountOptions = {}) {
   const view = render(
     <AppNavProvider initialScreen="workspace" initialMode="gm">
       <CurrentUserProvider identityChannelFactory={signal.factory}>
-        <CampaignProvider fetchImpl={server.fetchImpl} restore={options.restore ?? null}>
-          <Probe />
-        </CampaignProvider>
+        <ConversationStoreContext.Provider value={options.local ?? new MemoryConversationStore()}>
+          <CampaignProvider fetchImpl={server.fetchImpl} restore={options.restore ?? null}>
+            <Probe />
+          </CampaignProvider>
+        </ConversationStoreContext.Provider>
       </CurrentUserProvider>
     </AppNavProvider>,
   )
@@ -188,6 +194,120 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   window.history.replaceState(null, '', '/')
+})
+
+describe('permanent deletion of the selected campaign', () => {
+  const marker = (campaignId: string) => ({ campaignId, documentId: '*', sessionId: 'ses_a', epoch: 1, commandId: 'cmd_stop' })
+  const pending: Route = call => call.url.endsWith('/delete') ? 'defer' : defaultRoute(call)
+
+  it('clears the selected campaign, its fragment and only its own pending stops after an acknowledged retry', async () => {
+    const { server } = await mount({ route: pending })
+    await loaded()
+    await run(() => live.c.selectCampaign(A))
+    const key = live.c.scope!.key
+    act(() => live.d.setDocumentKey('doc_a'))
+    writePendingStop(ADA, marker(A.campaign_id))
+    writePendingStop(ADA, marker(B.campaign_id))
+    writePendingStop(BOB, marker(A.campaign_id))
+    for (const reply of ['network', { status: 204 }] as const) {
+      const deletion = live.c.deleteSelectedCampaign(key, 'correct')
+      await waitFor(() => expect(server.lines().filter(line => line.endsWith('/delete'))).toHaveLength(reply === 'network' ? 1 : 2))
+      const call = server.calls.at(-1)!
+      expect(call.url).toBe('/campaigns/cmp_A/delete')
+      expect(live.c.selection).toEqual({ kind: 'selected', campaign: A })
+      expect(readPendingStops(ADA)).toHaveLength(2)
+      await act(async () => { call.reply(reply); await deletion })
+    }
+    expect(live.c.selection.kind).toBe('none')
+    expect(live.c.scope).toBeNull()
+    expect(live.d.documentKey).toBeNull()
+    expect(live.nav.screen).toBe('tavern')
+    expect(live.c.list).toMatchObject({ items: [B] })
+    expect(readPendingStops(ADA)).toEqual([marker(B.campaign_id)])
+    expect(readPendingStops(BOB)).toEqual([marker(A.campaign_id)])
+  })
+  it('evicts the old campaign without leaving the current one when its acknowledgement is late', async () => {
+    const { server } = await mount({ route: pending })
+    await loaded()
+    await run(() => live.c.selectCampaign(A))
+    const key = live.c.scope!.key
+    const deletion = live.c.deleteSelectedCampaign(key, 'correct')
+    await waitFor(() => expect(server.lines().at(-1)).toBe('POST /campaigns/cmp_A/delete'))
+    const sent = server.calls.at(-1)!
+    await run(() => live.c.selectCampaign(B))
+    expect(await live.c.deleteSelectedCampaign(key, 'correct')).toEqual({ kind: 'failed' })
+    await act(async () => { sent.reply({ status: 204 }); await deletion })
+    expect(live.c.list).toMatchObject({ items: [B] })
+    expect(live.c.selection).toEqual({ kind: 'selected', campaign: B })
+    expect(live.nav.screen).toBe('workspace')
+  })
+  it.each([204, 401])('drops a late %s from the previous signed-in account', async status => {
+    const { server, signal } = await mount({ route: pending })
+    await loaded()
+    await run(() => live.c.selectCampaign(A))
+    const deletion = live.c.deleteSelectedCampaign(live.c.scope!.key, 'correct')
+    await waitFor(() => expect(server.lines().at(-1)).toBe('POST /campaigns/cmp_A/delete'))
+    const sent = server.calls.at(-1)!
+    await switchAccount(signal, BOB)
+    await loaded()
+    await run(() => live.c.selectCampaign(B))
+    await act(async () => { sent.reply({ status, body: { detail: 'not signed in' } }); await deletion })
+    expect(live.user.user.id).toBe(BOB)
+    expect(live.c.list).toMatchObject({ items: [A, B] })
+    expect(live.c.selection).toEqual({ kind: 'selected', campaign: B })
+    expect(live.nav.screen).toBe('workspace')
+  })
+  it('honors the throttle across an explicit second attempt', async () => {
+    const { server } = await mount({ route: call => call.url.endsWith('/delete') ? { status: 429 } : defaultRoute(call) })
+    await loaded()
+    await run(() => live.c.selectCampaign(A))
+    const key = live.c.scope!.key
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10000)
+    expect(await live.c.deleteSelectedCampaign(key, 'correct')).toEqual({ kind: 'throttled', retryAt: 15000 })
+    clock.mockReturnValue(14999)
+    await live.c.deleteSelectedCampaign(key, 'correct')
+    expect(server.lines().filter(line => line.endsWith('/delete'))).toHaveLength(1)
+    clock.mockReturnValue(15000)
+    await live.c.deleteSelectedCampaign(key, 'correct')
+    expect(server.lines().filter(line => line.endsWith('/delete'))).toHaveLength(2)
+  })
+  it.each(['complete', 'interrupted'])('removes only verified imported aliases after a paginated %s index lookup', async state => {
+    const local = new MemoryConversationStore()
+    for (const id of ['first', 'archived', 'other']) local.adopt(id, 'gm', 'Local ' + id, 'auto')
+    const list = '/conversations?campaign_id=cmp_A&include_archived=true'
+    const { server } = await mount({ local, route: call => {
+      if (call.url === list) return { status: 200, body: { schema_version: 1, items: [thread({ conversation_id: 'first' })], next_cursor: 'page2' } }
+      if (call.url === list + '&cursor=page2') return state === 'interrupted' ? 'network' : { status: 200, body: {
+        schema_version: 1, items: [thread({ conversation_id: 'archived', archived_at: A.created_at }), thread({ conversation_id: 'other', campaign_id: 'cmp_B' })], next_cursor: null,
+      } }
+      if (call.url.endsWith('/delete')) return { status: 204 }
+      return defaultRoute(call)
+    } })
+    await loaded()
+    await run(() => live.c.selectCampaign(A))
+    await run(() => live.c.deleteSelectedCampaign(live.c.scope!.key, 'correct'))
+    expect(server.lines().slice(-3)).toEqual(['GET ' + list, 'GET ' + list + '&cursor=page2', 'POST /campaigns/cmp_A/delete'])
+    expect(local.get('first')).toBeUndefined()
+    expect(local.get('archived') === undefined).toBe(state === 'complete')
+    expect(local.get('other')?.title).toBe('Local other')
+  })
+
+  it('stops before the destructive request if the GM changes campaign during alias matching', async () => {
+    const local = new MemoryConversationStore()
+    local.adopt('first', 'gm', 'A local title', 'auto')
+    const { server } = await mount({ local, route: call => call.url.includes('include_archived=true') ? 'defer' : defaultRoute(call) })
+    await loaded()
+    await run(() => live.c.selectCampaign(A))
+    const deletion = live.c.deleteSelectedCampaign(live.c.scope!.key, 'correct')
+    const lookup = server.calls.at(-1)!
+    expect(lookup.url).toContain('include_archived=true')
+    await run(() => live.c.selectCampaign(B))
+    lookup.reply({ status: 200, body: { schema_version: 1, items: [thread({ conversation_id: 'first' })], next_cursor: null } })
+    expect(await deletion).toEqual({ kind: 'failed' })
+    expect(server.lines().filter(line => line.endsWith('/delete'))).toEqual([])
+    expect(local.get('first')?.title).toBe('A local title')
+    expect(live.c.scope?.campaignId).toBe('cmp_B')
+  })
 })
 
 // ── The gate and the inert default ────────────────────────────────────────────

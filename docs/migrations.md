@@ -354,6 +354,60 @@ least-privilege roles: a runtime role without DDL rights, and a deploy step that
 `migrate` as the owner. The roles themselves are `1ir.1.13`'s decision; until then
 the service owns its schema, as it always has.
 
+## Campaign deletion and retired screen grants
+
+Migration 0034 prevents a stale client from reclaiming a conversation ID after
+its linked conversation is deleted. PostgreSQL stores a 32-byte keyed digest
+for that ID. The key is generated inside the database. The marker carries no
+conversation text, campaign, owner or timestamp. Preserve the marker table
+and its key together when restoring a database.
+
+Deploy the conversation-writer compatibility release from PR #299 first.
+Drain revisions older than that release before applying 0034 and offering
+campaign deletion. The compatibility release works against 0033 and 0034.
+It translates a retired claim or a missing parent during an upload or model
+binding to a content-free refusal. Earlier revisions can log the supplied
+legacy identifier on a database error. Use the compatibility release or a
+later build for application rollbacks while 0034 is present.
+
+Keep a recovered instance offline while applying deletions that happened
+after its recovery point. Forward WAL replay can carry the deletion receipts,
+conversation markers and media outbox through the last accepted deletion.
+For a selective restore, use independently retained receipts to reapply the
+campaign operations, recover the later marker set with its original key,
+and reconcile pending media jobs before opening the instance to clients.
+A conversation created and deleted between snapshots leaves no row in the
+older snapshot from which to reconstruct its marker. If the snapshot predates
+0034, recover the original key and marker set before accepting chat writes.
+An earlier snapshot may also contain a personal chat that was linked to a
+campaign and erased later. Review and remove such retired aggregates in
+the offline copy using the authoritative erasure records. Verify that this
+read-only check returns zero before allowing either reads or writes.
+
+```sql
+SELECT count(*) AS restored_retired_conversations
+FROM chat.conversations AS c
+CROSS JOIN chat.retirement_secret AS k
+JOIN chat.retired_conversations AS r
+  ON r.digest = sha256(k.secret || sha256(convert_to(c.conversation_id, 'UTF8')));
+```
+
+Record the recovery window and a restore rehearsal for the deployed storage.
+
+Session End, Rotate, expiry and campaign deletion revoke access immediately.
+The session expiry worker also removes unusable screen credentials. This command
+counts one bounded batch in the configured database.
+
+```sh
+python -m service.screen_grant_cleanup --dry-run --limit 100
+```
+
+`--apply --limit 100` removes one batch. Each run reports a count and the
+maximum batch size is 500. An operator sweep skips rows held by another
+transaction. A later pass can pick them up. Currently authorized screens stay
+connected. The upload worker separately retries media deletion through the
+durable asset outbox and handles uploads stuck in processing.
+
 ## 6. Running the database-backed tests
 
 ```bash

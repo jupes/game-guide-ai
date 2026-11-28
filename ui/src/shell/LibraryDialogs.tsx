@@ -21,6 +21,7 @@ import { codePointLength, INTEGER_FIELD_BOUNDS, PASSWORD_MAX_CHARS, TEXT_FIELD_M
 import { deleteDocument, type DeleteResult } from '../gm/documentApi'
 import { TextField } from '../ds/TextField'
 import { LibraryDialog } from './LibraryDialog'
+import { MAX_TIMER_MS } from './tableSessionApi'
 import { LIBRARY_COPY } from './workbenchCopy'
 
 // ── LIB-17 ───────────────────────────────────────────────────────────────────
@@ -72,35 +73,64 @@ export function DeleteDocumentDialog({
 }
 
 export function PasswordDeleteDialog({
-  title, body, failure, remove, onCancel, onDone,
+  title, body, failure, remove, onCancel, onDone, returnFocus,
 }: Pick<DeleteDocumentDialogProps, 'title' | 'onCancel' | 'onDone'> & {
   body: string
   failure: string
-  remove: (password: string) => Promise<DeleteResult>
+  remove: (password: string) => Promise<DeleteResult | { kind: 'refused'; message: string } | { kind: 'throttled'; retryAt: number }>
+  returnFocus?: () => void
 }): React.JSX.Element {
   const [password, setPassword] = React.useState('')
   const [busy, setBusy] = React.useState(false)
+  const [retryAt, setRetryAt] = React.useState<number | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const fieldRef = React.useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  const pending = React.useRef(false)
+  const mounted = React.useRef(false)
 
   React.useLayoutEffect(() => {
+    mounted.current = true
     const input = fieldRef.current
     if (input instanceof HTMLInputElement) {
       input.maxLength = PASSWORD_MAX_CHARS
       input.autocomplete = 'current-password'
     }
+    return () => { mounted.current = false }
   }, [])
 
+  React.useEffect(() => {
+    if (retryAt === null) return
+    let timer: ReturnType<typeof setTimeout>
+    const resume = () => {
+      const remaining = retryAt - Date.now()
+      if (remaining > 0) timer = setTimeout(resume, Math.min(remaining, MAX_TIMER_MS))
+      else {
+        setRetryAt(null)
+        setError(null)
+      }
+    }
+    timer = setTimeout(resume, Math.min(Math.max(0, retryAt - Date.now()), MAX_TIMER_MS))
+    return () => clearTimeout(timer)
+  }, [retryAt])
+
   const submit = async (): Promise<void> => {
-    if (busy) return
+    if (pending.current) return
     if (password === '') {
       setError(LIBRARY_COPY.passwordNeeded)
       fieldRef.current?.focus()
       return
     }
     setBusy(true)
+    pending.current = true
     setError(null)
-    const result = await remove(password)
+    let result: Awaited<ReturnType<typeof remove>>
+    try {
+      result = await remove(password)
+    } catch {
+      result = { kind: 'failed' }
+    }
+    if (!mounted.current) return
+    pending.current = false
     setBusy(false)
     switch (result.kind) {
       case 'ok':
@@ -116,7 +146,13 @@ export function PasswordDeleteDialog({
         setError(LIBRARY_COPY.passwordWrong)
         break
       case 'throttled':
-        setError(LIBRARY_COPY.throttled)
+        if ('retryAt' in result) setRetryAt(result.retryAt)
+        setError('retryAt' in result && Number.isFinite(new Date(result.retryAt).getTime())
+          ? `Too many attempts. Try again after ${new Date(result.retryAt).toLocaleTimeString()}.`
+          : LIBRARY_COPY.throttled)
+        break
+      case 'refused':
+        setError(result.message)
         break
       case 'failed':
         setError(failure)
@@ -132,9 +168,11 @@ export function PasswordDeleteDialog({
       confirmLabel={busy ? LIBRARY_COPY.deleting : LIBRARY_COPY.delete}
       cancelLabel={LIBRARY_COPY.cancel}
       busy={busy}
+      confirmDisabled={retryAt !== null}
       destructive
       initialFocus="field"
       fieldRef={fieldRef}
+      returnFocus={returnFocus}
       error={error}
       onConfirm={() => void submit()}
       onCancel={onCancel}
