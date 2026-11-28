@@ -271,9 +271,28 @@ export const SentByKeyboard: Story = {
 
     await expect(args.post).toHaveBeenCalledTimes(1)
     await expect(canvas.getByText('Does shield stop magic missile?')).toBeInTheDocument()
-    await expect(await canvas.findByText('2 sources')).toBeInTheDocument()
+    const sources = await canvas.findByText('2 sources', { selector: 'summary' })
     // The draft is cleared, so the next question starts empty.
     await expect(field).toHaveValue('')
+    // userEvent.tab skips native summary elements. Keep keyboard modality for the paint check.
+    sources.focus()
+    await expect(sources).toHaveFocus()
+    await expect(sources.matches(':focus-visible')).toBe(true)
+    const card = sources.closest<HTMLElement>('.chat-pane__sources')
+    if (!card) throw new Error('Expected the ordinary chat Sources card')
+    const style = getComputedStyle(sources)
+    const width = Number.parseFloat(style.outlineWidth)
+    await expect(style.outlineStyle).not.toBe('none')
+    await expect(width).toBeGreaterThan(0)
+    // The card clips at the inside of its border. The full focus ring must fit there.
+    const ring = width + Number.parseFloat(style.outlineOffset)
+    const rect = sources.getBoundingClientRect()
+    const bounds = card.getBoundingClientRect()
+    const left = bounds.left + card.clientLeft
+    const top = bounds.top + card.clientTop
+    await expect(Math.max(left - (rect.left - ring), top - (rect.top - ring),
+      rect.right + ring - (left + card.clientWidth), rect.bottom + ring - (top + card.clientHeight)))
+      .toBeLessThanOrEqual(0.5)
   },
 }
 
