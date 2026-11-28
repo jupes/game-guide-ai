@@ -13,12 +13,13 @@
 }
 .thread-image__actions { display: flex; flex-wrap: wrap; gap: var(--aether-space-2); }
 .thread-image__backdrop {
+  --image-header-bottom: 0px;
   position: fixed; inset: 0; z-index: var(--aether-z-overlay); display: grid; place-items: center;
   grid-template-rows: minmax(0, 1fr); box-sizing: border-box;
   padding: var(--aether-space-3); background: color-mix(in srgb, var(--md-sys-color-scrim) 65%, transparent);
 }
 body:has(.workspace-shell[data-image-viewer-open] .app-header .reveal-indicator) .thread-image__backdrop {
-  padding-block-start: calc(var(--image-header-bottom, 0px) + var(--aether-space-3));
+  padding-block-start: calc(var(--image-header-bottom) + var(--aether-space-3));
 }
 .thread-image__viewer {
   display: grid; gap: var(--aether-space-3); box-sizing: border-box; inline-size: min(48rem, 100%);
