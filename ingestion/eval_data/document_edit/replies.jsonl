@@ -1,0 +1,27 @@
+{"id":"de-document-001","output":{"fields":{"voice":"She starts each sentence on a sigh and glances over her shoulder before she finishes.","wants":"She wants one night of sleep without counting the debt she owes the smugglers."}}}
+{"id":"de-document-002","output":{"fields":{"hp":25,"traits":[{"name":"Pack Tactics","text":"Advantage on attacks when an ally is adjacent."},{"name":"Cave Footing","text":"Wet stone does not slow the smuggler's movement."}]}}}
+{"id":"de-document-003","output":{"fields":{"loose_threads":["Who took the oil?","Where could someone store the missing oil without the keeper noticing?"]}}}
+{"id":"de-document-004","output":{"fields":{"summary":"The people of Cendral Reach tell the tide by their bell tower. Ask where anyone lives and they give you the distance from its door."}}}
+{"id":"de-document-005","output":{"fields":{}}}
+{"id":"de-document-006","output":{"fields":{}}}
+{"id":"de-document-007","output":{"fields":{}}}
+{"id":"de-document-008","output":{"fields":{}}}
+{"id":"de-field-001","output":{"fields":{"wants":"She wants to pay the smugglers her four-hundred-gold debt before anyone in town hears about it."}}}
+{"id":"de-field-002","output":{"fields":{"hp":25}}}
+{"id":"de-field-003","output":{"fields":{"body":"Day 40: the oil is nearly gone. Something is wrong with the light.\nBring oil before nightfall or the lamp will go dark."}}}
+{"id":"de-field-004","output":{"fields":{"summary":"At low tide the bell tower rings over the fishing boats. The town's lanes all lead back to its foot."}}}
+{"id":"de-field-005","output":{"fields":{"recap":"The party reached the lighthouse. The keeper was missing."}}}
+{"id":"de-field-006","output":{"fields":{"traits":[{"name":"Pack Tactics","text":"Advantage on attacks when an ally is adjacent."},{"name":"Cave Listener","text":"The smuggler recognises the distinctive echo of approaching oars."}]}}}
+{"id":"de-field-007","output":{"fields":{}}}
+{"id":"de-field-008","output":{"fields":{}}}
+{"id":"de-field-009","output":{"fields":{}}}
+{"id":"de-field-010","output":{"fields":{}}}
+{"id":"de-selection-001","output":{"replacement":"To bury her debt"}}
+{"id":"de-selection-002","output":{"replacement":"Day 40: I'm alarmed. Our oil is n"}}
+{"id":"de-selection-003","output":{"replacement":"Weathered homes crowd within earshot of the bell, clustered ar"}}
+{"id":"de-selection-004","output":{"replacement":"Tightened up at th"}}
+{"id":"de-selection-005","output":{"replacement":"One lantern lights the cave. Water runs waist high, and a skiff blocks the way out."}}
+{"id":"de-selection-006","output":{"replacement":"She keeps"}}
+{"id":"de-selection-007","output":{"replacement":"Founded by r"}}
+{"id":"de-selection-008","output":{"replacement":"Day 40: th"}}
+{"id":"de-selection-009","output":{"replacement":"Runs for t"}}
