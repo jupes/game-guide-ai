@@ -254,6 +254,11 @@ touch gesture. The iPhone WebKit profile uses keyboard scrolling and touch
 activation. A 320 × 568 portrait case checks reading space and access to the
 composer, table address and Stop.
 
+Desktop Chromium and WebKit also keep Share table open beside a live document
+and ambience cue at 1024 and 1280 pixels wide. The GM scrolls the conversation,
+types a draft at 200% text, scans the displayed QR, and stops the reveal and
+audio. Closing Share preserves the draft.
+
 Two signed-in GM browsers also use separate services for the same live campaign.
 One shares an NPC, changes the visible fields, and stops sharing while the other
 stays on the same page. The test checks the observing GM's header and the

@@ -106,7 +106,11 @@ test('the GM shares a scannable table address that still requires table access',
     await expect.poll(() => hitTest(message, true)).toBe(true)
     await message.click()
     await expect(message).toBeFocused()
-    await expect(image).toBeVisible()
+    await expect.poll(() => hitTest(image, true)).toBe(true)
+    // A 306-character table address can span 77 modules including the quiet zone.
+    // Reserve two CSS pixels per module even on the suite's short loopback host.
+    expect((await image.boundingBox())!.width).toBeGreaterThanOrEqual(2 * 77)
+    expect(await scan(image)).toBe(expected)
     await page.evaluate(() => { document.documentElement.style.removeProperty('font-size') })
 
     for (const viewport of [{ width: 320, height: 568 }, { width: 844, height: 390 }]) {

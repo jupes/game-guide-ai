@@ -105,7 +105,8 @@
    live Stops in reach. Very short landscape already has its own header column. */
 @media (height > 460px) {
   .workspace-shell[data-layout='wide'] .workspace-shell__session:has(.table-address-share__contents) {
-    --table-share-height: clamp(156px, 30dvh, 300px);
+    /* Leave space for a dense table address to render at two pixels per QR module. */
+    --table-share-height: clamp(180px, 30dvh, 300px);
     max-block-size: 48dvh;
 
     .session-control__group {

@@ -102,7 +102,7 @@ test('wide Chat, canvas and live controls remain usable while sharing a table ad
     await page.keyboard.type(' Bring a lantern.')
     const draft = 'Wait for the tide. Bring a lantern.'
     await expect(message).toHaveValue(draft)
-    expect(await message.evaluate((el: HTMLTextAreaElement) => {
+    await expect.poll(() => message.evaluate((el: HTMLTextAreaElement) => {
       const row = el.closest('.aether-field__row')!
       return el.matches(':focus-visible') && Number.parseFloat(getComputedStyle(row).borderBottomWidth) >= 2 &&
         el.selectionStart === el.value.length && el.selectionEnd === el.value.length &&
