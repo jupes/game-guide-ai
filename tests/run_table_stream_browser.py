@@ -125,6 +125,16 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         connection.execute(
             "UPDATE auth.users SET password_hash = %s WHERE id = %s", (hash_password(test_password), world.other_owner),
         )
+        media_owner = connection.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('cartographer@example.invalid', 'x', 'dm') "
+            "RETURNING id"
+        ).fetchone()[0]
+
+    # Stopping the map viewer's live share must not clear another browser profile's table.
+    with world.db.transaction() as unit:
+        media_campaign = world.campaigns.create(unit, owner_id=media_owner, name="Tidepool Cartographers").id
+    _session(world, media_campaign, owner=media_owner)
+    media_document = _document(world, media_campaign)
 
     secret = secrets.token_urlsafe(48)
     return os.environ | {
@@ -143,6 +153,9 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "TABLE_BROWSER_CAMPAIGN": campaign,
         "TABLE_BROWSER_SESSION": session.id,
         "TABLE_BROWSER_PUBLIC_DOCUMENT": shared,
+        "TABLE_BROWSER_MEDIA_CAMPAIGN": media_campaign,
+        "TABLE_BROWSER_MEDIA_OWNER_COOKIE": encode_session(SessionData(media_owner, "dm"), secret),
+        "TABLE_BROWSER_MEDIA_PUBLIC_DOCUMENT": media_document,
         "TABLE_BROWSER_OWNER_COOKIE": encode_session(SessionData(world.owner, "dm"), secret),
         "TABLE_BROWSER_OTHER_GM_COOKIE": encode_session(SessionData(world.other_owner, "dm"), secret),
         "TABLE_BROWSER_PLAYER_COOKIE": encode_session(SessionData(player, "player"), secret),

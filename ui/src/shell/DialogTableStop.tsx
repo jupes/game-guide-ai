@@ -8,8 +8,10 @@ import './DialogTableStop.css'
 export function DialogTableStop({ hasRevealStop = false }: { hasRevealStop?: boolean }) {
   const audio = useCuePlayback()
   const reveals = useReveals()
-  const sound = audio.playback && (!audio.connected || audio.frames.some((frame) => frame.playing !== null))
-  const shown = reveals.status === 'unknown' || reveals.state?.slots.some((slot) => slot.live !== null)
+  const sound = audio.playback && (!audio.connected || audio.pendingStops > 0 || audio.stopError !== null
+    || audio.frames.some((frame) => frame.playing !== null))
+  const shown = reveals.status === 'unknown' || reveals.stopping.size > 0
+    || reveals.state?.slots.some((slot) => slot.live !== null)
   if (!sound && (hasRevealStop || !shown)) return null
   return <button type="button" className="dialog-table-stop" onClick={(event) => {
     const dialog = event.currentTarget.closest<HTMLElement>('[role="dialog"]')

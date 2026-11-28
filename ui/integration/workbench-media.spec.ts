@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { TableSessionAnswerSchema, TableSnapshotSchema } from '../src/gm/contracts'
 
 // An 8 × 8 solid purple image with no metadata.
 const png = Buffer.from(
@@ -12,6 +13,117 @@ function fixture(name: string): string {
   const value = process.env[`TABLE_BROWSER_${name}`]
   if (!value) throw new Error(`Missing table integration fixture ${name}`)
   return value
+}
+
+async function shareFixtureDocument(request: APIRequestContext, origin: string, campaign: string) {
+  const base = `${origin}/campaigns/${campaign}`
+  const current = await request.get(base + '/table-session')
+  expect(current.status()).toBe(200)
+  const { session } = TableSessionAnswerSchema.parse(await current.json())
+  if (session?.state !== 'live') throw new Error('The media fixture needs a live table')
+  const shared = await request.post(base + '/reveals', {
+    headers: { Origin: origin },
+    data: {
+      schema_version: 1, command_id: randomBytes(16).toString('base64url'),
+      session_id: session.session_id, reveal_epoch: session.reveal_epoch,
+      document_id: fixture('MEDIA_PUBLIC_DOCUMENT'), version: 1, mask: ['name'], audience: { kind: 'table' },
+    },
+  })
+  expect(shared.status(), await shared.text()).toBe(200)
+}
+
+async function publicSlot(request: APIRequestContext, origin: string, campaign: string) {
+  const snapshot = await request.get(`${origin}/table/snapshot?campaign_id=${campaign}`)
+  expect(snapshot.status()).toBe(200)
+  const { frames } = TableSnapshotSchema.parse(await snapshot.json())
+  const slot = frames.find(frame => frame.event === 'snapshot')?.slots.find(item => item.slot === 'table')
+  if (!slot) throw new Error('Expected a live public table slot on the second service')
+  return slot
+}
+
+function measureTarget(target: Locator) {
+  return target.evaluate(button => {
+    const { left, right, top, bottom, width, height } = button.getBoundingClientRect()
+    // Check the centre and four near-corners inside the rounded button shape.
+    const points = [[left + width / 2, top + height / 2], [left + 9, top + 9], [right - 9, top + 9],
+      [left + 9, bottom - 9], [right - 9, bottom - 9]]
+    const misses = points.map(([x, y]) => document.elementFromPoint(x, y))
+      .filter(hit => !button.contains(hit)).map(hit => hit?.className ?? 'outside viewport')
+    return { width, height, reachable: misses.length === 0, misses }
+  })
+}
+
+async function stopFromImage(
+  page: Page, dialog: Locator, campaign: string, peer: string,
+  options: { touch: boolean; keyboard?: boolean; screenshot?: string; loseAck?: boolean },
+) {
+  const live = page.locator('.app-header').getByRole('group', { name: 'Live at the table', exact: true })
+  const stop = options.keyboard
+    ? dialog.getByRole('button', { name: 'Stop all table sharing' })
+    : live.getByRole('button', { name: 'Stop all', exact: true })
+  await expect(live).toBeVisible()
+  await expect(stop).toBeVisible()
+  const before = await publicSlot(page.request, peer, campaign)
+  expect(before.content).not.toBeNull()
+  if (options.keyboard) {
+    // Reach the modal's own Stop via its normal Tab order.
+    for (let key = 0; key < 8 && !(await stop.evaluate(el => el === document.activeElement)); key++) {
+      await page.keyboard.press('Tab')
+      expect(await dialog.evaluate(el => el.contains(document.activeElement))).toBe(true)
+    }
+    await expect(stop).toBeFocused()
+  } else {
+    // A clipped button or an overlay above any edge is not a touch target.
+    const target = await measureTarget(stop)
+    if (options.screenshot) await page.screenshot({ path: options.screenshot, scale: 'css', animations: 'disabled' })
+    expect(target.width).toBeGreaterThanOrEqual(44)
+    expect(target.height).toBeGreaterThanOrEqual(44)
+    expect(target.misses).toEqual([])
+  }
+
+  const url = new URL(`/campaigns/${campaign}/reveals/stop`, page.url()).href
+  let firstCommand: string | undefined
+  let committed = false
+  let release = () => {}
+  const pending = new Promise<void>(resolve => { release = resolve })
+  if (options.loseAck) {
+    // Commit on the real server, then drop only the browser's acknowledgement.
+    await page.route(url, async route => {
+      firstCommand = route.request().postDataJSON().command_id
+      committed = (await route.fetch()).status() === 200
+      await pending
+      await route.abort('failed')
+    }, { times: 1 })
+  }
+  const acknowledged = page.waitForResponse(response =>
+    response.url() === url && response.request().method() === 'POST' && response.ok())
+  try {
+    if (options.keyboard) await page.keyboard.press('Enter')
+    else if (options.touch) await stop.tap()
+    else await stop.click()
+    if (options.loseAck) {
+      await expect.poll(() => committed).toBe(true)
+      await expect(dialog).toBeVisible()
+      expect((await publicSlot(page.request, peer, campaign)).content).toBeNull()
+      expect(await dialog.evaluate(el => el.contains(document.activeElement)
+        || document.activeElement?.matches('.reveal-indicator__button--stop'))).toBe(true)
+    }
+  } finally {
+    release()
+  }
+  const command = (await acknowledged).request().postDataJSON()
+  expect(command).toMatchObject({ scope: 'all' })
+  if (options.loseAck) {
+    expect(firstCommand).toEqual(expect.any(String))
+    expect(command.command_id).toBe(firstCommand)
+  }
+  const after = await publicSlot(page.request, peer, campaign)
+  expect(after.content).toBeNull()
+  expect(after.seq).toBeGreaterThan(before.seq)
+  await expect(dialog).toBeVisible()
+  await expect(live).toHaveCount(0)
+  await expect(stop).toHaveCount(0)
+  await expect.poll(() => dialog.evaluate(el => el.contains(document.activeElement))).toBe(true)
 }
 
 test('only the owning GM can load a private image, and deletion revokes it on both services',
@@ -112,12 +224,13 @@ test('a GM discards a rejected upload and reopens a fresh image form', async ({ 
   await expect(form.getByLabel('Image description')).toHaveValue('')
 })
 
-test('a GM attaches a map, reads it across services and saves the same handout after reload', async ({ context, page }, info) => {
+test('a GM attaches and links images, stops sharing in their viewer, and reopens the same handout', async ({ context, page, hasTouch }, info) => {
   const origin = fixture('PLAYER_URL')
   const other = fixture('SCREEN_URL')
-  const campaign = fixture('CAMPAIGN')
+  const campaign = fixture('MEDIA_CAMPAIGN')
   if (info.project.name === 'workbench-media-desktop') await page.setViewportSize({ width: 1280, height: 960 })
-  await context.addCookies([{ name: 'gga_session', value: fixture('OWNER_COOKIE'), url: origin + '/' }])
+  await context.addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
+  await shareFixtureDocument(context.request, origin, campaign)
   const generated: string[] = []
   const collection = `/campaigns/${campaign}/assets`
   const reservations: string[] = []
@@ -158,7 +271,9 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   const viewer = page.getByRole('dialog', { name: 'Map', exact: true })
   await expect(viewer.getByRole('img', { name: alt })).toHaveJSProperty('naturalWidth', 500)
   await expect(page.getByRole('dialog')).toHaveCount(1)
-  await page.screenshot({ path: info.outputPath('gm-map-viewer.png'), scale: 'css', animations: 'disabled' })
+  await stopFromImage(page, viewer, campaign, other, {
+    touch: hasTouch, screenshot: info.outputPath('gm-map-viewer.png'), loseAck: true,
+  })
   await page.keyboard.press('Escape')
   await expect(viewer).toBeHidden()
   await expect(expand).toBeFocused()
@@ -196,18 +311,46 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   })
   expect(npc.ok()).toBe(true)
   const { document_id: npcId } = await npc.json() as { document_id: string }
+  await shareFixtureDocument(context.request, other, campaign)
   await page.goto(`${other}/workspace#campaign=${campaign}&conversation=${thread}&document=${npcId}`)
+  // A fixture API request runs outside the GM's tab. Mount the page against its new live picture.
+  await page.reload()
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
   const switchToChat = page.getByRole('button', { name: 'Chat', exact: true })
   const switchToCanvas = page.getByRole('button', { name: 'Canvas', exact: true })
   if (await switchToChat.isVisible()) await switchToChat.click()
+  const originalSize = page.viewportSize()
   await page.getByRole('button', { name: 'Link to document' }).click()
-  await viewer.getByRole('combobox', { name: 'Document', exact: true }).selectOption({ label: name })
+  if (hasTouch) await page.setViewportSize({ width: 667, height: 375 })
+  const close = viewer.getByRole('button', { name: 'Close', exact: true })
+  await expect.poll(() => measureTarget(close)).toMatchObject({ reachable: true })
+  const documentSelect = viewer.getByRole('combobox', { name: 'Document', exact: true })
+  await expect(documentSelect).toBeVisible()
+  if (info.project.name === 'table-stream-chromium' && !(await measureTarget(documentSelect)).reachable) {
+    // Exercise genuine touch scrolling in the short landscape viewer.
+    const region = (await viewer.boundingBox())!
+    const touch = await context.newCDPSession(page)
+    try {
+      await touch.send('Input.synthesizeScrollGesture', {
+        x: Math.round(region.x + region.width / 2), y: Math.round(region.y + region.height * 0.8),
+        yDistance: -300, gestureSourceType: 'touch',
+      })
+      await expect.poll(() => measureTarget(documentSelect)).toMatchObject({ reachable: true })
+    } finally {
+      await touch.detach()
+    }
+  }
+  await documentSelect.selectOption({ label: name })
+  await stopFromImage(page, viewer, campaign, origin, {
+    touch: hasTouch, screenshot: info.outputPath('gm-link-with-live-sharing.png'),
+  })
+  await expect(documentSelect).toHaveValue(npcId)
   await viewer.getByRole('button', { name: 'Link image', exact: true }).click()
   await expect(viewer.getByRole('status')).toContainText('Image linked to document.')
   const linked = await context.request.get(`${origin}/campaigns/${campaign}/documents/${npcId}`)
   expect(await linked.json()).toMatchObject({ data: { name, portrait: { asset_id: entry.asset_id } } })
-  await viewer.getByRole('button', { name: 'Close', exact: true }).click()
+  await close.click()
+  if (hasTouch && originalSize) await page.setViewportSize(originalSize)
   if (await switchToCanvas.isVisible()) await switchToCanvas.click()
   await expect(page.locator('.canvas-host').getByRole('img', { name: alt })).toBeVisible()
   if (await switchToChat.isVisible()) await switchToChat.click()
@@ -219,6 +362,17 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   expect(portrait.status()).toBe(200)
   expect(await portrait.json()).toMatchObject({ entry_kind: 'attached_image', use: 'portrait', asset_id: entry.asset_id })
   await expect(expand).toHaveCount(2)
+  await shareFixtureDocument(context.request, other, campaign)
+  await page.reload()
+  if (hasTouch) await switchToChat.click()
+  // The appended card is a portrait of the same asset, with the existing map above it.
+  const portraitPreview = expand.last()
+  await portraitPreview.click()
+  const portraitViewer = page.getByRole('dialog', { name: 'Portrait', exact: true })
+  await stopFromImage(page, portraitViewer, campaign, origin, { touch: hasTouch, keyboard: true })
+  await page.keyboard.press('Escape')
+  await expect(portraitViewer).toBeHidden()
+  await expect(portraitPreview).toBeFocused()
   expect(reservations).toEqual([`${collection}/attachment-intents`])
   expect(generated).toEqual([])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

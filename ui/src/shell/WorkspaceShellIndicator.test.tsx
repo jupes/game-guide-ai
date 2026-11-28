@@ -144,6 +144,106 @@ describe('it stays operable above a modal', () => {
   })
 })
 
+describe('a thread image keeps the workspace Stop and owns keyboard focus', () => {
+  const when = '2026-09-16T19:35:00Z'
+  const liveHeader = () => screen.getByRole('group', { name: 'Live at the table' })
+  async function openImage(width: number, stop: Route, readUnavailable = false) {
+    const picture = revealPicture({ epoch: 3, table: liveFixture('doc_a', ['name'], { stale_text: true }) })
+    const normal = routeFor(picture)
+    const mounted = await mountShell(width, picture, {
+      hash: '#campaign=cmp_A&conversation=cnv_map',
+      restore: { campaignId: 'cmp_A', conversationId: 'cnv_map' },
+      route: (call) => {
+        if (isStop(call)) return stop(call)
+        if (readUnavailable && isReveals(call)) return { status: 503 }
+        if (call.url === '/conversations/cnv_map') return { status: 200, body: {
+          schema_version: 1, conversation_id: 'cnv_map', campaign_id: 'cmp_A', started_mode: 'gm',
+          title: null, created_at: when, updated_at: null, archived_at: null,
+        } }
+        if (call.url === '/conversations/cnv_map/timeline') return { status: 200, body: {
+          schema_version: 1, conversation_id: 'cnv_map', next_cursor: null, items: [{
+            schema_version: 1, entry_kind: 'attached_image', entry_id: 'ent_map', created_at: when, use: 'map', asset_id: 'ast_map',
+          }],
+        } }
+        if (call.url.endsWith('/assets/ast_map/status')) return { status: 200, body: {
+          schema_version: 1, campaign_id: 'cmp_A', asset_id: 'ast_map', kind: 'image', state: 'ready', media_type: 'image/png',
+          size_bytes: 4, width: 80, height: 40, alt: 'Ferry map', duration_ms: null, failure: null, created_at: when, updated_at: when,
+        } }
+        return normal(call)
+      },
+    })
+    const user = userEvent.setup()
+    const opener = await screen.findByRole('button', { name: 'Expand image' })
+    await user.click(opener)
+    const image = await screen.findByRole('dialog', { name: 'Map' })
+    return { ...mounted, user, opener, image }
+  }
+
+  it.each([375, 1280])('keeps the header Stop reachable without opening a second sheet at %ipx', async width => {
+    const { image, user, server } = await openImage(width, () => 'defer')
+    expect(document.querySelector('.workspace-shell__body')).toHaveAttribute('inert')
+    expect(liveHeader().closest('[inert]')).toBeNull()
+    const header = within(liveHeader())
+    expect(header.queryByRole('button', { name: 'Update…' })).toBeNull()
+    await user.click(header.getByRole('button', { name: '1 live' }))
+    const list = within(header.getByRole('list'))
+    expect(list.getByText(/Ondrey/)).toBeVisible()
+    expect(list.queryByRole('button', { name: /^Ondrey/ })).toBeNull()
+    expect(list.getByRole('button', { name: 'Stop showing Ondrey' })).toBeEnabled()
+    const stop = header.getByRole('button', { name: 'Stop all' })
+    await user.click(stop)
+    expect(image.contains(document.activeElement)).toBe(true)
+    expect(stop).toBeEnabled()
+    expect(header.getAllByText('Stopping…').length).toBeGreaterThan(0)
+    const pending = server.calls.filter(isStop)
+    expect(pending).toHaveLength(1)
+    await act(async () => pending[0].reply({ status: 200, body: revealPicture({ epoch: 4 }) }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Live at the table' })).toBeNull())
+    expect(image.contains(document.activeElement)).toBe(true)
+    expect(document.querySelector('.workspace-shell__body')).toHaveAttribute('inert')
+  })
+
+  it('keeps the image keyboard session after a refused Stop', async () => {
+    const { image, user, opener } = await openImage(375, () => ({ status: 503 }))
+    await user.click(within(liveHeader()).getByRole('button', { name: 'Stop all' }))
+    expect(await within(liveHeader()).findByText("Couldn't stop showing — retrying")).toBeVisible()
+    expect(image.contains(document.activeElement)).toBe(true)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(document.querySelector('.workspace-shell__body')).not.toHaveAttribute('inert')
+  })
+
+  it('keeps Stop available when the shell cannot read what the table is showing', async () => {
+    const { user, server, image } = await openImage(1280, () => 'defer', true)
+    expect(within(liveHeader()).getByText('Reconnecting…')).toBeVisible()
+    await user.click(within(liveHeader()).getByRole('button', { name: 'Stop all' }))
+    expect(server.calls.filter(isStop)).toHaveLength(1)
+    expect(image.contains(document.activeElement)).toBe(true)
+  })
+
+  it('clears a refused named Stop when Stop all confirms an empty table', async () => {
+    const { user, image } = await openImage(375, call => JSON.parse(call.body ?? '{}').scope === 'document'
+      ? { status: 422 } : { status: 200, body: revealPicture({ epoch: 4 }) })
+    const header = within(liveHeader())
+    await user.click(header.getByRole('button', { name: '1 live' }))
+    await user.click(header.getByRole('button', { name: 'Stop showing Ondrey' }))
+    expect(await header.findByText(/Couldn’t confirm Stop/)).toBeVisible()
+    await user.click(header.getByRole('button', { name: 'Stop all' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Live at the table' })).toBeNull())
+    expect(image.contains(document.activeElement)).toBe(true)
+  })
+
+  it('hands focus to a reveal sheet that finishes opening after the image', async () => {
+    const { image, opener } = await openImage(1280, () => 'defer')
+    act(() => live.reveals.openSheet('doc_a', null, null))
+    await waitFor(() => expect(image).not.toBeInTheDocument())
+    // Preparation replaces the initially mounted sheet; check the current surface.
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Reveal Ondrey' }).contains(document.activeElement)).toBe(true))
+    expect(opener).not.toHaveFocus()
+    expect(document.querySelector('.workspace-shell__body')).toHaveAttribute('inert')
+  })
+})
+
 describe("another document's sheet, without swapping the canvas (REVEAL-14)", () => {
   async function openBrannoch(width = 1280) {
     const user = userEvent.setup()

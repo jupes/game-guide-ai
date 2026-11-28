@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Button } from '../ds/Button'
 import { DialogTableStop } from '../shell/DialogTableStop'
 import { wrapTab } from '../shell/focusTrap'
+import { ImageViewerContext, ImageViewerSupersededContext } from '../shell/imageViewerContext'
 import { isOpaqueId } from '../shell/workspaceFragment'
 import type { AssetRef, Document, DocumentLink, ImageUse } from './contracts'
 import { promoteTimelineEntry } from './documentApi'
@@ -93,12 +94,19 @@ function ImageCard({ campaignId, assetId, use, knownAsset, entryId, scope, onOpe
     setMessage('')
     setViewer(mode)
   }
-  function close() {
-    setViewer(null)
-  }
+  const close = React.useCallback(() => setViewer(null), [])
   const restoreFocus = React.useCallback(() => {
     const target = opener.current?.isConnected ? opener.current : fallback.current
-    target?.focus()
+    if (target && !target.closest('[inert]')) {
+      target.focus({ preventScroll: true })
+      return
+    }
+    // The shell releases its inert content in the render after unregistering the viewer.
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return
+      const connected = opener.current?.isConnected ? opener.current : fallback.current
+      connected?.focus({ preventScroll: true })
+    })
   }, [])
 
   async function save() {
@@ -194,17 +202,47 @@ function ImageViewer({ label, close, restoreFocus, children }: {
 }) {
   const title = React.useId()
   const dialog = React.useRef<HTMLDivElement>(null)
+  const backdrop = React.useRef<HTMLDivElement>(null)
+  const register = React.useContext(ImageViewerContext)
+  const superseded = React.useContext(ImageViewerSupersededContext)
+  const handingOff = React.useRef(false)
   React.useLayoutEffect(() => {
-    const background = document.getElementById('root')
+    if (superseded) {
+      handingOff.current = true
+      close()
+    }
+  }, [superseded, close])
+  React.useLayoutEffect(() => {
+    const element = dialog.current
+    if (!element) return
+    // The workspace leaves the live table controls operable. An embedded card
+    // without that shell still needs to make its background inaccessible.
+    const background = register ? null : document.getElementById('root') ?? document.getElementById('storybook-root')
     const wasInert = background?.inert
     if (background) background.inert = true
-    if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus()
+    register?.(element)
+    if (!handingOff.current && !element.contains(document.activeElement)) element.focus({ preventScroll: true })
     return () => {
+      register?.(current => current === element ? null : current)
       if (background) background.inert = wasInert ?? false
-      restoreFocus()
+      if (!handingOff.current) restoreFocus()
     }
-  }, [restoreFocus])
-  return createPortal(<div className="thread-image__backdrop">
+  }, [register, restoreFocus])
+  React.useLayoutEffect(() => {
+    const surface = backdrop.current
+    const chrome = register && document.querySelector('.workspace-shell__chrome')
+    const header = chrome?.querySelector('.app-header')
+    if (!surface || !chrome || !header) return
+    // A wrapping live strip and rotation both change where the viewer can start.
+    const measure = () => surface.style.setProperty('--image-header-bottom', `${header.getBoundingClientRect().bottom}px`)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(header)
+    observer.observe(chrome)
+    return () => observer.disconnect()
+  }, [register])
+  return createPortal(<div ref={backdrop} className="thread-image__backdrop">
     <div role="dialog" aria-modal="true" aria-labelledby={title} tabIndex={-1}
       className="thread-image__viewer" ref={dialog} onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }

@@ -28,11 +28,12 @@ import './RevealIndicator.css'
 
 export interface RevealIndicatorProps {
   readonly compactLive?: boolean
+  readonly imageOpen?: boolean
   /** Where focus goes when the indicator goes away while it holds focus (the last Stop was pressed). */
   readonly fallbackFocus?: () => void
 }
 
-export function RevealIndicator({ fallbackFocus, compactLive = false }: RevealIndicatorProps): React.JSX.Element | null {
+export function RevealIndicator({ fallbackFocus, compactLive = false, imageOpen = false }: RevealIndicatorProps): React.JSX.Element | null {
   const audio = useCuePlayback()
   const reveals = useReveals()
   const projections = React.useMemo(
@@ -40,20 +41,23 @@ export function RevealIndicator({ fallbackFocus, compactLive = false }: RevealIn
     [reveals.state, reveals.titles, reveals.seats],
   )
   const unknown = reveals.status === 'unknown'
-  const combined = compactLive && audio.playback !== null
-  const audioVisible = combined && (!audio.connected || audio.stopError !== null || audio.frames.some((frame) => frame.playing))
-  if (!audioVisible && !unknown && (reveals.status !== 'live' || projections.length === 0)) return null
-  return <IndicatorBody projections={projections} unknown={unknown} fallbackFocus={fallbackFocus} audio={combined ? audio : null} />
+  const audioInIndicator = (compactLive || imageOpen) && audio.playback !== null
+  const audioVisible = audioInIndicator && (!audio.connected || audio.stopError !== null || audio.frames.some((frame) => frame.playing))
+  const unresolvedStop = imageOpen && (reveals.stopping.size > 0 || audio.pendingStops > 0)
+  if (!audioVisible && !unknown && !unresolvedStop && (reveals.status !== 'live' || projections.length === 0)) return null
+  return <IndicatorBody projections={projections} unknown={unknown} fallbackFocus={fallbackFocus}
+    imageOpen={imageOpen} audio={audioInIndicator ? audio : null} />
 }
 
 interface IndicatorBodyProps {
   readonly audio: ReturnType<typeof useCuePlayback> | null
   readonly projections: readonly Projection[]
   readonly unknown: boolean
+  readonly imageOpen: boolean
   readonly fallbackFocus: (() => void) | undefined
 }
 
-function IndicatorBody({ projections, unknown, fallbackFocus, audio }: IndicatorBodyProps): React.JSX.Element {
+function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }: IndicatorBodyProps): React.JSX.Element {
   const reveals = useReveals()
   const { setMode } = useAppNav()
   const inGm = useWorkbenchActive()
@@ -91,7 +95,15 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio }: Indicator
   const stale = projections.find((entry) => entry.staleText)
   const cues = audio?.frames.flatMap(({ slot, playing }) => playing ? [{ slot, ...playing }] : []) ?? []
   const count = cues.length + projections.length
-  const combined = audio !== null
+  const combined = audio !== null || imageOpen
+  const reconnecting = unknown || (audio !== null && !audio.connected)
+  const pending = anyStopping || (audio?.pendingStops ?? 0) > 0
+  const revealStopFailed = reveals.stopFailed && (unknown || projections.length > 0 || anyStopping)
+  const hasUnconfirmedStop = revealStopFailed || Boolean(audio?.stopError)
+  let liveSummary = `${count} live`
+  if (reconnecting) liveSummary = 'Reconnecting…'
+  else if (imageOpen && count === 0 && hasUnconfirmedStop) liveSummary = 'Stop unconfirmed'
+  else if (imageOpen && count === 0 && pending) liveSummary = REVEAL_COPY.stopping
 
   function openSheet(documentId: string, opener: Element): void {
     // The opener is the control pressed, so focus returns to it when the sheet closes.
@@ -129,7 +141,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio }: Indicator
       role="group"
       aria-label={combined ? 'Live at the table' : REVEAL_COPY.indicatorLabel}
       data-state={unknown ? 'unknown' : 'live'}
-      data-mode={inGm ? undefined : 'stop-only'}
+      data-mode={inGm && !imageOpen ? undefined : 'stop-only'}
       onKeyDown={onKeyDown}
     >
       {unknown && !combined ? (
@@ -146,16 +158,14 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio }: Indicator
           <span className="material-symbols-rounded reveal-indicator__icon" aria-hidden="true">
             visibility
           </span>
-          <span className="reveal-indicator__text">{combined
-            ? unknown || !audio.connected ? 'Reconnecting…' : `${count} live`
-            : projectionSummary(projections)}</span>
+          <span className="reveal-indicator__text">{combined ? liveSummary : projectionSummary(projections)}</span>
         </button>
       )}
 
       {!combined && !unknown && stale !== undefined && (
         <span className="reveal-indicator__note">{REVEAL_COPY.earlierVersionShort}</span>
       )}
-      {!combined && !unknown && stale !== undefined && inGm && (
+      {!combined && !unknown && stale !== undefined && inGm && !imageOpen && (
         <button
           type="button"
           className="reveal-indicator__button"
@@ -165,6 +175,9 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio }: Indicator
         </button>
       )}
       {anyStopping && reveals.stopFailed && <span className="reveal-indicator__note" data-tone="error">{REVEAL_COPY.stopFailedShort}</span>}
+      {imageOpen && !anyStopping && revealStopFailed &&
+        <span className="reveal-indicator__note" data-tone="error">Couldn’t confirm Stop. The table may still be showing this.</span>}
+      {imageOpen && count > 0 && pending && !hasUnconfirmedStop && <span className="reveal-indicator__note">{REVEAL_COPY.stopping}</span>}
       {audio?.stopError && <span role="status" className="reveal-indicator__note" data-tone="error">{audio.stopError}</span>}
 
       <button
@@ -193,14 +206,14 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio }: Indicator
           ))}
           {projections.map((entry) => (
             <li key={entry.documentId} className="reveal-indicator__row">
-              <button
+              {imageOpen ? <span className="reveal-indicator__open">{`${entry.title} (${entry.who})`}</span> : <button
                 type="button"
                 className="reveal-indicator__button reveal-indicator__open"
                 aria-label={inGm ? undefined : REVEAL_COPY.goToGm(`${entry.title} (${entry.who})`)}
                 onClick={(event) => choose(entry, event.currentTarget)}
               >
                 {`${entry.title} (${entry.who})`}
-              </button>
+              </button>}
               {entry.staleText && <span className="reveal-indicator__note">{REVEAL_COPY.earlierVersionShort}</span>}
               {entry.waiting && <span className="reveal-indicator__note">{REVEAL_COPY.waitingNote}</span>}
               {stopping(entry.documentId) && !reveals.stopFailed && <span className="reveal-indicator__note">{REVEAL_COPY.stopping}</span>}
