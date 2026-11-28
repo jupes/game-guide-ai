@@ -246,6 +246,7 @@ class FakePostgres:
         self.executed: list[str] = []
         self.settings: dict[str, str] = {}
         self.fail_on: str | None = None
+        self.end_transaction_on: str | None = None
         self.error: Exception = FakeDbError()
         self.busy_for = 0  # try-lock calls that find another instance holding the lock
         self.other_instance_applies: list[Migration] = []  # ...and what that instance does meanwhile
@@ -335,7 +336,7 @@ class FakeConnection:
         if server.fail_on is not None and server.fail_on in sql:
             raise server.error
         server.executed.append(sql)
-        if "END;" in sql:  # the file committed by itself: what ran before is permanent
+        if sql == server.end_transaction_on:
             self.info.transaction_status = TransactionStatus.IDLE
         return _Rows([])
 
@@ -431,6 +432,7 @@ def test_a_file_that_commits_by_itself_is_caught_by_what_the_server_says():
     which would record a half-applied file as cleanly applied."""
     sneaky = _migration(2, sql="CREATE TABLE a (id int);\nEND;\nCREATE TABLE b (id int);")
     server = FakePostgres()
+    server.end_transaction_on = sneaky.sql
     with pytest.raises(MigrationFailed, match="0002_m.sql ended the runner's transaction"):
         mig.migrate(connect=server.connect, packaged=[ONE, sneaky, THREE])
     assert server.ledger is not None and sorted(server.ledger) == [1], "no ledger row for the half-applied file"
