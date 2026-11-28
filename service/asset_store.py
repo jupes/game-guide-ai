@@ -20,7 +20,8 @@ fixed message; `IllegalTransition` is raised only for the caller's own live
 asset in a state the change is not legal from — ownership has already passed by
 then, which is SEC-3's order. Every entry into `uploading` or `processing`
 enqueues that state's deadline sweep (`asset.sweep_stuck`, no dedupe key,
-RQ-12).
+RQ-12). Creating a temporary attachment also seeds its intent and an expiry
+check. A replay never adds a marker to an existing asset.
 
 **The quota** (SEC-31, MS-4). `media_usage` holds, per campaign, the sum of the
 live rows' reservations — the declared size while uploading or processing, the
@@ -34,12 +35,15 @@ are *suggested* (MS-4; the owner's O-F).
 
 **The lock order**, which every path here keeps and `1kg.2.6` must fit into:
 
-0. `create` only: the campaign row, `FOR KEY SHARE`, in the statement that
+0. `create`, `mark_ready` and conditional attachment discard take the owner's
+   `ACCOUNT_STORAGE` lock first. For `create`, the campaign row is then held
+   `FOR KEY SHARE` in the statement that
    checks ownership — so a create that loses to the campaign's deletion waits,
    then finds nothing, and answers `MissingParent` rather than raising a
    foreign-key violation;
 1. the asset row or rows — explicitly `FOR NO KEY UPDATE` when a method holds
-   its row before deciding, or implicitly by its UPDATE or DELETE;
+   its row before deciding, or implicitly by its UPDATE or DELETE. Conditional
+   discard then rechecks and locks the pending attachment intent;
 2. then `media_usage`, by its UPDATE;
 3. then the outbox enqueue, always last (RQ-3). An enqueue with a dedupe key
    waits for another transaction's uncommitted job of the same kind and key, so
@@ -71,6 +75,10 @@ to `job_driver.run_after_response`, because an answer never waits on bytes. The
 handler deletes the objects, then purges the row. No payload carries a campaign
 id, so no outbox row maps an owner to a key (MS-2).
 
+A failed temporary upload has already released its quota. Its attachment marker
+keeps the failure time until explicit discard or expiry tombstones the row,
+clears the private alt text, and queues the same deduplicated object deletion.
+
 **The campaign primitive** (SEC-36, for `1kg.2.6`; its shape is provisional and
 `1kg.2.6` may re-cut it). One owner-scoped `DELETE ... RETURNING` removes every
 row of the campaign; the usage is reduced by exactly what it removed, never
@@ -101,6 +109,7 @@ from pydantic import TypeAdapter, ValidationError
 import config
 
 from . import campaign_identity as ident
+from .asset_attachment_intents import ATTACHMENT_GRACE, EXPIRE_ATTACHMENT_JOB, AttachmentIntents
 from .campaign_store import Campaign, CampaignStoreError, MissingParent, Staging, fake, now_or, pg, shared_rows
 from .db import AdvisoryLock, InMemoryDatabase, InMemoryTransaction, PgTransaction, UnitOfWork
 from .jobs import JobQueue
@@ -137,8 +146,8 @@ STORAGE_STATES = (*(state.value for state in AssetState), DELETED)
 #: What processed audio always is (the wire contract's `MEDIA_TYPES` note, MS-6).
 PROCESSED_AUDIO_TYPE = "audio/mpeg"
 
-#: The two job kinds this store enqueues. The third, the orphan reconciliation,
-#: is enqueued by `service/asset_jobs.enqueue_reconcile` alone.
+#: Every asset can schedule state sweeps and object deletion. Temporary
+#: attachment reservations also schedule their own eligibility check.
 DELETE_JOB = "asset.delete"
 SWEEP_JOB = "asset.sweep_stuck"
 
@@ -472,6 +481,9 @@ def _check_types(**given: object) -> None:
         elif name in ("alt", "command_id"):
             if value is not None and not isinstance(value, str):
                 raise TypeError(f"an asset store's {name} is a str or None")
+        elif name in ("temporary_attachment", "expired_only"):
+            if not isinstance(value, bool):
+                raise TypeError(f"an asset store's {name} is a bool")
         elif not isinstance(value, str):
             raise TypeError(f"an asset store's {name} is a str")
 
@@ -590,6 +602,7 @@ class AssetStore(Protocol):
         size_bytes: int,
         alt: str | None = None,
         command_id: str | None = None,
+        temporary_attachment: bool = False,
         now: datetime | None = None,
         transaction_timeout_s: float | None = None,
     ) -> AssetRecord:
@@ -706,6 +719,19 @@ class AssetStore(Protocol):
         """The campaign primitive (SEC-36): see the module docstring."""
         ...  # pragma: no cover - structural type
 
+    def discard_attachment(
+        self,
+        unit: UnitOfWork,
+        campaign_id: str,
+        asset_id: str,
+        *,
+        owner_id: int,
+        now: datetime,
+        expired_only: bool = False,
+    ) -> int | None:
+        """Delete an owned, still-unclaimed attachment or return a content-free no-op."""
+        ...  # pragma: no cover - structural type
+
 
 # ── The decisions both worlds share ──────────────────────────────────────────
 
@@ -741,6 +767,7 @@ class _Transitions:
     those calls is L-5's, and it is the same in both worlds."""
 
     _jobs: JobQueue
+    _intents: AttachmentIntents
 
     def _held(
         self,
@@ -768,6 +795,15 @@ class _Transitions:
             run_after=row.state_changed_at + _deadline_of(row.state),
             now=row.state_changed_at,
         )
+
+    def _seed_creation(self, unit: UnitOfWork, row: AssetRow, temporary_attachment: bool) -> None:
+        if temporary_attachment:
+            self._intents.seed(unit, row.id)
+            self._jobs.enqueue(
+                unit, EXPIRE_ATTACHMENT_JOB, {"asset_id": row.id},
+                run_after=row.created_at + ATTACHMENT_GRACE, now=row.created_at,
+            )
+        self._seed_sweep(unit, row)
 
     def start_processing(
         self,
@@ -877,6 +913,19 @@ class _Transitions:
             self._release(unit, row.campaign_id, owner_id, row.reservation, 1)
         return self._jobs.enqueue(unit, DELETE_JOB, delete_payload(row), dedupe_key=row.id, now=moment)
 
+    def discard_attachment(
+        self, unit: UnitOfWork, campaign_id: str, asset_id: str, *, owner_id: int, now: datetime,
+        expired_only: bool = False,
+    ) -> int | None:
+        _check_types(campaign_id=campaign_id, asset_id=asset_id, owner_id=owner_id, expired_only=expired_only)
+        self._lock_account(unit, owner_id, None)
+        row = self._hold_row(unit, campaign_id, asset_id, owner_id, None)
+        if row is None or (expired_only and row.state not in (_READY, _FAILED)):
+            return None
+        if not self._intents.allows_discard(unit, asset_id, expired_only=expired_only, now=now):
+            return None
+        return self.delete(unit, campaign_id, asset_id, owner_id=owner_id, now=now)
+
     def hold(
         self,
         unit: UnitOfWork,
@@ -978,6 +1027,7 @@ class PostgresAssetStore(_Transitions):
 
     def __init__(self, jobs: JobQueue) -> None:
         self._jobs = jobs
+        self._intents = AttachmentIntents()
 
     def create(
         self,
@@ -990,12 +1040,13 @@ class PostgresAssetStore(_Transitions):
         size_bytes: int,
         alt: str | None = None,
         command_id: str | None = None,
+        temporary_attachment: bool = False,
         now: datetime | None = None,
         transaction_timeout_s: float | None = None,
     ) -> AssetRecord:
         _check_types(
             campaign_id=campaign_id, owner_id=owner_id, media_type=media_type, size_bytes=size_bytes,
-            alt=alt, command_id=command_id,
+            alt=alt, command_id=command_id, temporary_attachment=temporary_attachment,
         )
         declared = _declared(kind, media_type, size_bytes, alt, command_id)
         moment = now_or(now)
@@ -1050,7 +1101,7 @@ class PostgresAssetStore(_Transitions):
                 return self._replay_or_refuse(conn, params)
             created = row_from_tuple(found)
             self._reserve(unit, campaign_id, owner_id, declared.size_bytes, 1)
-        self._seed_sweep(unit, created)
+        self._seed_creation(unit, created, temporary_attachment)
         return record_of(created)
 
     # justification: psycopg's Connection is generic over its row factory, and
@@ -1279,6 +1330,7 @@ class InMemoryAssetStore(_Transitions):
         self._rows: Staging[AssetRow | None] = asset_rows(db)
         self._campaigns: Staging[Campaign] = shared_rows(db, "campaigns")
         self._jobs = jobs
+        self._intents = AttachmentIntents(db)
 
     def _owned(self, twin: InMemoryTransaction, campaign_id: str, owner_id: int) -> Campaign | None:
         """The GM fragment, for the twin: the campaign exists and the caller
@@ -1302,12 +1354,13 @@ class InMemoryAssetStore(_Transitions):
         size_bytes: int,
         alt: str | None = None,
         command_id: str | None = None,
+        temporary_attachment: bool = False,
         now: datetime | None = None,
         transaction_timeout_s: float | None = None,
     ) -> AssetRecord:
         _check_types(
             campaign_id=campaign_id, owner_id=owner_id, media_type=media_type, size_bytes=size_bytes,
-            alt=alt, command_id=command_id,
+            alt=alt, command_id=command_id, temporary_attachment=temporary_attachment,
         )
         declared = _declared(kind, media_type, size_bytes, alt, command_id)
         moment = now_or(now)
@@ -1357,7 +1410,7 @@ class InMemoryAssetStore(_Transitions):
             ),
             new=True,
         )
-        self._seed_sweep(unit, created)
+        self._seed_creation(unit, created, temporary_attachment)
         return record_of(created)
 
     def _find(self, twin: InMemoryTransaction, campaign_id: str, asset_id: str, owner_id: int) -> AssetRow | None:
@@ -1397,7 +1450,10 @@ class InMemoryAssetStore(_Transitions):
         return None if found is None or found.state == DELETED else found
 
     def _write_row(self, unit: UnitOfWork, row: AssetRow, owner_id: int) -> AssetRow:
-        return stage_row(self._rows, fake(unit), row, new=False)
+        twin = fake(unit)
+        written = stage_row(self._rows, twin, row, new=False)
+        self._intents.record_twin_state(twin, row.id, row.state, row.state_changed_at)
+        return written
 
     def _lock_account(self, unit: UnitOfWork, owner_id: int, transaction_timeout_s: float | None) -> None:
         twin = fake(unit)
@@ -1441,6 +1497,7 @@ class InMemoryAssetStore(_Transitions):
         removed = self._mine(twin, campaign_id, owner_id)
         for row in removed:
             self._rows.replace(twin, row.id, None)
+            self._intents.record_twin_state(twin, row.id, DELETED, moment)
         return [
             self._jobs.enqueue(unit, DELETE_JOB, delete_payload(row), dedupe_key=row.id, now=moment)
             for row in removed

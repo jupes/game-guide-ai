@@ -62,7 +62,7 @@ describe('Cue library', () => {
     let stored: Cue | undefined
     const fetchImpl = fakeFetch((path, init) => {
       if (path === `${prefix}/cues/list`) return page(stored ? [stored] : [])
-      if (path === `${prefix}/assets`) {
+      if (path === `${prefix}/assets/attachment-intents`) {
         expect(init?.body).not.toContain('private-source-name')
         return Response.json(uploading, { status: 201 })
       }
@@ -110,6 +110,27 @@ describe('Cue library', () => {
     expect(await screen.findByText('Press play again to allow sound')).toBeVisible()
     expect(fetchImpl.mock.calls.filter(([url]) => url === `${assetPath}/bytes`)).toHaveLength(1)
     expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0)
+  })
+
+  it('abandoning a pending sound requests only conditional discard even on an older service', async () => {
+    const user = userEvent.setup()
+    const fetchImpl = fakeFetch(path => {
+      if (path === `${prefix}/cues/list`) return page([])
+      if (path === `${prefix}/assets/attachment-intents`) return Response.json(uploading, { status: 201 })
+      if (path === `${assetPath}/bytes`) return Response.json({ ...uploading, state: 'processing' }, { status: 202 })
+      return new Response(null, { status: 404 })
+    })
+    render(<CueLibrary campaign={campaign} fetchImpl={fetchImpl} announce={vi.fn()} />)
+    await user.click(await screen.findByRole('button', { name: 'Upload sound' }))
+    await user.type(screen.getByLabelText('Cue title'), 'Chime')
+    await user.upload(screen.getByLabelText('Sound file'), new File(['sample'], 'chime.wav', { type: 'audio/wav' }))
+    await user.click(screen.getByRole('button', { name: 'Upload' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('still processing')
+    await user.click(screen.getByRole('button', { name: 'Cancel upload' }))
+    expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([url]) => url))
+      .toEqual([`${assetPath}/attachment-intent`])
+    await user.click(screen.getByRole('button', { name: 'Upload sound' }))
+    expect(screen.getByLabelText('Cue title')).toHaveValue('')
   })
 
   it('paginates, searches, renames, and recovers an archived cue through either control', async () => {

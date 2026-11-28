@@ -50,6 +50,8 @@ DB_BACKED_TESTS = [
     "tests/test_corpus_schema.py",
     "ingestion/tests/test_scrape_wikidot.py",
     "tests/test_asset_db.py",
+    "tests/test_asset_attachment_claims_db.py",
+    "tests/test_attachment_expiry_db.py",
     "tests/test_session_dividers_db.py",
     "tests/test_reveal_db.py",
     "tests/test_table_stream_reads_db.py",

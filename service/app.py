@@ -416,15 +416,16 @@ def _build_stores(db: Database) -> None:
         DIVIDER_KIND, SessionDividers(db, sessions=sessions, store=PostgresSessionDividerStore()).handler()
     )
     # Media (1kg.8.1.2): an object store only when the settings name one, and
-    # then its three job kinds whatever the capability switch says — a
+    # then its job kinds whatever the capability switch says — a
     # deployment switched off still owes the deletions it enqueued (MS-3). With
     # none named nothing is built or registered: no bucket, no client, no cost.
     objects = media_objects.build_object_store(_state.get("media_settings", media_objects.MediaSettings()))
     if objects is not None:
         from .asset_store import PostgresAssetStore
 
-        asset_jobs.register_jobs(runner, db=db, queue=queue, objects=objects)
-        _state["media"] = assets_api.MediaRuntime(objects, PostgresAssetStore(queue))
+        assets = PostgresAssetStore(queue)
+        asset_jobs.register_jobs(runner, db=db, queue=queue, objects=objects, assets=assets)
+        _state["media"] = assets_api.MediaRuntime(objects, assets)
         _state["table_audio_media"] = TableAudioMedia(db, objects)
     _state["jobs"] = job_driver.JobDriver(runner, healthy=_schema_understood)
 

@@ -45,6 +45,7 @@ from _pg import connect, needs_db, throwaway_database
 import config
 from service import asset_jobs, asset_store
 from service import migrations as mig
+from service.asset_attachment_intents import ATTACHMENT_GRACE, EXPIRE_ATTACHMENT_JOB, AttachmentIntents
 from service.asset_jobs import (
     RECONCILE_JOB,
     AssetSystem,
@@ -81,9 +82,10 @@ from service.db import (
     PoolSettings,
     UnitOfWork,
 )
+from service.document_store import InMemoryDocumentStore, PostgresDocumentStore
 from service.jobs import InMemoryJobQueue, JobRunner, JobRunResult, PostgresJobQueue, check_payload
 from service.media_objects import InMemoryObjectStore, ObjectPage, ObjectStat, ObjectStoreUnavailable
-from service.workbench_contracts import Asset, AssetFailure, AssetKind, AssetState
+from service.workbench_contracts import Asset, AssetFailure, AssetKind, AssetState, Author, DocumentTypeId
 
 SERVICE = Path(__file__).resolve().parents[1] / "service"
 T0 = datetime(2026, 9, 28, 12, 0, tzinfo=UTC)
@@ -271,6 +273,7 @@ def _create(
     kind: AssetKind = AssetKind.IMAGE,
     size: int = 1000,
     command_id: str | None = None,
+    temporary_attachment: bool = False,
     owner: int | None = None,
     alt: str | None = ALT,
     now: datetime = T0,
@@ -285,6 +288,7 @@ def _create(
             size_bytes=size,
             alt=alt if kind is AssetKind.IMAGE else None,
             command_id=command_id,
+            temporary_attachment=temporary_attachment,
             now=now,
         )
 
@@ -1801,6 +1805,202 @@ class _Waiter:
         assert not self.thread.is_alive(), "the waiting transaction never finished"
         assert not isinstance(self.error, psycopg.errors.DeadlockDetected), "a deadlock victim (40P01)"
         return self.error if self.error is not None else self.value
+
+
+def _intents(world: World) -> AttachmentIntents:
+    return AttachmentIntents(world.db.real if world.kind == "fake" else None)
+
+
+def test_attachment_intent_only_a_fresh_temporary_reservation_seeds_one_job(world: World) -> None:
+    campaign = _campaign(world)
+    retained = _create(world, campaign, command_id="existing-asset-0001")
+    assert retained == _create(world, campaign, command_id="existing-asset-0001", temporary_attachment=True)
+    fresh = _create(world, campaign, command_id="temporary-asset-01", temporary_attachment=True)
+    assert fresh == _create(world, campaign, command_id="temporary-asset-01")
+    assert fresh == _create(world, campaign, command_id="temporary-asset-01", temporary_attachment=True)
+    work = _intents(world)
+    with world.db.transaction() as unit:
+        assert work.lookup(unit, retained.id) is None
+        marker = work.lookup(unit, fresh.id)
+        assert marker and (marker.asset_id, marker.campaign_id, marker.owner_id, marker.settled_at) == (
+            fresh.id, campaign, world.owner, None,
+        )
+        assert world.assets.discard_attachment(unit, campaign, retained.id, owner_id=world.owner, now=T0) is None
+    expiry = [(payload, dedupe, due) for _, kind, payload, dedupe, due in world.jobs() if kind == EXPIRE_ATTACHMENT_JOB]
+    assert expiry == [({"asset_id": fresh.id}, None, T0 + ATTACHMENT_GRACE)]
+    assert world.usage(campaign) == (2000, 2)
+    with pytest.raises(RuntimeError), world.db.transaction() as unit:
+        created = _create_in(world, campaign, temporary_attachment=True)(unit)
+        assert work.lookup(unit, created.id) is not None
+        raise RuntimeError("rollback")
+    assert len(world.rows()) == 2 and len(world.jobs()) == 3
+
+
+def test_attachment_intent_discard_is_scoped_and_expiry_runs_from_readiness(world: World) -> None:
+    campaign, foreign = _campaign(world), _campaign(world, owner=world.other_owner)
+    fresh = _create(world, campaign, temporary_attachment=True)
+    work = _intents(world)
+    ready = T0 + timedelta(minutes=12)
+    due = ready + ATTACHMENT_GRACE
+    with world.db.transaction() as unit:
+        assert world.assets.discard_attachment(unit, campaign, fresh.id, owner_id=world.other_owner, now=due) is None
+        assert world.assets.discard_attachment(unit, foreign, fresh.id, owner_id=world.other_owner, now=due) is None
+        assert world.assets.discard_attachment(unit, campaign, NEVER_MINTED, owner_id=world.owner, now=due) is None
+        assert world.assets.discard_attachment(
+            unit, campaign, fresh.id, owner_id=world.owner, now=due, expired_only=True,
+        ) is None
+    _act(world, campaign, fresh.id, "start_processing")
+    _act(world, campaign, fresh.id, "mark_ready", now=ready)
+    _in_state(world, campaign, "ready")  # A historical ready asset never acquires a marker.
+    with world.db.transaction() as unit:
+        marker = work.lookup(unit, fresh.id)
+        assert marker and marker.settled_at == ready
+        before = due - timedelta(microseconds=1)
+        assert work.expired_ids(unit, now=before, limit=1) == []
+        assert work.expired_ids(unit, now=due, limit=1) == [fresh.id]
+        assert world.assets.discard_attachment(
+            unit, campaign, fresh.id, owner_id=world.owner, now=before, expired_only=True,
+        ) is None
+    with world.db.transaction() as unit:
+        job = world.assets.discard_attachment(
+            unit, campaign, fresh.id, owner_id=world.owner, now=due, expired_only=True,
+        )
+        assert isinstance(job, int)
+        assert work.lookup(unit, fresh.id) is None
+    with world.db.transaction() as unit:
+        assert world.assets.discard_attachment(unit, campaign, fresh.id, owner_id=world.owner, now=due) is None
+        assert work.expired_ids(unit, now=due, limit=1) == []
+    assert [(j, payload["asset_id"]) for j, kind, payload, _, _ in world.jobs() if kind == DELETE_JOB] == [
+        (job, fresh.id),
+    ]
+    assert world.usage(campaign) == (900, 1)
+
+
+def test_attachment_intent_discards_failed_metadata_once_or_expires_it_after_failure(world: World) -> None:
+    campaign = _campaign(world)
+    pending = [_create(world, campaign, temporary_attachment=True) for _ in range(4)]
+    work = _intents(world)
+    with world.db.transaction() as unit:
+        assert world.assets.discard_attachment(unit, campaign, pending[0].id, owner_id=world.owner, now=T0)
+    _act(world, campaign, pending[1].id, "start_processing")
+    _act(world, campaign, pending[1].id, "mark_failed")
+    failed_at = T0 + timedelta(hours=2)
+    with world.db.transaction() as unit:
+        assert world.system.fail_timed_out(
+            unit, pending[2].id, state="uploading", state_changed_at=T0, now=failed_at,
+        )
+        assert work.lookup(unit, pending[0].id) is None
+        for record, expected in [(pending[1], T0), (pending[2], failed_at), (pending[3], None)]:
+            marker = work.lookup(unit, record.id)
+            assert marker and marker.settled_at == expected
+    retained = _in_state(world, campaign, "failed")
+    assert world.usage(campaign) == (1000, 1)
+    assert world.rows()[pending[1].id].alt == ALT
+    with world.db.transaction() as unit:
+        explicit_job = world.assets.discard_attachment(unit, campaign, pending[1].id, owner_id=world.owner, now=T0)
+        assert explicit_job is not None
+        assert world.assets.discard_attachment(unit, campaign, pending[1].id, owner_id=world.owner, now=T0) is None
+        assert world.assets.discard_attachment(unit, campaign, retained.id, owner_id=world.owner, now=T0) is None
+    expires = failed_at + ATTACHMENT_GRACE
+    with world.db.transaction() as unit:
+        assert work.expired_ids(unit, now=expires - timedelta(microseconds=1), limit=1) == []
+        assert work.expired_ids(unit, now=expires, limit=1) == [pending[2].id]
+        timed_out_job = world.assets.discard_attachment(
+            unit, campaign, pending[2].id, owner_id=world.owner, now=expires, expired_only=True,
+        )
+        assert timed_out_job is not None
+        assert work.lookup(unit, pending[3].id) is not None
+    rows = world.rows()
+    for asset, job in [(pending[1], explicit_job), (pending[2], timed_out_job)]:
+        assert rows[asset.id].alt is None and rows[asset.id].state == "deleted" and rows[asset.id].failure is None
+        assert [(j, dedupe) for j, kind, _, dedupe, _ in world.jobs() if kind == DELETE_JOB and dedupe == asset.id] == [
+            (job, asset.id),
+        ]
+    assert rows[retained.id].alt == ALT and rows[retained.id].state == "failed"
+    assert world.usage(campaign) == (1000, 1)  # The failures already released their storage reservations.
+    with world.db.transaction() as unit:
+        world.assets.delete_campaign_assets(unit, campaign, owner_id=world.owner, now=expires)
+        assert all(work.lookup(unit, record.id) is None for record in pending)
+
+
+@needs_db
+def test_attachment_intent_discard_waits_for_a_claim_and_rereads_after_commit(patient: World) -> None:
+    campaign = _campaign(patient)
+    image = _in_state(patient, campaign, "ready", temporary_attachment=True)
+    due = T0 + ATTACHMENT_GRACE
+
+    def attach(unit: UnitOfWork) -> object:
+        return PostgresDocumentStore().create(
+            unit, campaign, doc_type=DocumentTypeId.NPC, type_version=1, author=Author.GM, now=T0,
+            data={"name": "Portrait", "portrait": {"asset_id": image.id, "media_type": "image", "alt": ALT}},
+        )
+
+    first = _Open(patient.db, attach)
+    waiter = _Waiter(patient.db, lambda unit: patient.assets.discard_attachment(
+        unit, campaign, image.id, owner_id=patient.owner, now=due, expired_only=True,
+    ))
+    try:
+        assert patient.dsn and _someone_waits_on_a_lock(patient.dsn)
+    finally:
+        first.release()
+    assert waiter.outcome() is None
+    assert patient.usage(campaign) == (900, 1) and patient.rows()[image.id].state == "ready"
+    assert not [kind for _, kind, _, _, _ in patient.jobs() if kind == DELETE_JOB]
+
+
+def test_attachment_intent_claim_publishes_with_the_document_and_survives_a_lost_ack(world: World) -> None:
+    campaign = _campaign(world)
+    image = _in_state(world, campaign, "ready", temporary_attachment=True)
+    docs = InMemoryDocumentStore(world.db.real) if world.kind == "fake" else PostgresDocumentStore()
+    intents = _intents(world)
+
+    def persist(unit: UnitOfWork) -> str:
+        return docs.create(
+            unit, campaign, doc_type=DocumentTypeId.NPC, type_version=1, author=Author.GM, now=T0,
+            data={"name": "Portrait", "portrait": {"asset_id": image.id, "media_type": "image", "alt": ALT}},
+            command_id="create-document-01",
+        ).id
+
+    with pytest.raises(RuntimeError), world.db.transaction() as unit:
+        persist(unit)
+        assert intents.lookup(unit, image.id) is None
+        raise RuntimeError("rollback")
+    with world.db.transaction() as unit:
+        assert intents.lookup(unit, image.id) is not None
+        document = persist(unit)
+    with world.db.transaction() as unit:
+        assert persist(unit) == document
+        assert intents.lookup(unit, image.id) is None
+        assert world.assets.discard_attachment(unit, campaign, image.id, owner_id=world.owner, now=T0) is None
+    assert world.usage(campaign) == (900, 1)
+
+
+@needs_db
+def test_attachment_intent_worker_schedules_another_check_for_a_temporarily_protected_asset(patient: World) -> None:
+    campaign = _campaign(patient)
+    other = _campaign(patient, owner=patient.other_owner)
+    sound = _in_state(patient, campaign, "ready", kind=AssetKind.AUDIO, temporary_attachment=True)
+    jobs = _jobs(patient)
+    jobs.put(sound.object_key)
+    assert patient.dsn is not None
+    cue_id = "cue_" + "z" * 22
+    with connect(patient.dsn) as conn:
+        conn.execute(
+            "INSERT INTO campaign.audio_cues(id,campaign_id,asset_id,created_by,command_id,title,kind,"
+            "created_at,updated_at) VALUES(%s,%s,%s,%s,%s,'Old cue','ambience',%s,%s)",
+            (cue_id, other, sound.id, patient.other_owner, "legacy-foreign-cue", T0, T0),
+        )
+    due = T0 + ATTACHMENT_GRACE
+    assert jobs.run(due).failed == 0
+    assert patient.usage(campaign) == (900, 1) and jobs.keys() == {sound.object_key}
+    pending, = [job for job in patient.jobs() if job[1] == EXPIRE_ATTACHMENT_JOB]
+    assert pending[2] == {"asset_id": sound.id} and pending[4] > due
+    with connect(patient.dsn) as conn:
+        deleted = conn.execute("DELETE FROM campaign.audio_cues WHERE id=%s RETURNING id", (cue_id,)).fetchone()
+        assert deleted == (cue_id,)
+    assert jobs.run(pending[4]).failed == 0
+    assert sound.id not in patient.rows() and patient.usage(campaign) == (0, 0)
+    assert not jobs.keys() and not [job for job in patient.jobs() if job[1] == EXPIRE_ATTACHMENT_JOB]
 
 
 @pytest.fixture

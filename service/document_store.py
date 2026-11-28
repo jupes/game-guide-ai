@@ -78,6 +78,7 @@ from typing import Any, Protocol
 import psycopg
 
 from . import campaign_identity as ident
+from .asset_attachment_intents import claim_twin_attachment
 from .campaign_store import (
     CampaignStoreError,
     MissingParent,
@@ -1984,6 +1985,7 @@ class InMemoryDocumentStore:
     """
 
     def __init__(self, db: InMemoryDatabase) -> None:
+        self._db = db
         self._campaigns: Staging[Any] = shared_rows(db, "campaigns")
         self._participants: Staging[Participant] = shared_rows(db, "participants")
         self._documents: Staging[_DocumentRow] = shared_rows(db, "documents")
@@ -2125,6 +2127,11 @@ class InMemoryDocumentStore:
 
     # ── Mutators ─────────────────────────────────────────────────────────────
 
+    def _claim_portrait(self, twin: InMemoryTransaction, campaign_id: str, data: Mapping[str, Any]) -> None:
+        portrait = data.get("portrait")
+        if isinstance(portrait, Mapping) and isinstance(asset_id := portrait.get("asset_id"), str):
+            claim_twin_attachment(self._db, twin, campaign_id, asset_id)
+
     def hold(
         self,
         unit: UnitOfWork,
@@ -2182,6 +2189,7 @@ class InMemoryDocumentStore:
             updated_at=moment,
             archived_at=None,
         )
+        self._claim_portrait(twin, campaign_id, content)
         self._documents.add(twin, row.id, row)
         self._append(
             twin,
@@ -2266,7 +2274,9 @@ class InMemoryDocumentStore:
             growth = (new_doc_bytes - measured_bytes(record.data)) + version_growth
             if growth > 0 and self.stored_bytes(unit, quota.owner_id) + growth > quota.max_bytes:
                 raise StorageQuotaReached()
+        number = next_version_number(record.version, open_row is None or seals_first)
         row = self._live(twin)[document_id]
+        self._claim_portrait(twin, campaign_id, merged)
         self._documents.replace(
             twin,
             document_id,
@@ -2290,7 +2300,6 @@ class InMemoryDocumentStore:
         if seals_first:
             self._seal_open(twin, document_id, moment)
             open_row = None
-        number = next_version_number(record.version, open_row is None)
         previous = self._versions.visible(twin).get(_version_key(document_id, number - 1))
         changed = _changed({} if previous is None else previous.data, merged)
         if open_row is None:
@@ -2412,6 +2421,7 @@ class InMemoryDocumentStore:
             if growth > 0 and self.stored_bytes(unit, quota.owner_id) + growth > quota.max_bytes:
                 raise StorageQuotaReached()
         number = next_version_number(record.version, True)
+        self._claim_portrait(twin, campaign_id, content)
         self._seal_open(twin, document_id, moment)
         self._append(
             twin,

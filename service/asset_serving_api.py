@@ -1,15 +1,16 @@
 """The GM's media reads and deletes: an asset's bytes, and its tombstone
 (agent-forge-harness-1kg.8.1.3, slice c of the media bead `1kg.8.1`).
 
-Two Workbench routes on `workbench_router` (`agent-forge-harness-oe6`), wired
+Workbench routes on `workbench_router` (`agent-forge-harness-oe6`), wired
 into `service/app.py` by one include line and importing nothing from it:
 
 | Route | Answers |
 | --- | --- |
 | `GET /campaigns/{campaign_id}/assets/{asset_id}` | a `ready` asset's bytes: `200`, `206`, or `416` |
 | `DELETE /campaigns/{campaign_id}/assets/{asset_id}` | `204`; the bytes go later, through the outbox |
+| `DELETE /campaigns/{campaign_id}/assets/{asset_id}/attachment-intent` | `204`; discard only an unclaimed upload |
 
-**The capability ships OFF** (media ADR Q-5, MS-11): both routes are
+**The capability ships OFF** (media ADR Q-5, MS-11): these routes are
 `assets_api.media_route`'s, which match nothing while `WORKBENCH_MEDIA_ENABLED`
 is off, so the router goes on exactly as for a path that does not exist.
 
@@ -34,7 +35,9 @@ and no unique index. After it commits the answer is `204`, and the job is tried
 after the response (`job_driver.run_after_response`), because an answer never
 waits on bytes. A deleted asset is missing like anything else, so a second
 `DELETE` is the `404`. Audio attached to a cue follows that cue's
-reauthenticated archived-delete route.
+reauthenticated archived-delete route. Conditional discard checks the GM's
+campaign, then retires only an unclaimed attachment intent. A repeated discard
+and a retained asset both return 204 without another job or audit event.
 
 **The order of checks** (SEC-3): origin (403, `DELETE` only) → authentication
 (the one 401) → role (403) → the database and the media runtime (503) → the
@@ -42,7 +45,7 @@ path ids' shapes (the one 404, before any query) → **ownership and state, in t
 statement** (the one 404) → the range (416) → a store token (503). Nothing
 resource-dependent is reachable for anything the caller does not own.
 
-**No private text** (SEC-20). Neither route reads a body, logs, or answers
+**No private text** (SEC-20). These routes never read a body, log, or answer
 anything but the asset's bytes, a fixed sentence or the one 404. The audit row's
 detail is the asset id alone.
 """
@@ -124,29 +127,45 @@ def resolve(db: TransactionalDatabase, assets: AssetStore, *, campaign_id: str, 
     return found
 
 
-def tombstone_asset(
-    unit: UnitOfWork, assets: AssetStore, audit: AuditLog, *, campaign_id: str, asset_id: str,
+def _record_delete(
+    unit: UnitOfWork, audit: AuditLog, *, campaign_id: str, asset_id: str,
     owner_id: int, now: datetime,
-) -> int:
-    job_id = assets.delete(unit, campaign_id, asset_id, owner_id=owner_id, now=now)
+) -> None:
     audit.append(
         unit, campaign_id=campaign_id, actor_kind=ActorKind.GM, action=AuditAction.ASSET_DELETED,
         object_kind=ObjectKind.ASSET, decision=Decision.ALLOWED, actor_ref=str(owner_id),
         object_ref=asset_id, detail={"asset_id": asset_id}, now=now,
     )
+
+
+def tombstone_asset(
+    unit: UnitOfWork, assets: AssetStore, audit: AuditLog, *, campaign_id: str, asset_id: str,
+    owner_id: int, now: datetime,
+) -> int:
+    job_id = assets.delete(unit, campaign_id, asset_id, owner_id=owner_id, now=now)
+    _record_delete(unit, audit, campaign_id=campaign_id, asset_id=asset_id, owner_id=owner_id, now=now)
     return job_id
 
 
 def delete_asset(
     db: TransactionalDatabase, assets: AssetStore, audit: AuditLog, *, campaign_id: str, asset_id: str,
-    owner_id: int, now: datetime,
-) -> int:
+    owner_id: int, now: datetime, attachment_only: bool = False,
+) -> int | None:
     """The tombstone, its job and its audit row, in one transaction; the job's
     id, for the caller to try once the answer has gone."""
     gone = unavailable = False
     job_id = 0
     try:
         with db.transaction() as unit:
+            if attachment_only:
+                if assets.usage(unit, campaign_id, owner_id=owner_id) is None:
+                    not_found()
+                discarded = assets.discard_attachment(
+                    unit, campaign_id, asset_id, owner_id=owner_id, now=now, expired_only=False,
+                )
+                if discarded is not None:
+                    _record_delete(unit, audit, campaign_id=campaign_id, asset_id=asset_id, owner_id=owner_id, now=now)
+                return discarded
             if isinstance(unit, PgTransaction):
                 # Share the lock order used when adding a cue. An upload reserved for
                 # a cue can still be cancelled until the cue record commits.
@@ -178,7 +197,7 @@ def build_router(
     enabled: Callable[[], bool],
     driver: Callable[[], JobDriver | None],
 ) -> APIRouter:
-    """The two routes, given the app's GM gate, its database getter, the media
+    """The serving routes, given the app's GM gate, its database getter, the media
     runtime getter, the capability switch and the job driver getter."""
     router = workbench_router(gm)
     # Every route on this router is a MediaRoute: set before any is declared.
@@ -249,25 +268,30 @@ def build_router(
         assert failure is not None
         raise failure
 
-    @router.delete(ASSET_PATH, status_code=204, include_in_schema=False)
-    def delete(
-        campaign_id: str,
-        asset_id: str,
-        tasks: BackgroundTasks,
-        user: SessionData = Depends(gm),
-        db: TransactionalDatabase | None = Depends(database),
-        runtime: MediaRuntime | None = Depends(media),
-        runner: JobDriver | None = Depends(driver),
-        audit: AuditLog = Depends(get_audit_log),
-        clock: Callable[[], datetime] = Depends(get_clock),
-    ) -> Response:
-        live_db, live = _available(db, runtime)
-        _shaped(campaign_id, asset_id)
-        job_id = delete_asset(
-            live_db, live.assets, audit, campaign_id=campaign_id, asset_id=asset_id, owner_id=user.user_id,
-            now=clock(),
-        )
-        run_after_response(tasks, runner, job_id)
-        return Response(status_code=204)
+    def register_delete(path: str, *, attachment_only: bool) -> None:
+        @router.delete(path, status_code=204, include_in_schema=False)
+        def delete(
+            campaign_id: str,
+            asset_id: str,
+            tasks: BackgroundTasks,
+            user: SessionData = Depends(gm),
+            db: TransactionalDatabase | None = Depends(database),
+            runtime: MediaRuntime | None = Depends(media),
+            runner: JobDriver | None = Depends(driver),
+            audit: AuditLog = Depends(get_audit_log),
+            clock: Callable[[], datetime] = Depends(get_clock),
+        ) -> Response:
+            live_db, live = _available(db, runtime)
+            _shaped(campaign_id, asset_id)
+            job_id = delete_asset(
+                live_db, live.assets, audit, campaign_id=campaign_id, asset_id=asset_id, owner_id=user.user_id,
+                now=clock(), attachment_only=attachment_only,
+            )
+            if job_id is not None:
+                run_after_response(tasks, runner, job_id)
+            return Response(status_code=204)
+
+    register_delete(ASSET_PATH, attachment_only=False)
+    register_delete(f"{ASSET_PATH}/attachment-intent", attachment_only=True)
 
     return router

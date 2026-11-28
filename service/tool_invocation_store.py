@@ -46,6 +46,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Protocol
 
+from .asset_attachment_intents import claim_twin_attachment
 from .campaign_store import Campaign, Staging, aware, shared_rows
 from .conversation_store import Conversation
 from .db import AdvisoryLock, InMemoryDatabase, InMemoryTransaction, PgTransaction, UnitOfWork
@@ -610,6 +611,7 @@ class InMemoryToolInvocationStore:
     """
 
     def __init__(self, db: InMemoryDatabase) -> None:
+        self._db = db
         self._rows: Staging[_TwinInvocation] = shared_rows(db, "tool_invocations")
         self._attempts: Staging[AttemptRow] = shared_rows(db, "tool_attempts")
         self._campaigns: Staging[Campaign] = shared_rows(db, "campaigns")
@@ -756,6 +758,14 @@ class InMemoryToolInvocationStore:
             or running is None or running.ended_at is not None
         ):
             raise InvocationNotStored()
+        if status == "done" and result is not None and result.get("result_kind") == "media":
+            ref = result.get("asset")
+            thread = self._conversations.visible(twin).get(found.conversation_id)
+            campaign = self._campaigns.visible(twin).get(campaign_id)
+            if (isinstance(ref, Mapping) and isinstance(asset_id := ref.get("asset_id"), str)
+                    and campaign is not None and campaign.owner_id == owner_id
+                    and thread is not None and thread.owner_id == owner_id and thread.campaign_id == campaign_id):
+                claim_twin_attachment(self._db, twin, campaign_id, asset_id)
         stored = self._put(twin, replace(
             found, status=status, result=None if result is None else dict(result),
             error=None if error is None else dict(error), updated_at=moment,

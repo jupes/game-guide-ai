@@ -162,6 +162,12 @@ PROTECTED_ROUTES: list[Route] = [
     ("POST", "/campaigns/{campaign_id}/assets", "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assets",
      {"schema_version": 1, "command_id": "cmd-guard-000000001", "campaign_id": "cmp_aaaaaaaaaaaaaaaaaaaaaa",
       "kind": "audio", "media_type": "audio/mpeg", "size_bytes": 10}),
+    ("POST", "/campaigns/{campaign_id}/assets/attachment-intents",
+     "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assets/attachment-intents",
+     {"schema_version": 1, "command_id": "cmd-guard-000000001", "campaign_id": "cmp_aaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "audio", "media_type": "audio/mpeg", "size_bytes": 10}),
+    ("DELETE", "/campaigns/{campaign_id}/assets/{asset_id}/attachment-intent",
+     "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assets/ast_aaaaaaaaaaaaaaaaaaaaaa/attachment-intent", None),
     ("PUT", "/campaigns/{campaign_id}/assets/{asset_id}/bytes",
      "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assets/ast_aaaaaaaaaaaaaaaaaaaaaa/bytes", None),
     # 1kg.8.1.3, live for this module only, like the two above.

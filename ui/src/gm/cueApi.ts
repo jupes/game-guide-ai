@@ -145,7 +145,7 @@ async function checkedAsset(reply: Response, campaign: string, failure: string, 
 export async function discardCueUpload(campaign: string, intent: CueUploadIntent, fetchImpl: typeof fetch): Promise<void> {
   if (intent.saving || intent.assetId === undefined) return
   try {
-    await request(fetchImpl, assetPath(campaign, intent.assetId), { method: 'DELETE' }, '')
+    await request(fetchImpl, `${assetPath(campaign, intent.assetId)}/attachment-intent`, { method: 'DELETE' }, '')
   } catch {
     // Asset expiry still handles an abandoned upload.
   }
@@ -174,7 +174,7 @@ export async function uploadCue(
   const failure = "Couldn't upload the sound. Try again."
   let asset: Asset
   if (intent.assetId === undefined) {
-    const reserved = await request(fetchImpl, `/campaigns/${encodeURIComponent(campaign)}/assets`,
+    const reserved = await request(fetchImpl, `/campaigns/${encodeURIComponent(campaign)}/assets/attachment-intents`,
       json('POST', declared.data, signal), failure)
     asset = await checkedAsset(reserved, campaign, failure)
     intent.assetId = asset.asset_id

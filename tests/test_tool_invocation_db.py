@@ -39,6 +39,7 @@ from _pg import connect, needs_db, throwaway_database
 
 from service import migrations as mig
 from service import tool_invocation_store, tool_invocations
+from service.asset_store import InMemoryAssetStore, Measured, PostgresAssetStore
 from service.campaign_store import InMemoryCampaignStore, PostgresCampaignStore, shared_rows
 from service.conversation_store import InMemoryConversationStore, PostgresConversationStore
 from service.db import (
@@ -51,6 +52,7 @@ from service.db import (
     advisory_key,
 )
 from service.history import InMemoryMessageStore, PostgresMessageStore
+from service.jobs import InMemoryJobQueue, PostgresJobQueue
 from service.providers import ProviderClientFactory
 from service.session import SessionData
 from service.timeline_store import InMemoryTimelineStore, PostgresTimelineStore, new_entry_id
@@ -524,6 +526,34 @@ def test_settle_moves_a_working_row_once_and_ends_its_attempt(world: World) -> N
     assert (record.ended_at, record.outcome) == (moment, "done")
     with pytest.raises(InvocationNotStored):
         settle(world, table, status="failed", error=TIMED_OUT)
+
+
+@pytest.mark.parametrize("source", ["timeline", "invocation"])
+def test_each_durable_media_result_independently_claims_its_attachment(world: World, source: str) -> None:
+    table = a_table(world)
+    assets = (InMemoryAssetStore(world.db, InMemoryJobQueue(world.db)) if world.kind == "fake"
+              else PostgresAssetStore(PostgresJobQueue(world.db)))
+    with world.db.transaction() as unit:
+        image = assets.create(unit, table.campaign, owner_id=table.owner, kind="image", media_type="image/png",
+                              size_bytes=48, alt="Gate", temporary_attachment=True, now=T0)
+        assets.start_processing(unit, table.campaign, image.id, owner_id=table.owner, now=T0)
+        assets.mark_ready(unit, table.campaign, image.id, owner_id=table.owner,
+                          measured=Measured("image/png", 48, width=4, height=3), now=T0)
+        eid = new_entry_id()
+        lane = _tool_entry(INV, eid, T0, tool="map")
+        world.timeline.append(unit, table.conversation, lane, T0, owner_id=table.owner)
+        _create(world, unit, table, eid, tool="map")
+    result = {"result_kind": "media", "tool_id": "map", "prose": "", "suggestions": [],
+              "asset": {"asset_id": image.id, "media_type": "image", "alt": "Gate"}}
+    if source == "invocation":
+        settle(world, table, status="done", result=result)
+    else:
+        lane["invocation"].update(status="done", result=result)
+        with world.db.transaction() as unit:
+            world.timeline.replace_tool_invocation(unit, table.conversation, lane, T0, owner_id=table.owner)
+    with world.db.transaction() as unit:
+        assert assets.discard_attachment(unit, table.campaign, image.id, owner_id=table.owner, now=T0) is None
+        assert assets.resolve_ready(unit, table.campaign, image.id, owner_id=table.owner) is not None
 
 
 def test_settle_refuses_a_row_on_another_attempt_or_of_another_gm(world: World) -> None:
