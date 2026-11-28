@@ -1,0 +1,58 @@
+import { expect, test } from '@playwright/test'
+
+function fixture(name: string): string {
+  const value = process.env[`TABLE_BROWSER_${name}`]
+  if (!value) throw new Error(`Missing table browser fixture ${name}`)
+  return value
+}
+
+for (const pane of ['Chat', 'Canvas'] as const) {
+  test(`a reader keeps the same turn when earlier history finishes in ${pane}`, async ({ page }) => {
+    const origin = fixture('PLAYER_URL'), campaign = fixture('MEDIA_CAMPAIGN')
+    const thread = fixture('HISTORY_THREAD'), documentId = fixture('MEDIA_PUBLIC_DOCUMENT')
+    await page.context().addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
+    await page.setViewportSize({ width: 667, height: 375 })
+    await page.goto(`${origin}/workspace#campaign=${campaign}&conversation=${thread}&document=${documentId}`)
+    await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
+    const chat = page.getByRole('button', { name: 'Chat', exact: true })
+    await chat.tap()
+
+    const feed = page.getByRole('region', { name: 'Conversation' })
+    const firstTurn = page.getByText('Harbour log turn 4', { exact: true })
+    await expect(firstTurn).toBeAttached()
+    await feed.focus()
+    await page.keyboard.press('Home')
+    await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
+    const position = () => firstTurn.evaluate(el =>
+      el.getBoundingClientRect().top - el.closest('[role="region"]')!.getBoundingClientRect().top)
+    const before = await position()
+
+    // Hold the real cursor response after the service has read it. Opening
+    // Canvas conceals the mounted feed and gives it zero layout dimensions.
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let fetched = false
+    await page.route(`**/conversations/${thread}/timeline?cursor=*`, async route => {
+      const response = await route.fetch()
+      fetched = response.ok()
+      await gate
+      await route.fulfill({ response })
+    })
+    try {
+      await feed.getByRole('button', { name: 'Load earlier' }).tap()
+      await expect.poll(() => fetched).toBe(true)
+      if (pane === 'Canvas') {
+        await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
+        await expect(feed).toBeHidden()
+      }
+      release()
+      await expect(page.getByText('Harbour log turn 0', { exact: true })).toBeAttached()
+      if (pane === 'Canvas') await chat.tap()
+      await expect(feed).toBeVisible()
+      await expect.poll(async () => Math.abs(await position() - before)).toBeLessThan(2)
+      await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+    } finally {
+      release()
+    }
+  })
+}

@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
@@ -22,9 +23,12 @@ from psycopg.conninfo import conninfo_to_dict
 from test_reveal_db import _campaign, _document, _parts, _pg_world, _seat, _session, _write
 
 from service import migrations
+from service.conversation_store import PostgresConversationStore
 from service.hashing import hash_password
 from service.reveal_scope import TableTarget
 from service.session import SessionData, encode_session
+from service.timeline_store import PostgresTimelineStore, new_entry_id
+from service.workbench_contracts import TIMELINE_PAGE_MAX_ITEMS
 
 ROOT = Path(__file__).resolve().parent.parent
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -148,6 +152,23 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
     _session(world, media_campaign, owner=media_owner)
     media_document = _document(world, media_campaign)
 
+    # Opening the GM thread loads a full page. Four earlier turns remain for
+    # the real cursor request made while the person is reading Chat or Canvas.
+    with world.db.transaction() as unit:
+        history = PostgresConversationStore().create(
+            unit, campaign_id=media_campaign, owner_id=media_owner, started_mode="gm", title="Harbour log",
+        )
+        timeline = PostgresTimelineStore()
+        start = datetime.now(UTC) - timedelta(days=1)
+        for number in range(TIMELINE_PAGE_MAX_ITEMS + 4):
+            moment = start + timedelta(seconds=number)
+            timeline.append(unit, history.id, {
+                "schema_version": 1, "entry_kind": "chat", "entry_id": new_entry_id(),
+                "created_at": moment.isoformat(), "mode": "gm", "prompt": f"Harbour log turn {number}",
+                "answer": {"created_at": moment.isoformat(), "text": "The ferry reached port.", "sources": [],
+                           "answerable": False},
+            }, moment, owner_id=media_owner)
+
     # Two GM browsers use this table without rotating, ending or stopping any other fixture.
     with world.db.transaction() as unit:
         peer_campaign = world.campaigns.create(unit, owner_id=peer_owner, name="Saltwater Lanterns").id
@@ -173,6 +194,7 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "TABLE_BROWSER_SESSION": session.id,
         "TABLE_BROWSER_PUBLIC_DOCUMENT": shared,
         "TABLE_BROWSER_MEDIA_CAMPAIGN": media_campaign,
+        "TABLE_BROWSER_HISTORY_THREAD": history.id,
         "TABLE_BROWSER_MEDIA_OWNER_COOKIE": encode_session(SessionData(media_owner, "dm"), secret),
         "TABLE_BROWSER_MEDIA_PUBLIC_DOCUMENT": media_document,
         "TABLE_BROWSER_PEER_CAMPAIGN": peer_campaign,

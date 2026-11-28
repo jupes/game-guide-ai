@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { render, screen, waitFor, act, fireEvent, isInaccessible } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as React from 'react'
@@ -198,15 +198,20 @@ describe('ChatPane — autoscroll + jump-to-latest (pp6q.1.3)', () => {
     el: Element, { scrollHeight, clientHeight, scrollTop }:
     { scrollHeight: number; clientHeight: number; scrollTop: number },
   ) {
-    Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true })
+    let height = scrollHeight
+    Object.defineProperty(el, 'scrollHeight', { get: () => height, configurable: true })
     Object.defineProperty(el, 'clientHeight', { value: clientHeight, configurable: true })
     let top = scrollTop
     Object.defineProperty(el, 'scrollTop', {
       get: () => top,
-      set: (v: number) => { top = v },
+      set: (v: number) => { top = Math.max(0, Math.min(v, height - clientHeight)) },
       configurable: true,
     })
-    return { get scrollTop() { return top }, set scrollTop(v: number) { top = v } }
+    return {
+      get scrollTop() { return top },
+      set scrollTop(v: number) { el.scrollTop = v },
+      set scrollHeight(v: number) { height = v },
+    }
   }
 
   const answer = (text: string): PostFn => async () => ({
@@ -225,9 +230,10 @@ describe('ChatPane — autoscroll + jump-to-latest (pp6q.1.3)', () => {
     // At the bottom: scrollTop === scrollHeight - clientHeight.
     const geo = stubGeometry(feed, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 })
 
+    geo.scrollHeight = 1200
     await send('q1')
     await waitFor(() => expect(screen.getByText('Reply one.')).toBeInTheDocument())
-    await waitFor(() => expect(geo.scrollTop).toBe(1000))
+    await waitFor(() => expect(geo.scrollTop).toBe(800))
   })
 
   it('does NOT scroll when the user has scrolled up to read', async () => {
@@ -275,7 +281,7 @@ describe('ChatPane — autoscroll + jump-to-latest (pp6q.1.3)', () => {
 
     const jump = await screen.findByRole('button', { name: /jump to latest/i })
     await userEvent.click(jump)
-    expect(geo.scrollTop).toBe(1000)
+    expect(geo.scrollTop).toBe(600)
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull(),
     )
@@ -292,8 +298,65 @@ describe('ChatPane — autoscroll + jump-to-latest (pp6q.1.3)', () => {
 
     await send('q3')
     await waitFor(() => expect(screen.getByText('Reply three.')).toBeInTheDocument())
-    await waitFor(() => expect(geo.scrollTop).toBe(1000))
+    await waitFor(() => expect(geo.scrollTop).toBe(600))
     expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull()
+  })
+
+  describe('image growth before the browser delivers a scroll event', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    async function growingFeed() {
+      const observers = new Map<Element, () => void>()
+      vi.stubGlobal('ResizeObserver', class {
+        readonly notify: () => void
+        constructor(notify: () => void) { this.notify = notify }
+        observe(target: Element) { observers.set(target, this.notify) }
+        disconnect() {}
+      })
+      const { container } = render(<Wrapper post={answer('Recent reply.')} />)
+      await send('q')
+      await screen.findByText('Recent reply.')
+      const feed = container.querySelector('.chat-pane__exchanges')!
+      const geometry = stubGeometry(feed, { scrollHeight: 407, clientHeight: 176, scrollTop: 72 })
+      const onResize = observers.get(feed)
+      if (!onResize) throw new Error('The conversation has no resize observer')
+      const resize = () => act(onResize)
+      resize()
+      expect(geometry.scrollTop).toBe(231) // scrollHeight was requested; the browser clamped it.
+      return { feed, geometry, resize }
+    }
+
+    it('keeps following when image growth precedes delivery of the clamped programmatic scroll', async () => {
+      const { feed, geometry, resize } = await growingFeed()
+      // Layout grows before the queued scroll event for the previous pin. The reader never moved.
+      geometry.scrollHeight = 566
+      fireEvent.scroll(feed)
+      resize()
+      expect(geometry.scrollTop).toBe(390)
+      expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull()
+    })
+
+    it.each(['button', 'scroll'] as const)('preserves a reader’s movement until they return by %s', async (how) => {
+      const { feed, geometry, resize } = await growingFeed()
+      geometry.scrollHeight = 566
+      geometry.scrollTop = 80 // real movement before the queued event is dispatched
+      fireEvent.scroll(feed)
+      resize()
+      expect(geometry.scrollTop).toBe(80)
+      const jump = screen.getByRole('button', { name: /jump to latest/i })
+      if (how === 'button') {
+        await userEvent.click(jump)
+      } else {
+        geometry.scrollTop = 390
+        fireEvent.scroll(feed)
+      }
+      expect(geometry.scrollTop).toBe(390)
+      expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull()
+      // The next resize must follow again, regardless of how the reader returned.
+      geometry.scrollHeight = 762
+      resize()
+      expect(geometry.scrollTop).toBe(586)
+    })
   })
 })
 

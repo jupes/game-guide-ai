@@ -28,7 +28,7 @@ async function prepareThread(request: APIRequestContext, origin: string, campaig
   const upload = await request.put(asset + '/bytes', { headers: { ...headers, 'Content-Type': 'image/png' }, data: image })
   expect(upload.status()).toBe(200)
   for (const use of ['map', 'portrait']) await post(asset + '/attach', { conversation_id, use })
-  return conversation_id as string
+  return { conversationId: conversation_id as string, statusUrl: asset + '/status' }
 }
 
 async function shareDocument(request: APIRequestContext, origin: string, campaign: string, documentId: string) {
@@ -65,10 +65,10 @@ async function tap(page: Page, control: Locator, whole = false) {
 async function openChat(page: Page, width: number, height: number) {
   const origin = fixture('PLAYER_URL'), campaign = fixture('MEDIA_CAMPAIGN'), documentId = fixture('MEDIA_PUBLIC_DOCUMENT')
   await page.context().addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
-  const thread = await prepareThread(page.request, origin, campaign)
+  const { conversationId } = await prepareThread(page.request, origin, campaign)
   await shareDocument(page.request, origin, campaign, documentId)
   await page.setViewportSize({ width, height })
-  await page.goto(`${origin}/workspace#campaign=${campaign}&conversation=${thread}&document=${documentId}`)
+  await page.goto(`${origin}/workspace#campaign=${campaign}&conversation=${conversationId}&document=${documentId}`)
   await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
   const stop = page.locator('.app-header .reveal-indicator').getByRole('button', { name: /^Stop all(?: \(\d+\))?$/ })
   await expect(stop).toBeVisible()
@@ -208,41 +208,89 @@ test('a GM can read, compose, share the address and stop on a compact portrait p
   expect((await stopped).status()).toBe(200)
 })
 
-test('switching conversations opens the newest turn after reading earlier in the previous conversation', async ({ page }) => {
-  const { origin, campaign, feed, stop } = await openChat(page, 667, 375)
-  const stopped = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/reveals/stop'))
-  await stop.tap()
-  expect((await stopped).ok()).toBe(true)
-  const secondImage = 'Harbour entrance at low tide'
-  const second = await prepareThread(page.request, origin, campaign, secondImage)
-  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
-  await feed.focus()
-  await page.keyboard.press('Home')
-  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
-  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+for (const readEarlier of [false, true]) {
+  const intent = readEarlier ? 'preserve a subsequent scroll to an older turn' : 'leave the newest turn in view'
+  test(`after switching conversations, expanding images ${intent}`, async ({ page }, info) => {
+    const { origin, campaign, feed, stop } = await openChat(page, 667, 375)
+    const stopped = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/reveals/stop'))
+    await stop.tap()
+    expect((await stopped).ok()).toBe(true)
+    const secondImage = 'Harbour entrance at low tide'
+    const second = await prepareThread(page.request, origin, campaign, secondImage)
+    await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    await feed.focus()
+    await page.keyboard.press('Home')
+    await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
+    await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
 
-  await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
-  await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
-  const chat = page.getByRole('button', { name: 'Chat', exact: true })
-  await chat.tap()
-  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
-  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+    await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
+    await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
+    const chat = page.getByRole('button', { name: 'Chat', exact: true })
+    await chat.tap()
+    await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
+    await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
 
-  // Follow the other conversation's supported workspace link in the same document.
-  const target = new URL(page.url())
-  const params = new URLSearchParams(target.hash.slice(1))
-  params.set('conversation', second)
-  target.hash = params.toString()
-  const timeOrigin = await page.evaluate(() => performance.timeOrigin)
-  const read = page.waitForResponse(r => r.url().endsWith(`/conversations/${second}/timeline`))
-  await page.goto(target.href)
-  expect((await read).ok()).toBe(true)
-  await chat.tap()
-  await expect(feed.getByRole('img', { name: secondImage })).toHaveCount(2)
-  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin)
-  await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(3)
-  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeHidden()
-})
+    // Follow the other conversation's supported workspace link in the same document.
+    const target = new URL(page.url())
+    const params = new URLSearchParams(target.hash.slice(1))
+    params.set('conversation', second.conversationId)
+    target.hash = params.toString()
+    const originalPage = await page.evaluateHandle(() => document)
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    let requests = 0
+    let secondResponseReady = false
+    await page.route(second.statusUrl, async route => {
+      const late = ++requests === 2
+      const response = await route.fetch()
+      if (late) {
+        secondResponseReady = true
+        await held
+      }
+      await route.fulfill({ response })
+    })
+    try {
+      const read = page.waitForResponse(r => r.url().endsWith(`/conversations/${second.conversationId}/timeline`))
+      await page.goto(target.href)
+      expect((await read).ok()).toBe(true)
+      await chat.tap()
+      expect(await originalPage.evaluate(previous => previous === document)).toBe(true)
+      const images = feed.getByRole('img', { name: secondImage, exact: true })
+      await expect(images).toHaveCount(1)
+      await expect.poll(() => secondResponseReady).toBe(true)
+      const jump = page.getByRole('button', { name: 'Jump to latest' })
+      if (readEarlier) {
+        await images.first().evaluate(image => (image as HTMLImageElement).decode())
+        await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+        await feed.focus()
+        await page.keyboard.press('Home')
+        await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
+        await expect(jump).toBeVisible()
+      }
+      release()
+      await expect(images).toHaveCount(2)
+      await images.evaluateAll(nodes => Promise.all(nodes.map(image => (image as HTMLImageElement).decode())))
+      // Let both the image layout and its queued scroll/resize notifications reach the app.
+      await page.evaluate(() => new Promise<void>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      }))
+      if (readEarlier) {
+        await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
+        await expect(jump).toBeVisible()
+        await page.screenshot({ path: info.outputPath('expanded-images-reader.png'), scale: 'css', animations: 'disabled' })
+        await jump.tap()
+      }
+      await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(3)
+      await expect(jump).toBeHidden()
+      if (!readEarlier) {
+        await page.screenshot({ path: info.outputPath('expanded-images-latest.png'), scale: 'css', animations: 'disabled' })
+      }
+    } finally {
+      release()
+      await originalPage.dispose()
+    }
+  })
+}
 
 test('changing only the phone height preserves keyboard access to live Stop and the focused draft', async ({ page }) => {
   const origin = fixture('PLAYER_URL')
