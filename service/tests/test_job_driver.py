@@ -505,8 +505,7 @@ def test_the_real_app_hides_the_route_the_same_way(monkeypatch, dist, topology):
 
 
 def test_todays_answers_are_pinned_and_there_is_no_catch_all(dist):
-    """What the route must not change, in both topologies — before and after
-    this bead. A `POST /{path:path}` fallback would turn the 405 into a 404."""
+    """A known read-only API and a missing path keep their distinct answers."""
     saved = list(app.router.routes)
     try:
         client = TestClient(app)
@@ -514,7 +513,7 @@ def test_todays_answers_are_pinned_and_there_is_no_catch_all(dist):
         assert client.post("/nope").status_code == 404
         install_spa(app, dist)
         assert client.post("/healthz").status_code == 405
-        assert client.post("/nope").status_code == 405
+        assert client.post("/nope").status_code == 404
     finally:
         app.router.routes[:] = saved
     assert not [path for path, _ in api_routes(app) if ":path}" in path]

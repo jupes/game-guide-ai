@@ -286,9 +286,8 @@ class SchedulerRoute(APIRoute):
     It matches nothing but a POST that carries the scheduler's credential. Any
     other request — no credential, a wrong one, an unset or refused secret, any
     other method, known or not — does not match it at all, so the router goes on
-    exactly as it would for a path that does not exist: the framework's 404, or
-    the root static mount's answer where the built UI is mounted (SEC-3). Not a
-    look-alike of that answer, but the same code path, in every topology.
+    exactly as it would for a missing path (SEC-3). This gives a refused call
+    the same response as an unknown path in both deployment topologies.
     """
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
