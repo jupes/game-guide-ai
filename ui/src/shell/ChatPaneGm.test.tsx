@@ -21,7 +21,7 @@ import type { ChatMode, ChatResponse, StoredMessage, TimelinePageResult } from '
 import type { Exchange, LoadHistoryFn, PostFn } from '../useChat'
 import { HYDRATE_TARGET, MAX_PAGES_PER_READ } from '../gm/gmTimeline'
 import type { LoadTimelinePageFn } from '../gm/gmTimeline'
-import { CREATIVE_ANSWER, chatEntry, manyChatEntries, pagedTimeline } from '../gm/threadFixtures'
+import { CREATIVE_ANSWER, QUIET_SESSION, chatEntry, manyChatEntries, pagedTimeline } from '../gm/threadFixtures'
 
 // Review M-3: what the Export button hands to the download, without a download.
 const exportChat = vi.hoisted(() => vi.fn<(exchanges: Exchange[]) => void>())
@@ -572,35 +572,77 @@ describe('ChatPane (GM) — Load earlier (1kg.3.6)', () => {
     expect(load.mock.calls.filter(([, cursor]) => cursor === 'p1')).toHaveLength(2)
   })
 
-  it('keeps the reader’s scroll position when older turns are prepended above it', async () => {
-    const load = pagedTimeline([manyChatEntries(HYDRATE_TARGET, 9300), [chatEntry({ entry_id: 'ent_older4', prompt: OLDER_PROMPT })]])
+  it('keeps the chosen reading position when the reader scrolls during a prepend', async () => {
+    let finishEarlier!: (result: TimelinePageResult) => void
+    const earlier = new Promise<TimelinePageResult>(resolve => { finishEarlier = resolve })
+    const load: LoadTimelinePageFn = async (conversationId, cursor) => {
+      if (cursor !== null) return earlier
+      return { kind: 'ok', page: {
+        conversation_id: conversationId, items: manyChatEntries(HYDRATE_TARGET, 9300), next_cursor: 'p1',
+      } }
+    }
     const { container } = render(<Pane nav={{ conversationId: 'cnv_1' }} loadTimeline={load} />)
-    // Geometry goes on before the first page lands, so the pane's own
-    // open-at-the-newest-turn autoscroll (pp6q.1.3, a passive effect) runs
-    // against it and can be waited for. Stubbed only once the page's turns were
-    // in the DOM, that effect could still be pending, since React yields after a
-    // long commit. It then ran at the start of the reader's scroll below and
-    // moved the feed to the bottom first (5000 + 200, never 230:
-    // agent-forge-harness-wos).
+    // Install geometry before the first page's follow-to-newest effect runs.
     const feed = container.querySelector('.chat-pane__exchanges')!
     const geo = stubGeometry(feed, { scrollHeight: 5000, clientHeight: 400, scrollTop: 0 })
     await waitFor(() => expect(container.querySelectorAll('.gm-thread__exchange')).toHaveLength(HYDRATE_TARGET))
     await waitFor(() => expect(geo.scrollTop).toBe(5000))
 
-    // The reader then scrolls up near the top, where Load earlier lives.
-    // Firing the scroll event matters: without it `atBottom` keeps its
-    // fresh-thread default of true, and that same autoscroll effect would jump
-    // the feed straight to the bottom on the prepend's update.
+    const firstTurn = container.querySelector('.gm-thread__exchange')!
+    let firstTurnTop = 90
+    vi.spyOn(firstTurn, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, firstTurnTop - geo.scrollTop, 300, 180),
+    )
     geo.scrollTop = 30
     fireEvent.scroll(feed)
+    fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }), { detail: 1 })
+    geo.scrollTop = 80
+    fireEvent.scroll(feed)
+    const readingPosition = firstTurn.getBoundingClientRect().top
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
-    // The feed grows by 200px of content once the older turn renders — jsdom
-    // performs no layout, so the test stands in for the browser here.
-    geo.scrollHeight = 5200
+    // Only 200px of the 700px increase occurs above the old first turn.
+    firstTurnTop += 200
+    geo.scrollHeight = 5700
+    await act(async () => {
+      finishEarlier({ kind: 'ok', page: {
+        conversation_id: 'cnv_1', items: [chatEntry({ entry_id: 'ent_older4', prompt: OLDER_PROMPT })], next_cursor: null,
+      } })
+      await earlier
+    })
+    expect(screen.getByText(OLDER_PROMPT)).toBeInTheDocument()
+    expect(firstTurn.getBoundingClientRect().top).toBe(readingPosition)
+    expect(geo.scrollTop).toBe(280)
+  })
 
-    await waitFor(() => expect(screen.getByText(OLDER_PROMPT)).toBeInTheDocument())
-    expect(geo.scrollTop).toBe(230)
+  it('holds the next old turn when the earlier page replaces the first session divider', async () => {
+    // Pages arrive newest first. The first rendered row is the quiet session's
+    // end until its start arrives on the earlier page and replaces that row.
+    const newest = [
+      ...manyChatEntries(HYDRATE_TARGET - 2, 10000),
+      chatEntry({ entry_id: 'ent_after', prompt: 'Who stayed after the session?', answer: null }),
+      QUIET_SESSION[1],
+    ]
+    const older = [QUIET_SESSION[0], chatEntry({ entry_id: 'ent_older', prompt: OLDER_PROMPT })]
+    const { container } = render(<Pane nav={{ conversationId: 'cnv_1' }} loadTimeline={pagedTimeline([newest, older])} />)
+    const feed = screen.getByRole('region', { name: 'Conversation' })
+    const geo = stubGeometry(feed, { scrollHeight: 5000, clientHeight: 400, scrollTop: 0 })
+    const survivor = (await screen.findByText('Who stayed after the session?')).closest('.gm-thread__exchange')!
+    await waitFor(() => expect(geo.scrollTop).toBe(5000))
+    const oldDivider = container.querySelector('[data-boundary="end"]')!
+    expect(oldDivider.nextElementSibling).toBe(survivor)
+    vi.spyOn(survivor, 'getBoundingClientRect').mockImplementation(() => {
+      const contentTop = container.querySelector('[data-boundary="span"]') ? 340 : 160
+      return new DOMRect(0, contentTop - geo.scrollTop, 300, 100)
+    })
+    geo.scrollTop = 80
+    fireEvent.scroll(feed)
+    const readingPosition = survivor.getBoundingClientRect().top
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }), { detail: 1 })
+    await screen.findByText(OLDER_PROMPT)
+    expect(oldDivider).not.toBeInTheDocument()
+    expect(survivor.getBoundingClientRect().top).toBe(readingPosition)
+    expect(geo.scrollTop).toBe(260)
   })
 
   it('never fires the settle announcement for a switched-to conversation once an old walk resolves late', async () => {

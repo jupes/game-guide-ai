@@ -25,7 +25,7 @@ for (const pane of ['Chat', 'Canvas'] as const) {
     await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBe(0)
     const position = () => firstTurn.evaluate(el =>
       el.getBoundingClientRect().top - el.closest('[role="region"]')!.getBoundingClientRect().top)
-    const before = await position()
+    let before = await position()
 
     // Hold the real cursor response after the service has read it. Opening
     // Canvas conceals the mounted feed and gives it zero layout dimensions.
@@ -44,10 +44,23 @@ for (const pane of ['Chat', 'Canvas'] as const) {
       if (pane === 'Canvas') {
         await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
         await expect(feed).toBeHidden()
+      } else {
+        // Keep reading while the network is slow. Record the reader's chosen
+        // position after the native PageDown animation has finished.
+        await feed.focus()
+        const scrolled = feed.evaluate(el => new Promise<number>(resolve => {
+          el.addEventListener('scrollend', () => resolve(el.scrollTop), { once: true })
+        }))
+        await page.keyboard.press('PageDown')
+        expect(await scrolled).toBeGreaterThan(0)
+        before = await position()
       }
       release()
       await expect(page.getByText('Harbour log turn 0', { exact: true })).toBeAttached()
-      if (pane === 'Canvas') await chat.tap()
+      if (pane === 'Canvas') {
+        await page.setViewportSize({ width: 390, height: 844 })
+        await chat.tap()
+      }
       await expect(feed).toBeVisible()
       await expect.poll(async () => Math.abs(await position() - before)).toBeLessThan(2)
       await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()

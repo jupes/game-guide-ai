@@ -94,7 +94,7 @@ export interface GmThreadProps {
   loadingEarlier?: boolean
   /** A failed walk (§12.2). STATE-1: the thread above stays exactly as it was. */
   earlierError?: string | null
-  onLoadEarlier?: () => void
+  onLoadEarlier?: (anchor: HTMLElement | null) => void
   /** 1kg.3.5: how a divider writes its time. Defaults to the reader's locale
    * (`formatDividerTime`); tests pin a zone and a locale. */
   formatTime?: (iso: string) => string
@@ -114,6 +114,11 @@ export function GmThread({
 }: GmThreadProps): React.JSX.Element {
   const buttonRef = React.useRef<HTMLButtonElement>(null)
   const firstExchangeRef = React.useRef<HTMLDivElement>(null)
+  const nextAnchorRef = React.useRef<HTMLDivElement>(null)
+  // Prepending a session start can replace the first end divider with one
+  // span. Unknown rows without an entry ID also change keys on a prepend.
+  const anchorIndex = turns.findIndex((turn, index) =>
+    !turn.key.startsWith('unknown:') && !(index === 0 && turn.kind === 'divider' && turn.boundary === 'end'))
   // 1kg.3.7, VersionList's hand-off: a press made here, whether its walk has
   // been seen in flight (so focus moves only once that walk settles), and
   // whether the keyboard made it.
@@ -147,9 +152,9 @@ export function GmThread({
     (event: React.MouseEvent<HTMLButtonElement>) => {
       // A click made by Enter or Space counts no pointer clicks: detail is 0.
       press.current = { stage: 'pressed', byKeyboard: event.detail === 0 }
-      onLoadEarlier?.()
+      onLoadEarlier?.(anchorIndex === 0 ? firstExchangeRef.current : nextAnchorRef.current)
     },
-    [onLoadEarlier],
+    [onLoadEarlier, anchorIndex],
   )
 
   return (
@@ -163,14 +168,14 @@ export function GmThread({
             key={turn.key}
             turn={turn}
             formatTime={formatTime}
-            ref={index === 0 ? firstExchangeRef : undefined}
+            ref={index === 0 ? firstExchangeRef : index === anchorIndex ? nextAnchorRef : undefined}
           />
         ) : (
           <div
             key={turn.key}
             className="gm-thread__exchange"
             tabIndex={-1}
-            ref={index === 0 ? firstExchangeRef : undefined}
+            ref={index === 0 ? firstExchangeRef : index === anchorIndex ? nextAnchorRef : undefined}
           >
             <Narration turn={turn} />
             <Outcome turn={turn} onOpenDocument={onOpenDocument} toolLaneProps={toolLaneProps} campaignId={campaignId} mediaScope={mediaScope} />

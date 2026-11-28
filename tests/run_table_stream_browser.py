@@ -153,19 +153,24 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
     media_document = _document(world, media_campaign)
 
     # Opening the GM thread loads a full page. Four earlier turns remain for
-    # the real cursor request made while the person is reading Chat or Canvas.
+    # the real cursor request. Paragraphs rewrap when a phone rotates in Canvas.
     with world.db.transaction() as unit:
         history = PostgresConversationStore().create(
             unit, campaign_id=media_campaign, owner_id=media_owner, started_mode="gm", title="Harbour log",
         )
         timeline = PostgresTimelineStore()
         start = datetime.now(UTC) - timedelta(days=1)
+        reply = (
+            "The ferry reached the harbour before sunset. The crew tied up near the lighthouse "
+            "while the shipwright inspected the rudder. By morning, the ferry was ready for "
+            "its next crossing and the passengers could board."
+        )
         for number in range(TIMELINE_PAGE_MAX_ITEMS + 4):
             moment = start + timedelta(seconds=number)
             timeline.append(unit, history.id, {
                 "schema_version": 1, "entry_kind": "chat", "entry_id": new_entry_id(),
                 "created_at": moment.isoformat(), "mode": "gm", "prompt": f"Harbour log turn {number}",
-                "answer": {"created_at": moment.isoformat(), "text": "The ferry reached port.", "sources": [],
+                "answer": {"created_at": moment.isoformat(), "text": reply, "sources": [],
                            "answerable": False},
             }, moment, owner_id=media_owner)
 

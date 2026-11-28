@@ -82,6 +82,11 @@ function distanceFromBottom(el: HTMLElement): number {
   return el.scrollHeight - el.clientHeight - el.scrollTop
 }
 
+function historyOffset(feed: HTMLElement, turn: HTMLElement | null): number {
+  // A page made entirely of opaque placeholders may have no stable turn.
+  return turn ? feed.scrollTop + turn.getBoundingClientRect().top - feed.getBoundingClientRect().top : feed.scrollHeight
+}
+
 // ── File attachments (swe1.6) ────────────────────────────────────────────────
 
 export type UploadAttachmentFn = (conversationId: string, file: File) => Promise<UploadAttachmentResult>
@@ -581,18 +586,14 @@ function ChatPaneBody({
   const followingLatest = React.useRef(true)
   const lastFollowTop = React.useRef<number | null>(null)
 
-  // Load earlier (1kg.3.6): the feed's height just before a press, captured
-  // synchronously in the click handler — before React has re-rendered for
-  // either the loading state or the prepended turns. The layout effect below
-  // turns that into a scrollTop adjustment once the older turns land, so the
-  // content the reader was looking at holds still while the thread above it
-  // grows. `null` once consumed. It is kept with the conversation it was
-  // measured in, and the layout effect consumes it on a switch too, so a
-  // press that was still pending, or had failed, can never move a different
-  // conversation's feed (1kg.3.8 L2: a reset in a passive effect ran after the
-  // switch commit's layout effect had already applied it).
+  // Measure the first existing turn before pagination starts. On a rotating
+  // phone, the rest of the transcript can rewrap while Canvas is open.
   const earlierScrollAdjustRef = React.useRef<{
-    conversationId: string | null; height: number; ready: boolean
+    conversationId: string | null
+    turn: HTMLElement | null
+    offset: number
+    readerTop: number
+    ready: boolean
   } | null>(null)
   // How many stored entries were drawn when Load earlier was pressed, so the
   // settle announcement can tell a walk that found turns from one that found
@@ -613,7 +614,11 @@ function ChatPaneBody({
     // new page; keep the adjustment until the conversation is visible again.
     if (!before?.ready || feed.clientHeight === 0) return
     earlierScrollAdjustRef.current = null
-    feed.scrollTop += feed.scrollHeight - before.height
+    if (before.turn === null || feed.contains(before.turn)) {
+      // Set the absolute target so a browser that already anchored the old
+      // turn doesn't compensate for the same inserted page a second time.
+      feed.scrollTop = before.readerTop + historyOffset(feed, before.turn) - before.offset
+    }
   }, [])
   React.useLayoutEffect(() => {
     const before = earlierScrollAdjustRef.current
@@ -629,9 +634,13 @@ function ChatPaneBody({
 
   const { loadEarlier } = timeline
   const itemCount = timeline.items.length
-  const handleLoadEarlier = React.useCallback(() => {
+  const handleLoadEarlier = React.useCallback((turn: HTMLElement | null) => {
     const feed = feedRef.current
-    if (feed) earlierScrollAdjustRef.current = { conversationId, height: feed.scrollHeight, ready: false }
+    if (feed) {
+      earlierScrollAdjustRef.current = {
+        conversationId, turn, offset: historyOffset(feed, turn), readerTop: feed.scrollTop, ready: false,
+      }
+    }
     itemsAtPressRef.current = itemCount
     // agent-forge-harness-ekf / agent-forge-harness-4oz: the same single
     // announcer, not a live region of GmThread's own (STATE-7 rations this
@@ -678,6 +687,8 @@ function ChatPaneBody({
   const handleFeedScroll = React.useCallback(() => {
     const feed = feedRef.current
     if (!feed || feed.clientHeight === 0) return
+    const earlier = earlierScrollAdjustRef.current
+    if (earlier && !earlier.ready) earlier.readerTop = feed.scrollTop
     // An image may have grown since our last write. At the same offset the
     // reader hasn't moved; let the resize observer follow the new bottom.
     if (followingLatest.current && feed.scrollTop === lastFollowTop.current) return
