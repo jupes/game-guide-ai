@@ -402,7 +402,7 @@ test('a GM attaches and links images, stops sharing in their viewer, and reopens
   await page.reload()
   if (hasTouch) await switchToChat.click()
   // The appended card is a portrait of the same asset, with the existing map above it.
-  const portraitPreview = expand.last()
+  const portraitPreview = page.getByRole('button', { name: 'Expand image', description: /^Portrait\b/ })
   await portraitPreview.press('Enter')
   const portraitViewer = page.getByRole('dialog', { name: 'Portrait', exact: true })
   await stopFromImage(page, portraitViewer, campaign, origin, { touch: hasTouch, keyboard: true })
