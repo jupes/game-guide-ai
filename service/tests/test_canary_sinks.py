@@ -350,7 +350,7 @@ def test_install_metrics_sets_and_restores_app_state(canary_world: CanaryWorld) 
     request = Request({"type": "http", "app": app})
     with LeakCapture(canary_world) as capture:
         sink = capture.install_metrics(app)
-        assert get_metrics_sink(request) is sink
+        assert asyncio.run(get_metrics_sink(request)) is sink
         capture.assert_clean()
     assert not hasattr(app.state, "metrics_sink")
 

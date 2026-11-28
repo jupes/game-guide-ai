@@ -576,7 +576,9 @@ def get_timeline_database() -> Database | None:
     return _state.get("db") if "timeline" in _state else None
 
 
-def get_metrics_sink(request: Request) -> MetricsSink:
+async def get_metrics_sink(request: Request) -> MetricsSink:
+    # A sync dependency hands this Request, including its parsed body, to a worker thread.
+    # This app-state lookup needs no worker and can release the request on the event loop.
     return getattr(request.app.state, "metrics_sink", NoopMetricsSink())
 
 
@@ -836,7 +838,7 @@ async def capture_chat_metrics(request: Request, call_next):
 
     started_at = time.perf_counter()
     response = await call_next(request)
-    sink = get_metrics_sink(request)
+    sink = await get_metrics_sink(request)
     labels = MetricLabels(route_template="/chat")
     record_safely(
         sink,
