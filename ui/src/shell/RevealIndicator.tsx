@@ -182,7 +182,7 @@ function IndicatorBody({ projections, unknown, fallbackFocus, audio, imageOpen }
 
       <button
         type="button"
-        className="reveal-indicator__button reveal-indicator__button--stop"
+        className="reveal-indicator__button reveal-indicator__button--stop reveal-indicator__stop-all"
         onClick={() => {
           reveals.stop(STOP_ALL, REVEAL_COPY.everything)
           void audio?.playback?.stop(null)

@@ -474,11 +474,13 @@ describe('ChatPane (GM) — Load earlier (1kg.3.6)', () => {
   it.each(['pending', 'failed'] as const)(
     'never moves a switched-to conversation’s scroll position after a %s press (1kg.3.8 L2)',
     async (outcome) => {
+      let finishEarlier!: (result: TimelinePageResult) => void
+      const earlier = new Promise<TimelinePageResult>((resolve) => { finishEarlier = resolve })
       const loadA: LoadTimelinePageFn = async (conversationId, cursor) => {
         if (cursor === null) {
           return { kind: 'ok', page: { conversation_id: conversationId, items: manyChatEntries(HYDRATE_TARGET, 9900), next_cursor: 'p1' } }
         }
-        return outcome === 'failed' ? { kind: 'error', message: 'Message history unavailable (503).' } : new Promise(() => {})
+        return outcome === 'failed' ? { kind: 'error', message: 'Message history unavailable (503).' } : earlier
       }
       const loadB = pagedTimeline([[chatEntry({ entry_id: 'ent_b_scroll', prompt: 'A question about cnv_b' })]])
       const { container, rerender } = render(<Pane nav={{ conversationId: 'cnv_a' }} loadTimeline={loadA} />)
@@ -493,9 +495,21 @@ describe('ChatPane (GM) — Load earlier (1kg.3.6)', () => {
       if (outcome === 'failed') await screen.findByText('Message history unavailable (503).')
       // cnv_b's thread is shorter than cnv_a's was when the press measured it.
       geo.scrollHeight = 800
+      const scrollWrites = vi.spyOn(feed, 'scrollTop', 'set')
       rerender(<Pane nav={{ conversationId: 'cnv_b' }} loadTimeline={loadB} />)
       await screen.findByText('A question about cnv_b')
 
+      // Every write while B opens must use its own newest position; a stale
+      // prepend from A would move by B's height minus A's captured height.
+      expect(geo.scrollTop).toBe(800)
+      expect(scrollWrites.mock.calls.every(([top]) => top === 800)).toBe(true)
+
+      geo.scrollTop = 30
+      fireEvent.scroll(feed)
+      await act(async () => {
+        finishEarlier({ kind: 'ok', page: { conversation_id: 'cnv_a', items: [chatEntry()], next_cursor: null } })
+        await earlier
+      })
       expect(geo.scrollTop).toBe(30)
     },
   )

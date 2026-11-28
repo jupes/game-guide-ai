@@ -244,6 +244,15 @@ same conversation. Each phone profile also deletes a separate live campaign
 from its GM workspace. A seated player's phone and the shared screen on the
 other service must clear their projections. The GM retries on that service,
 then verifies that the campaign and its thread stay unavailable after reload.
+
+With a document open and a reveal live, both phone profiles exercise the GM
+conversation at 667 × 375 and 844 × 390. The GM scrolls back to a map, opens
+its document action, keeps a draft through Chat and Canvas, and stops sharing.
+The second service verifies that the table cleared. Chromium scrolls with a
+touch gesture. The iPhone WebKit profile uses keyboard scrolling and touch
+activation. A 320 × 568 portrait case checks reading space and access to the
+composer, table address and Stop.
+
 The runner stops both services and removes its temporary
 data. Playwright writes failure traces to
 `ui/e2e-results/table-stream-chromium` or `ui/e2e-results/table-stream-webkit`.

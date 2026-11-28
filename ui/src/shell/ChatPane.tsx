@@ -578,6 +578,7 @@ function ChatPaneBody({
     [setChatRegion],
   )
   const [atBottom, setAtBottom] = React.useState(true)
+  const followingLatest = React.useRef(true)
 
   // Load earlier (1kg.3.6): the feed's height just before a press, captured
   // synchronously in the click handler — before React has re-rendered for
@@ -644,28 +645,44 @@ function ChatPaneBody({
   const scrollToLatest = React.useCallback(() => {
     const feed = feedRef.current
     if (!feed) return
+    followingLatest.current = true
     feed.scrollTop = feed.scrollHeight
     setAtBottom(true)
   }, [])
 
+  // Opening a thread starts at its newest turn. Switching between Chat and
+  // Canvas leaves this choice alone because it keeps the same conversation.
+  React.useLayoutEffect(scrollToLatest, [conversationId, scrollToLatest])
+
   const handleFeedScroll = React.useCallback(() => {
     const feed = feedRef.current
-    if (!feed) return
-    setAtBottom(distanceFromBottom(feed) <= AT_BOTTOM_THRESHOLD_PX)
+    if (!feed || feed.clientHeight === 0) return
+    followingLatest.current = distanceFromBottom(feed) <= AT_BOTTOM_THRESHOLD_PX
+    setAtBottom(followingLatest.current)
+  }, [])
+
+  // A recalled thread can finish loading behind Canvas; its images can also gain
+  // height after the turn arrives. Follow the newest message when layout settles
+  // only if the reader has not scrolled back into the conversation.
+  React.useEffect(() => {
+    const feed = feedRef.current
+    if (!feed || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (followingLatest.current && feed.clientHeight > 0) feed.scrollTop = feed.scrollHeight
+    })
+    observer.observe(feed)
+    if (feed.firstElementChild) observer.observe(feed.firstElementChild)
+    return () => observer.disconnect()
   }, [])
 
   // Follow new content only when the reader is already at the bottom. Keyed on
   // exchanges (new turn, or a pending turn resolving into a longer answer) and
   // on the scope, so opening a conversation lands at its newest message.
   React.useEffect(() => {
-    if (!atBottom) return
+    if (!followingLatest.current) return
     const feed = feedRef.current
     if (!feed) return
     feed.scrollTop = feed.scrollHeight
-    // `atBottom` is intentionally NOT a dependency: this must run when the
-    // content changes, not when the flag flips. Including it would re-scroll
-    // the instant a reader scrolled back down, before new content arrived.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchanges, conversationId, timeline.items, tools.work])
 
   const sendText = React.useCallback((trimmed: string) => {
@@ -977,71 +994,73 @@ function ChatPaneBody({
         {arrival}
       </p>
 
-      {/* Jump-to-latest — only while the reader has scrolled away (pp6q.1.3).
-          A real <button> rather than a floating decoration so it is keyboard
-          reachable and announced, like the ChatGPT/Claude equivalent. */}
-      {!atBottom && threadLength > 0 && (
-        <div className="chat-pane__jump">
-          <button
-            type="button"
-            className="chat-pane__jump-button"
-            onClick={scrollToLatest}
-          >
-            <span className="material-symbols-rounded" aria-hidden="true">arrow_downward</span>
-            Jump to latest
-          </button>
-        </div>
-      )}
+      <div className="chat-pane__utilities">
+        {/* Jump-to-latest — only while the reader has scrolled away (pp6q.1.3).
+            A real <button> rather than a floating decoration so it is keyboard
+            reachable and announced, like the ChatGPT/Claude equivalent. */}
+        {!atBottom && threadLength > 0 && (
+          <div className="chat-pane__jump">
+            <button
+              type="button"
+              className="chat-pane__jump-button"
+              onClick={scrollToLatest}
+            >
+              <span className="material-symbols-rounded" aria-hidden="true">arrow_downward</span>
+              Jump to latest
+            </button>
+          </div>
+        )}
 
-      {/* Attachments — files attached to this conversation (swe1.6) */}
-      {attachments.length > 0 && (
-        <div className="chat-pane__attachments">
-          {attachments.map((a) => (
-            <Chip key={a.id} type="assist" icon="description" label={a.filename} />
-          ))}
-        </div>
-      )}
-      {attachmentError && <ChatMessage role="system">{attachmentError}</ChatMessage>}
+        {/* Attachments — files attached to this conversation (swe1.6) */}
+        {attachments.length > 0 && (
+          <div className="chat-pane__attachments">
+            {attachments.map((a) => (
+              <Chip key={a.id} type="assist" icon="description" label={a.filename} />
+            ))}
+          </div>
+        )}
+        {attachmentError && <ChatMessage role="system">{attachmentError}</ChatMessage>}
 
-      {/* Toolbar: export button */}
-      <div className="chat-pane__toolbar">
-        {showTools && campaignId && scope && selectedId === conversationId && <ThreadImageAttachment
-          key={conversationId ?? scope.key} campaignId={campaignId} triggerRef={imageTrigger} onOpenChange={onComposerDialogChange}
-          getThread={() => conversationId ? Promise.resolve(conversationId) : ensureThread()}
-          onAttached={(thread, entry) => {
-            if (!isCurrentScope(scope.key) || currentSelection.current !== selectionAtSend) return
-            if (conversationId === null) {
-              drafts.moveToThread(thread)
-              setConversationId(thread)
-            }
-            addAttachment(entry, thread)
-            setArrival(entry.use === 'map' ? 'Map added to the GM thread.' : 'Portrait added to the GM thread.')
-          }}
-        />}
-        <IconButton
-          icon="download"
-          ariaLabel="Export chat"
-          onClick={() => exportChat(gm ? [...exchangesForExport(timeline.items), ...exchanges] : exchanges)}
-        />
+        {/* Toolbar: export button */}
+        <div className="chat-pane__toolbar">
+          {showTools && campaignId && scope && selectedId === conversationId && <ThreadImageAttachment
+            key={conversationId ?? scope.key} campaignId={campaignId} triggerRef={imageTrigger} onOpenChange={onComposerDialogChange}
+            getThread={() => conversationId ? Promise.resolve(conversationId) : ensureThread()}
+            onAttached={(thread, entry) => {
+              if (!isCurrentScope(scope.key) || currentSelection.current !== selectionAtSend) return
+              if (conversationId === null) {
+                drafts.moveToThread(thread)
+                setConversationId(thread)
+              }
+              addAttachment(entry, thread)
+              setArrival(entry.use === 'map' ? 'Map added to the GM thread.' : 'Portrait added to the GM thread.')
+            }}
+          />}
+          <IconButton
+            icon="download"
+            ariaLabel="Export chat"
+            onClick={() => exportChat(gm ? [...exchangesForExport(timeline.items), ...exchanges] : exchanges)}
+          />
+        </div>
+
+        {/* Composer */}
+        {/* agent-forge-harness-764 × agent-forge-harness-4oz: the over-length
+            counter is visible text and the field's accessible description
+            (`aria-describedby`, beside `aria-invalid`), NOT a `role="status"`
+            node. The single `.chat-pane__arrival` node above is this pane's one
+            live region; a second one mounted together with its text is the shape
+            4oz removed (and would not be reliably announced anyway).
+
+            agent-forge-harness-8tt: crossing the bound IS announced, but through
+            that same node (see the `wasOverLengthRef` effect above), never
+            through this counter — this paragraph stays conditionally rendered,
+            exactly as before, and is never itself a live region. */}
+        {!showTools && overLength && (
+          <p id={counterId} className="chat-pane__composer-message">
+            {chatPromptCounterMessage(draftLength)}
+          </p>
+        )}
       </div>
-
-      {/* Composer */}
-      {/* agent-forge-harness-764 × agent-forge-harness-4oz: the over-length
-          counter is visible text and the field's accessible description
-          (`aria-describedby`, beside `aria-invalid`), NOT a `role="status"`
-          node. The single `.chat-pane__arrival` node above is this pane's one
-          live region; a second one mounted together with its text is the shape
-          4oz removed (and would not be reliably announced anyway).
-
-          agent-forge-harness-8tt: crossing the bound IS announced, but through
-          that same node (see the `wasOverLengthRef` effect above), never
-          through this counter — this paragraph stays conditionally rendered,
-          exactly as before, and is never itself a live region. */}
-      {!showTools && overLength && (
-        <p id={counterId} className="chat-pane__composer-message">
-          {chatPromptCounterMessage(draftLength)}
-        </p>
-      )}
       {showTools ? (
         <ToolComposer
           key={conversationId ?? scope?.key ?? 'new'}

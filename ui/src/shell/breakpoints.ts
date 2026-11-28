@@ -68,3 +68,17 @@ const serverLayout = (): ShellLayout => 'wide'
 export function useShellLayout(): ShellLayout {
   return React.useSyncExternalStore(subscribe, readLayout, serverLayout)
 }
+
+/** A landscape phone can have the medium navigation rail but still need one
+ * combined live indicator to leave room for the conversation. */
+const SHORT_LANDSCAPE = '(height <= 460px) and (orientation: landscape)'
+function subscribeShortLandscape(changed: () => void): () => void {
+  if (!hasMatchMedia()) return () => {}
+  const media = window.matchMedia(SHORT_LANDSCAPE)
+  media.addEventListener('change', changed)
+  return () => media.removeEventListener('change', changed)
+}
+const shortLandscape = () => hasMatchMedia() && window.matchMedia(SHORT_LANDSCAPE).matches
+export function useShortLandscape(): boolean {
+  return React.useSyncExternalStore(subscribeShortLandscape, shortLandscape, () => false)
+}

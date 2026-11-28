@@ -136,6 +136,13 @@ should still be there when the original account is confirmed.
 To finish sharing with the other people at the table, use **Stop** or **End**
 and wait for confirmation before signing out of the GM account.
 
+On each physical phone, open a document while a reveal is live, turn the phone
+sideways and switch to Chat. Swipe back to an earlier map and open its document
+action. Type a draft with the system keyboard, dismiss the keyboard, and switch
+to Canvas and back. Check that the draft and reading position survive. Open
+Share table, scan the entire QR code from the other phone, then tap Stop and
+confirm the reveal clears from the other screen.
+
 | Check | Pass evidence |
 | --- | --- |
 | Distribution | Fresh Safari on an actual iPhone and Chrome on an actual Android phone can open the same QR or URL, complete sign-in, join, and use the browser and optional installed modes. Verify on Wi-Fi and cellular. |

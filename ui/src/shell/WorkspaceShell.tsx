@@ -61,7 +61,7 @@ import { RevealSheetHost } from '../gm/RevealSheetHost'
 import { AppHeader } from './AppHeader'
 import { DialogTableStop } from './DialogTableStop'
 import { CuePlaybackProvider } from './cuePlayback'
-import { useShellLayout, type ShellLayout } from './breakpoints'
+import { useShellLayout, useShortLandscape, type ShellLayout } from './breakpoints'
 import { canvasShown, CanvasProvider, useCanvasActions, useCanvasState, useWorkbenchActive } from './canvasContext'
 import { CampaignLibraryPanel } from './CampaignLibraryPanel'
 import { useCampaign } from './campaignContext'
@@ -140,6 +140,7 @@ interface WorkspaceShellBodyProps {
 
 function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: WorkspaceShellBodyProps): React.JSX.Element {
   const layout = useShellLayout()
+  const shortLandscape = useShortLandscape()
   const workbench = useWorkbenchActive()
   const campaign = useCampaign()
   const { isCurrentScope } = campaign
@@ -157,6 +158,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   const presentation: NavPresentation = NAV_PRESENTATION[layout][shown ? 'canvas' : 'plain']
   const hasDrawer = presentation !== 'sidebar'
   const single = layout !== 'wide'
+  const compactLive = layout === 'narrow' || (layout === 'medium' && shortLandscape)
   const settingsInDrawer = SETTINGS_HOME[layout] === 'drawer'
   // The reveal sheet is modal too (1kg.7.3): the chrome and the body go `inert` while it is open for the open document.
   const sheetOpen = useRevealSheetOpen()
@@ -352,7 +354,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
         <div className="workspace-shell__chrome-part" inert={drawerOpen || modal}>
           <TopBar navToggle={navToggle} />
         </div>
-        <AppHeader showSettings={!settingsInDrawer} inert={drawerOpen || modal} compactLive={layout === 'narrow'}
+        <AppHeader showSettings={!settingsInDrawer} inert={drawerOpen || modal} compactLive={compactLive}
           imageViewer={otherModal || drawerOpen ? null : imageViewer} />
         {workbench && (
           <div className="workspace-shell__chrome-part workspace-shell__session" inert={drawerOpen || modal}>

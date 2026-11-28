@@ -106,7 +106,7 @@ export function AudioLiveStrip({
       </div>
 
       {/* AUDIO-9, AUDIO-17, X-3: never disabled, in any state. */}
-      <Button variant="text" size="small" icon="stop_circle" onClick={onStopAll}>
+      <Button variant="text" size="small" icon="stop_circle" className="gm-audio-strip__stop-all" onClick={onStopAll}>
         Stop all
       </Button>
 

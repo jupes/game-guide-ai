@@ -244,51 +244,52 @@ export function ToolComposer({
 
   return (
     <div className={['gm-composer', className].filter(Boolean).join(' ')} ref={rootRef}>
-      <ToolRail
-        pins={pins}
-        availability={availability}
-        onArm={arm}
-        onCustomise={() => changeCustomising(true)}
-        campaignSelected={campaignSelected}
-        onChooseCampaign={onChooseCampaign}
-        capabilitiesFailed={capabilitiesFailed}
-        onRetryCapabilities={onRetryCapabilities}
-        {...(hint === undefined ? {} : { hint })}
-      />
-
-      {menu.open && (
-        <SlashMenu
-          id={menu.listboxId}
-          token={menu.token}
-          options={menu.options}
+      <div className="gm-composer__tools">
+        <ToolRail
+          pins={pins}
           availability={availability}
-          activeIndex={menu.activeIndex}
-          optionId={menu.optionId}
-          onPick={menu.pick}
-          onHover={menu.setActiveIndex}
-          className="gm-composer__menu"
+          onArm={arm}
+          onCustomise={() => changeCustomising(true)}
+          campaignSelected={campaignSelected}
+          onChooseCampaign={onChooseCampaign}
+          capabilitiesFailed={capabilitiesFailed}
+          onRetryCapabilities={onRetryCapabilities}
+          {...(hint === undefined ? {} : { hint })}
         />
-      )}
 
-      {/* RAIL-3: status text, not a control. It never offers to run anything —
-          pressing Enter is what runs a tool. */}
-      {armed && (
-        <div className="gm-composer__armed" role="status">
-          <span className="material-symbols-rounded gm-composer__armed-icon" aria-hidden="true">
-            {armed.icon}
-          </span>
-          <span className="gm-composer__armed-label">{armed.label}</span>
-          <span className="gm-composer__armed-blurb">{armed.blurb}</span>
-          <span className="gm-composer__armed-hint">{ARMED_HINT}</span>
-        </div>
-      )}
+        {menu.open && (
+          <SlashMenu
+            id={menu.listboxId}
+            token={menu.token}
+            options={menu.options}
+            availability={availability}
+            activeIndex={menu.activeIndex}
+            optionId={menu.optionId}
+            onPick={menu.pick}
+            onHover={menu.setActiveIndex}
+            className="gm-composer__menu"
+          />
+        )}
 
-      {message && (
-        <p className="gm-composer__message" id={messageId} role={plainOverLength ? undefined : 'status'}>
-          {message}
-        </p>
-      )}
+        {/* RAIL-3: status text, not a control. It never offers to run anything —
+            pressing Enter is what runs a tool. */}
+        {armed && (
+          <div className="gm-composer__armed" role="status">
+            <span className="material-symbols-rounded gm-composer__armed-icon" aria-hidden="true">
+              {armed.icon}
+            </span>
+            <span className="gm-composer__armed-label">{armed.label}</span>
+            <span className="gm-composer__armed-blurb">{armed.blurb}</span>
+            <span className="gm-composer__armed-hint">{ARMED_HINT}</span>
+          </div>
+        )}
 
+        {message && (
+          <p className="gm-composer__message" id={messageId} role={plainOverLength ? undefined : 'status'}>
+            {message}
+          </p>
+        )}
+      </div>
       <div className="gm-composer__row">
         {attachmentControl}
         {/* The composer IS a combobox — it has had `aria-autocomplete="list"`,
