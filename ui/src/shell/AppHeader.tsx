@@ -40,6 +40,54 @@ export interface AppHeaderProps {
   imageViewer?: HTMLElement | null
 }
 
+interface HeaderLiveProps {
+  compactLive: boolean
+  imageViewer: HTMLElement | null
+  fallbackFocus: () => void
+}
+
+// LAYOUT-6: take the actual focus snapshot before React removes a split or combined control.
+// Remembering the last focus event would also move focus after a user had deliberately blurred it.
+class HeaderLiveControls extends React.Component<HeaderLiveProps, object, Element | null> {
+  private readonly group = React.createRef<HTMLDivElement>()
+  private replacingFocus = false
+
+  getSnapshotBeforeUpdate(previous: HeaderLiveProps): Element | null {
+    if (previous.compactLive === this.props.compactLive || previous.imageViewer || this.props.imageViewer) return null
+    const active = this.group.current?.ownerDocument.activeElement ?? null
+    this.replacingFocus = active !== null && this.group.current?.contains(active) === true
+    return this.replacingFocus ? active : null
+  }
+
+  componentDidUpdate(_previous: HeaderLiveProps, _state: object, before: Element | null): void {
+    this.replacingFocus = false
+    const document = this.group.current?.ownerDocument
+    if (!before || before.isConnected || !document || document.activeElement !== document.body) return
+    if (before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
+      const replacement = this.group.current?.querySelector<HTMLButtonElement>(
+        this.props.compactLive ? '.reveal-indicator__stop-all' : '.gm-audio-strip__stop-all',
+      )
+      if (replacement) {
+        replacement.focus({ preventScroll: true })
+        return
+      }
+    }
+    this.props.fallbackFocus()
+  }
+
+  private handleIndicatorRemoval = (): void => {
+    if (!this.replacingFocus) this.props.fallbackFocus()
+  }
+
+  render(): React.JSX.Element {
+    const { compactLive, imageViewer, fallbackFocus } = this.props
+    return <div ref={this.group} className="app-header__live" onClick={imageViewer ? fallbackFocus : undefined}>
+      <RevealIndicator fallbackFocus={this.handleIndicatorRemoval} compactLive={compactLive} imageOpen={imageViewer !== null} />
+      {!compactLive && !imageViewer && <LiveCueControls />}
+    </div>
+  }
+}
+
 export function AppHeader({ showSettings = true, inert = false, compactLive = false, imageViewer = null }: AppHeaderProps): React.JSX.Element {
   const { mode } = useAppNav()
   const switchChannel = useChannelSwitch()
@@ -74,10 +122,7 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
         </div>
       </div>
 
-      <div className="app-header__live" onClick={imageViewer ? afterLiveControl : undefined}>
-        <RevealIndicator fallbackFocus={afterLiveControl} compactLive={compactLive} imageOpen={imageViewer !== null} />
-        {!compactLive && !imageViewer && <LiveCueControls />}
-      </div>
+      <HeaderLiveControls compactLive={compactLive} imageViewer={imageViewer} fallbackFocus={afterLiveControl} />
 
       {showSettings && (
         <div className="app-header__controls" inert={inert}>
