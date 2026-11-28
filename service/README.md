@@ -223,6 +223,11 @@ fails CI if either front end is missing one; see also the proxy invariant in
 | `RAG_TRACING` | `0` | Send bounded service and browser metrics to Langfuse with `LANGFUSE_*` credentials. Provider-attempt accounting runs independently. |
 | `RAG_TRACE_FULL_CONTENT` | `0` | Allow full graph spans for synthetic data in the local answer eval. Requires `RAG_TRACING=1`, the eval's Langfuse client and an absent `K_SERVICE`. |
 
+Unset the retired LangChain V1 variables `LANGCHAIN_TRACING` and `LANGCHAIN_HANDLER`.
+The SDK rejects its V1 configuration when a private call disables V2 tracing. When embedding
+the service in Python, leave LangChain's process-wide console debugging off. Use the local
+answer-eval switch above to inspect synthetic graph inputs and outputs.
+
 ## Tests
 
 Pure unit + endpoint tests (retriever, LLM, and store are faked — no DB or network), in

@@ -5,11 +5,13 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from langchain_core.globals import get_debug, set_debug
 from langchain_core.runnables import RunnableLambda
 from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.tracers.context import collect_runs, tracing_v2_callback_var
 from langsmith import get_tracing_context, tracing_context
 
+from service.rag import RagService
 from service.tracing import (
     build_trace_config,
     local_evaluation_tracing,
@@ -135,3 +137,25 @@ def test_callback_initialization_warning_contains_no_exception_data(monkeypatch,
         assert "callbacks" not in build_trace_config(model="m", mode="gm", version="v1")
     assert "unavailable" in caplog.text
     assert "synthetic private setting" not in caplog.text
+
+
+def test_global_debug_refuses_before_compiling_a_private_chat(monkeypatch, caplog, capsys):
+    monkeypatch.setenv("K_SERVICE", "example")
+    monkeypatch.setenv("RAG_TRACING", "1")
+    monkeypatch.setenv("RAG_TRACE_FULL_CONTENT", "1")
+    service = RagService(retriever=object())
+    monkeypatch.setattr(service, "_compiled_graph", lambda: pytest.fail("Private graph compiled"))
+    prompt = "synthetic private chat"
+    previous = get_debug()
+    try:
+        set_debug(True)
+        with tracing_context(enabled="local"):
+            with pytest.raises(RuntimeError, match=r"set_debug\(False\)"):
+                service.answer(prompt)
+            assert get_tracing_context()["enabled"] == "local"
+        assert get_debug() is True
+        assert "Disable LangChain process-wide debug" in caplog.text
+        out, err = capsys.readouterr()
+        assert prompt not in caplog.text + out + err
+    finally:
+        set_debug(previous)

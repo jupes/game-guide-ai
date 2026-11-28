@@ -34,9 +34,17 @@ def local_evaluation_tracing(*, has_score_client: bool) -> Iterator[None]:
 @contextmanager
 def private_model_tracing() -> Iterator[None]:
     """Detach inherited SDK recorders while preserving turn metering and other contexts."""
+    from langchain_core.globals import get_debug
     from langchain_core.runnables.config import var_child_runnable_config
     from langchain_core.tracers.context import run_collector_var, tracing_v2_callback_var
     from langsmith import tracing_context
+
+    # LangChain adds a console callback to every run in process-wide debug mode.
+    # It cannot be disabled inside a single request without affecting other callers.
+    if get_debug():
+        message = "Disable LangChain process-wide debug with set_debug(False) before model calls."
+        logger.error(message)
+        raise RuntimeError(message)
 
     with tracing_context(enabled=False, parent=False):
         callbacks = var_child_runnable_config.set(None)
