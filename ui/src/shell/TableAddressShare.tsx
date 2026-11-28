@@ -93,7 +93,9 @@ function AddressDisclosure({ address, announce }: ShareProps) {
     <Button variant="outlined" icon="share" ref={trigger} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
       Share table
     </Button>
-    <div id={panelId} hidden={!open}>{open && <AddressActions address={address} announce={announce} />}</div>
+    <div className="table-address-share__panel" id={panelId} hidden={!open}>
+      {open && <AddressActions address={address} announce={announce} />}
+    </div>
   </div>
 }
 

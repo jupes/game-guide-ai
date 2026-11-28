@@ -99,3 +99,45 @@
   block-size: auto;
   forced-color-adjust: none;
 }
+
+/* At wide widths, show the address beside the session controls. Keep the
+   disclosure's scrolling inside its panel so typing or scanning leaves both
+   live Stops in reach. Very short landscape already has its own header column. */
+@media (height > 460px) {
+  .workspace-shell[data-layout='wide'] .workspace-shell__session:has(.table-address-share__contents) {
+    --table-share-height: clamp(156px, 30dvh, 300px);
+    max-block-size: 48dvh;
+
+    .session-control__group {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 3.5fr);
+      gap: var(--aether-space-2);
+    }
+
+    .table-address-share { display: contents; }
+    .table-address-share > .aether-btn { position: static; justify-self: start; }
+    .table-address-share__panel {
+      grid-area: 1 / 3 / span 2;
+      max-block-size: var(--table-share-height);
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+
+    .table-address-share__contents {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      max-inline-size: none;
+      margin: 0;
+    }
+    .table-address-share__actions { flex-direction: column; }
+    .table-address-share__field textarea {
+      max-block-size: calc(2lh + 2 * var(--aether-space-2) + 2px);
+    }
+    .table-address-share__result { grid-column: 1 / -1; }
+    .table-address-share__contents:has(.table-address-share__qr:not([hidden])) {
+      grid-template-columns: minmax(0, 1fr) auto min(256px, calc(var(--table-share-height) - 2 * var(--aether-space-3) - 2px));
+      .table-address-share__result { grid-area: 1 / 3; }
+      .table-address-share__qr svg { inline-size: 100%; }
+    }
+  }
+}
