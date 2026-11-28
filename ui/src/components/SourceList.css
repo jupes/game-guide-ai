@@ -1,0 +1,5 @@
+.sources > summary {
+  min-block-size: var(--aether-touch-min);
+  align-content: center;
+  cursor: pointer;
+}
