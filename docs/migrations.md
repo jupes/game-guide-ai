@@ -408,6 +408,39 @@ transaction. A later pass can pick them up. Currently authorized screens stay
 connected. The upload worker separately retries media deletion through the
 durable asset outbox and handles uploads stuck in processing.
 
+### Temporary attachment uploads
+
+Migration 0035 records new temporary reservations made by document portraits,
+GM thread images and audio cues. The grace period is **24 hours from the moment
+the upload becomes ready**. This gives a GM time to return to an interrupted
+save. Saving the image or cue clears the expiry in the same transaction.
+Its bytes continue to count toward storage. A saved document version keeps
+its portrait when the GM replaces the current one. Live reveals use the
+saved version.
+
+A failed temporary upload immediately releases its byte reservation. The GM
+can discard its failure details and image description immediately, or inspect
+them for 24 hours from failure before automatic cleanup.
+
+The expiry job checks the reservation again under lock. On expiry it releases
+the quota and queues deletion of the original and derivatives. The existing
+media job runner retries byte deletion. Request-driven job processing means
+an idle installation can process a due reservation later than its deadline.
+Operators can preview or apply a bounded batch using the configured database.
+
+```sh
+python -m service.attachment_cleanup --dry-run --limit 100
+python -m service.attachment_cleanup --apply --limit 100
+```
+
+Each invocation reports one count. Apply processes at most 1,000 candidates
+and can be repeated after an interruption. The command can run without bucket
+access. The media worker needs its usual object-store access to drain the
+outbox. Ordinary asset creation and all uploads that predate 0035 remain
+retained. During a rolling update the database recognizes a ready transition
+or a saved reference from the preceding application revision. Older workers
+leave the new expiry job for a revision that supports it.
+
 ## 6. Running the database-backed tests
 
 ```bash

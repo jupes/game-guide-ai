@@ -48,6 +48,8 @@ test('only the owning GM can load a private image, and deletion revokes it on bo
     })
     expect(uploaded.status(), await uploaded.text()).toBe(200)
     expect(await uploaded.json()).toMatchObject({ state: 'ready', width: 8, height: 8 })
+    const staleDiscard = await context.request.delete(original + '/attachment-intent', { headers: { Origin: readOrigin } })
+    expect(staleDiscard.status()).toBe(204)
 
     const image = await page.goto(thumbnail)
     expect(image?.status()).toBe(200)
@@ -76,6 +78,40 @@ test('only the owning GM can load a private image, and deletion revokes it on bo
     }
   })
 
+test('a GM discards a rejected upload and reopens a fresh image form', async ({ context, page }) => {
+  const origin = fixture('PLAYER_URL')
+  const other = fixture('SCREEN_URL')
+  const campaign = fixture('CAMPAIGN')
+  await context.addCookies([{ name: 'gga_session', value: fixture('OWNER_COOKIE'), url: origin + '/' }])
+  await page.goto(`${origin}/workspace#campaign=${campaign}`)
+  const attach = page.getByRole('button', { name: 'Attach image', exact: true })
+  await attach.click()
+  const form = page.getByRole('dialog', { name: 'Attach image to GM thread' })
+  await form.getByLabel('Image file').setInputFiles({
+    name: 'archive.png', mimeType: 'image/png', buffer: Buffer.from('Plain notes saved with the wrong extension.'),
+  })
+  const description = 'Notes for the Tidepool map'
+  await form.getByLabel('Image description').fill(description)
+  const upload = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/bytes'))
+  await form.getByRole('button', { name: 'Add to GM thread' }).click()
+  const refused = await upload
+  expect(refused.status()).toBe(415)
+  const { asset_id } = await refused.json() as { asset_id: string }
+  const path = `/campaigns/${campaign}/assets/${asset_id}`
+  const status = other + path + '/status'
+  expect(await (await context.request.get(status)).json()).toMatchObject({ state: 'failed', alt: description })
+  const discarded = page.waitForResponse(response =>
+    response.request().method() === 'DELETE' && response.url() === origin + path + '/attachment-intent')
+  await form.getByRole('button', { name: 'Discard upload and edit' }).click()
+  expect((await discarded).status()).toBe(204)
+  const missing = await context.request.get(status)
+  expect(missing.status()).toBe(404)
+  expect(await missing.json()).toMatchObject({ detail: { code: 'not_found' } })
+  await form.getByRole('button', { name: 'Close', exact: true }).click()
+  await attach.click()
+  await expect(form.getByLabel('Image description')).toHaveValue('')
+})
+
 test('a GM attaches a map, reads it across services and saves the same handout after reload', async ({ context, page }, info) => {
   const origin = fixture('PLAYER_URL')
   const other = fixture('SCREEN_URL')
@@ -83,9 +119,13 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   if (info.project.name === 'workbench-media-desktop') await page.setViewportSize({ width: 1280, height: 960 })
   await context.addCookies([{ name: 'gga_session', value: fixture('OWNER_COOKIE'), url: origin + '/' }])
   const generated: string[] = []
+  const collection = `/campaigns/${campaign}/assets`
+  const reservations: string[] = []
   page.on('request', request => {
     const path = new URL(request.url()).pathname
-    if (request.method() === 'POST' && (path === '/chat' || path.endsWith('/tool-invocations'))) generated.push(path)
+    if (request.method() !== 'POST') return
+    if (path === '/chat' || path.endsWith('/tool-invocations')) generated.push(path)
+    if (path === collection || path === `${collection}/attachment-intents`) reservations.push(path)
   })
 
   await page.goto(`${origin}/workspace#campaign=${campaign}`)
@@ -102,7 +142,13 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   expect(response.status()).toBe(200)
   const entry = await response.json() as { entry_id: string; asset_id: string; use: string; entry_kind: string }
   expect(entry).toMatchObject({ use: 'map', entry_kind: 'attached_image' })
+  expect(reservations).toEqual([`${collection}/attachment-intents`])
   const { conversation_id: thread } = response.request().postDataJSON() as { conversation_id: string }
+
+  // A close from an older tab can arrive after the durable thread attachment commits.
+  const lateDiscard = await context.request.delete(`${other}/campaigns/${campaign}/assets/${entry.asset_id}/attachment-intent`,
+    { headers: { Origin: other } })
+  expect(lateDiscard.status()).toBe(204)
 
   const expand = page.getByRole('button', { name: 'Expand image', exact: true })
   await expect(expand).toHaveCount(1)
@@ -135,6 +181,11 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   await expect(expand).toHaveCount(1)
   await expect(page.getByRole('img', { name: alt })).toBeVisible()
   expect((await save()).document_id).toBe(first.document_id)
+  await expect(page.getByRole('button', { name: 'Open handout' })).toBeVisible()
+  await expand.click()
+  await expect(viewer.getByRole('img', { name: alt })).toHaveJSProperty('naturalWidth', 500)
+  await page.screenshot({ path: info.outputPath('gm-map-after-reopen.png'), scale: 'css', animations: 'disabled' })
+  await viewer.getByRole('button', { name: 'Close', exact: true }).click()
 
   const name = `Archive keeper ${info.project.name === 'workbench-media-desktop' ? 'Rowan' : 'Mira'}`
   const documents = `${other}/campaigns/${campaign}/documents`
@@ -160,10 +211,6 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   if (await switchToCanvas.isVisible()) await switchToCanvas.click()
   await expect(page.locator('.canvas-host').getByRole('img', { name: alt })).toBeVisible()
   if (await switchToChat.isVisible()) await switchToChat.click()
-  const newUploads: string[] = []
-  page.on('request', request => {
-    if (request.method() === 'POST' && request.url().endsWith(`/${campaign}/assets`)) newUploads.push(request.url())
-  })
   await page.getByRole('button', { name: 'Attach image', exact: true }).click()
   await upload.getByRole('checkbox', { name: 'Use the open document’s image' }).check()
   const reused = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/attach'))
@@ -172,7 +219,7 @@ test('a GM attaches a map, reads it across services and saves the same handout a
   expect(portrait.status()).toBe(200)
   expect(await portrait.json()).toMatchObject({ entry_kind: 'attached_image', use: 'portrait', asset_id: entry.asset_id })
   await expect(expand).toHaveCount(2)
-  expect(newUploads).toEqual([])
+  expect(reservations).toEqual([`${collection}/attachment-intents`])
   expect(generated).toEqual([])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })

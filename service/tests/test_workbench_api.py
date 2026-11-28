@@ -1038,6 +1038,8 @@ EXPECTED_WORKBENCH_ROUTES = {
     ("GET", "/campaigns/{campaign_id}/documents/{document_id}/link"),
     # Capability reads report availability. Media commands require it.
     ("POST", "/campaigns/{campaign_id}/assets"), ("PUT", "/campaigns/{campaign_id}/assets/{asset_id}/bytes"),
+    ("POST", "/campaigns/{campaign_id}/assets/attachment-intents"),
+    ("DELETE", "/campaigns/{campaign_id}/assets/{asset_id}/attachment-intent"),
     ("GET", "/campaigns/{campaign_id}/assets/upload-capability"),
     ("GET", "/campaigns/{campaign_id}/assets/{asset_id}/status"),
     ("POST", "/campaigns/{campaign_id}/assets/{asset_id}/attach"),

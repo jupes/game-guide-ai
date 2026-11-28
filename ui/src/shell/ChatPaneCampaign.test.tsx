@@ -200,6 +200,8 @@ describe('private images in the GM thread', () => {
   }
   const collection = '/campaigns/cmp_A/assets'
   const path = collection + '/ast_map'
+  const reserve = collection + '/attachment-intents'
+  const discard = path + '/attachment-intent'
   const entry = { schema_version: 1, entry_id: 'ent_map', entry_kind: 'attached_image', created_at: when, asset_id: asset.asset_id }
   function world(attach: (body: Record<string, unknown>) => Promise<Response>,
     remove: () => Response | Promise<Response> = () => new Response(null, { status: 204 }), put = () => jsonReply(asset)) {
@@ -209,11 +211,11 @@ describe('private images in the GM thread', () => {
       calls.push({ path: url, init })
       if (url.endsWith('/tool-availability')) return jsonReply(availableTools)
       if (url === collection + '/upload-capability') return new Response(null, { status: 204 })
-      if (url === collection) return jsonReply({ ...asset, state: 'uploading', width: null, height: null }, 201)
+      if (url === reserve) return jsonReply({ ...asset, state: 'uploading', width: null, height: null }, 201)
       if (url === path + '/bytes') return put()
       if (url === path + '/status') return jsonReply(asset)
       if (url === path + '/attach') return attach(JSON.parse(String(init?.body)))
-      if (url === path && init?.method === 'DELETE') return remove()
+      if (url === discard && init?.method === 'DELETE') return remove()
       return jsonReply({}, 404)
     }
     return { calls, request }
@@ -255,7 +257,7 @@ describe('private images in the GM thread', () => {
     expect(calls.filter(call => call.init?.method === 'DELETE')).toHaveLength(0)
     if (status === 429) await userEvent.click(form.getByRole('button', { name: 'Close' }))
     else act(() => live.nav.setMode('sage'))
-    expect(calls.filter(call => call.init?.method === 'DELETE').map(call => call.path)).toEqual([path])
+    expect(calls.filter(call => call.init?.method === 'DELETE').map(call => call.path)).toEqual([discard])
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
@@ -300,7 +302,7 @@ describe('private images in the GM thread', () => {
     else await userEvent.click(form.getByRole('button', { name: 'Close' }))
     const deletions = calls.filter(call => call.init?.method === 'DELETE')
     expect(deletions).toHaveLength(1)
-    expect(deletions[0]).toMatchObject({ path, init: { credentials: 'include', mode: 'same-origin' } })
+    expect(deletions[0]).toMatchObject({ path: discard, init: { credentials: 'include', mode: 'same-origin' } })
     if (mode === 'detached') {
       act(() => live.identity.signIn({ email: 'bea@example.com', role: 'dm' }))
       expect(live.identity.user.id).toBe('bea@example.com')
@@ -348,7 +350,7 @@ describe('private images in the GM thread', () => {
     expect(description).toBeDisabled()
     clock.mockReturnValue(now + 7_000)
     await userEvent.click(retry)
-    expect(calls.filter(call => call.init?.method === 'DELETE').map(call => call.path)).toEqual([path, path])
+    expect(calls.filter(call => call.init?.method === 'DELETE').map(call => call.path)).toEqual([discard, discard])
     expect(calls.filter(call => call.path === path + '/attach')).toHaveLength(0)
     for (const control of [description, file, source]) expect(control).toBeEnabled()
     expect(form.getByRole('combobox', { name: 'Use as' })).toHaveFocus()
@@ -356,7 +358,7 @@ describe('private images in the GM thread', () => {
     await userEvent.type(description, ' at dusk')
     await userEvent.click(form.getByRole('button', { name: 'Add to GM thread' }))
     expect(await screen.findByRole('img', { name: asset.alt })).toBeVisible()
-    const creates = calls.filter(call => call.path === collection).map(call => JSON.parse(String(call.init?.body)))
+    const creates = calls.filter(call => call.path === reserve).map(call => JSON.parse(String(call.init?.body)))
     expect(creates.map(create => create.alt)).toEqual([asset.alt, asset.alt + ' at dusk'])
     expect(creates[0].command_id).not.toBe(creates[1].command_id)
     expect(puts).toBe(2)
@@ -405,7 +407,7 @@ describe('private images in the GM thread', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Attach image' })).toHaveFocus())
     expect(server.posts().filter(call => call.url === '/conversations')).toHaveLength(1)
-    expect(calls.filter(call => call.path === collection)).toHaveLength(1)
+    expect(calls.filter(call => call.path === reserve)).toHaveLength(1)
     expect(calls.filter(call => call.path === path + '/bytes')).toHaveLength(1)
     expect(calls.filter(call => call.path === path + '/attach').map(call => JSON.parse(String(call.init?.body))))
       .toEqual(Array(2).fill({ schema_version: 1, conversation_id: live.nav.conversationId, use: 'map' }))

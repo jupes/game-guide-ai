@@ -378,6 +378,9 @@ def _dark_pairs() -> list[tuple[str, str]]:
                     f"/{cue}/attach")
     return [(f"/campaigns/{campaign}/assets", f"/campaigns/{campaign}/assetz"),
             (_bytes_path(campaign, asset), f"/campaigns/{campaign}/assetz/{asset}/bytes"),
+            (f"/campaigns/{campaign}/assets/attachment-intents", f"/campaigns/{campaign}/assetz/attachment-intents"),
+            (f"/campaigns/{campaign}/assets/{asset}/attachment-intent",
+             f"/campaigns/{campaign}/assetz/{asset}/attachment-intent"),
             (f"/campaigns/{campaign}/assets/upload-capability", f"/campaigns/{campaign}/assetz/upload-capability"),
             (f"/campaigns/{campaign}/assets/{asset}/status", f"/campaigns/{campaign}/assetz/{asset}/status"),
             (f"/campaigns/{campaign}/assets/{asset}/attach", f"/campaigns/{campaign}/assetz/{asset}/attach"),
@@ -424,6 +427,7 @@ def test_the_real_app_starts_dark_and_no_catch_all_exists(monkeypatch: pytest.Mo
     prefix = "/campaigns/{campaign_id}/assets"
     assert sorted(path for path, _ in media if path.startswith("/campaigns/")) == sorted([
         prefix, prefix + "/upload-capability", prefix + "/{asset_id}/status", prefix + "/{asset_id}/bytes",
+        prefix + "/attachment-intents", prefix + "/{asset_id}/attachment-intent",
         prefix + "/{asset_id}/attach", prefix + "/{asset_id}", prefix + "/{asset_id}",
     ])
     assert [path for path, _ in media if not path.startswith("/campaigns/")] == ["/table/assets/{handle}"]
@@ -1218,12 +1222,12 @@ def test_gcs_on_a_build_without_the_client_stops_startup_with_no_database(monkey
         appmod._state.update(saved)
 
 
-MEDIA_KINDS ={"asset.delete", "asset.sweep_stuck", "asset.reconcile_orphans"}
+MEDIA_KINDS = {"asset.delete", "asset.sweep_stuck", "asset.reconcile_orphans", "asset.expire_attachment"}
 
 
 def test_the_stores_build_media_only_when_a_store_is_named_whatever_the_switch(tmp_path: Path) -> None:
     """With none named nothing is built or registered (no bucket, no client, no
-    cost); with one named its three kinds register even while the routes are
+    cost); with one named its maintenance jobs register even while the routes are
     off, because a deployment switched off still owes its deletions (MS-3)."""
     saved = dict(appmod._state)
     try:

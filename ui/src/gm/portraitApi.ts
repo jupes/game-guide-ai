@@ -43,7 +43,7 @@ export async function canUploadPortrait(
 export async function discardPortraitUpload(
   campaignId: string, assetId: string, fetchImpl: typeof fetch = fetch, signal?: AbortSignal,
 ): Promise<{ kind: 'gone' } | { kind: 'retry'; after: number }> {
-  const response = await request(fetchImpl, assetPath(campaignId, assetId), { method: 'DELETE', signal })
+  const response = await request(fetchImpl, `${assetPath(campaignId, assetId)}/attachment-intent`, { method: 'DELETE', signal })
   if (response?.status === 204) return { kind: 'gone' }
   const detail = response?.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json'
     ? ErrorBodySchema.safeParse(await readBody(response)).data?.detail : null
@@ -55,7 +55,7 @@ export async function discardPortraitUpload(
 /** The originating form is gone. Its DELETE still authenticates at the
  * server, but its late result cannot speak for the account now on screen. */
 export async function discardDetachedPortraitUpload(campaignId: string, assetId: string, fetchImpl: typeof fetch = fetch): Promise<void> {
-  await request(fetchImpl, assetPath(campaignId, assetId), { method: 'DELETE', signal: AbortSignal.timeout(8000) }, null)
+  await request(fetchImpl, `${assetPath(campaignId, assetId)}/attachment-intent`, { method: 'DELETE', signal: AbortSignal.timeout(8000) }, null)
 }
 
 type AttachImageResult =
@@ -139,7 +139,7 @@ export async function uploadPortrait(
     return { kind: 'failed', message: 'Choose a PNG, JPEG, or WebP image and enter a short description.' }
   }
   const failed = { kind: 'failed', message: `The ${label} could not be uploaded. Try again.` } as const
-  const response = await request(fetchImpl, collection(campaignId), {
+  const response = await request(fetchImpl, `${collection(campaignId)}/attachment-intents`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input.data), signal,
   })
   const avatarBody = await readBody(response)

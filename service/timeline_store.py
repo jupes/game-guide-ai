@@ -61,11 +61,13 @@ from typing import Any, Final, Protocol
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
+from .asset_attachment_intents import claim_twin_attachment
 from .campaign_identity import ID_BODY_MAX, ID_BODY_MIN, ID_BYTES
-from .campaign_store import Staging, shared_rows
+from .campaign_store import InMemoryCampaignStore, Staging, shared_rows
+from .conversation_store import InMemoryConversationStore
 from .db import InMemoryDatabase, InMemoryTransaction, PgTransaction, UnitOfWork
 from .history import MessageStore
-from .workbench_contracts import AnyEntry, EditEntry, TimelineEntry, ToolEntry, redacted_errors
+from .workbench_contracts import AnyEntry, EditEntry, MediaResult, TimelineEntry, ToolEntry, redacted_errors
 
 #: How many of a conversation's rows the in-memory twin looks at before it
 #: applies the cursor predicate — the fake's stand-in for a table PostgreSQL
@@ -603,8 +605,15 @@ class InMemoryTimelineStore:
     """
 
     def __init__(self, db: InMemoryDatabase, *, messages: MessageStore) -> None:
+        self._db = db
         self._rows: Staging[TwinEntryRow] = shared_rows(db, "timeline_entries")
         self._messages = messages
+
+    def _claim_media(self, unit: InMemoryTransaction, conversation_id: str, owner_id: int, entry: AnyEntry) -> None:
+        if isinstance(entry, ToolEntry) and isinstance(entry.invocation.result, MediaResult):
+            campaign = InMemoryConversationStore(self._db).campaign_for_owner(unit, conversation_id, owner_id=owner_id)
+            if campaign is not None and InMemoryCampaignStore(self._db).get(unit, campaign, owner_id=owner_id):
+                claim_twin_attachment(self._db, unit, campaign, entry.invocation.result.asset.asset_id)
 
     def owner_of(self, unit: UnitOfWork, conversation_id: str) -> int | None:
         fake(unit)
@@ -647,6 +656,7 @@ class InMemoryTimelineStore:
             or linked & already
         ):
             raise EntryNotStored("the entry was not stored")
+        self._claim_media(tx, conversation_id, owner_id, validated)
         self._rows.add(tx, validated.entry_id, TwinEntryRow.new(
             conversation_id, validated, payload, created_at,
             user_message_id=user_message_id, assistant_message_id=assistant_message_id,
@@ -714,6 +724,7 @@ class InMemoryTimelineStore:
             or self._messages.owner_of(conversation_id) != owner_id
         ):
             raise EntryNotStored("the entry was not stored")
+        self._claim_media(tx, conversation_id, owner_id, validated)
         self._rows.replace(tx, validated.entry_id, replace(
             found, schema_version=validated.schema_version, payload_json=payload,
         ))

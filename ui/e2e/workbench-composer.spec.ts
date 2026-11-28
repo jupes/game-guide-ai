@@ -372,7 +372,7 @@ test('a phone retries a portrait upload without reserving a second asset', async
     (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
   await page.route((url) => url.pathname === `${collection}/upload-capability`,
     (route) => route.fulfill({ status: 204 }))
-  await page.route((url) => url.pathname === collection, (route) => {
+  await page.route((url) => url.pathname === `${collection}/attachment-intents`, (route) => {
     expect(route.request().method()).toBe('POST')
     const request = route.request().postDataJSON()
     expect(request).toMatchObject({ kind: 'image', media_type: 'image/png', alt: description, size_bytes: image.length })
@@ -392,7 +392,7 @@ test('a phone retries a portrait upload without reserving a second asset', async
     (route) => route.fulfill({ body: image, contentType: 'image/png' }))
   await page.route((url) => url.pathname === `${collection}/${abandonedId}/bytes`,
     (route) => route.fulfill({ status: 503, json: {} }))
-  await page.route((url) => url.pathname === `${collection}/${abandonedId}`, (route) => {
+  await page.route((url) => url.pathname === `${collection}/${abandonedId}/attachment-intent`, (route) => {
     expect(route.request().method()).toBe('DELETE')
     discarded.push(abandonedId)
     return route.fulfill({ status: 204 })

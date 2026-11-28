@@ -582,6 +582,82 @@ def test_another_gms_delete_changes_nothing(client: TestClient, world: World) ->
     assert world.state(asset) == "ready" and world.driver.ran == []
 
 
+def test_conditional_discard_only_removes_a_temporary_upload_and_audits_the_gm_once(
+    client: TestClient, world: World,
+) -> None:
+    campaign = world.campaign()
+    collection = f"/campaigns/{campaign}/assets"
+    body = {"schema_version": 1, "campaign_id": campaign, "kind": "image", "size_bytes": 20,
+            "media_type": "image/png", "alt": "A lighthouse", "command_id": "cmd-temp-media-001"}
+    temporary = client.post(collection + "/attachment-intents", json=body)
+    assert temporary.status_code == 201
+    assert client.post(collection + "/attachment-intents", json=body).json() == temporary.json()
+    asset = temporary.json()["asset_id"]
+    body["command_id"] = "cmd-intentional-001"
+    retained = client.post(collection, json=body)
+    assert retained.status_code == 201
+    assert client.post(collection + "/attachment-intents", json=body).json() == retained.json()
+    intentional = retained.json()["asset_id"]
+    for target in (intentional, asset, asset):
+        result = client.delete(_path(campaign, target) + "/attachment-intent")
+        assert (result.status_code, result.content) == (204, b"")
+    assert world.state(intentional) == "uploading"
+    assert world.state(asset) == "deleted"
+    jobs = world.queue.claim([DELETE_JOB], limit=10, now=T0)
+    assert [job.payload["asset_id"] for job in jobs] == [asset]
+    assert world.driver.ran == [jobs[0].id]
+    with world.db.transaction() as unit:
+        audit = world.audit.for_campaign(unit, campaign)
+    assert [(row.actor_kind, row.actor_ref, row.object_ref, row.action) for row in audit] == [
+        ("gm", str(GM_A), asset, "asset.deleted")]
+
+
+def test_conditional_discard_does_not_distinguish_missing_and_foreign_resources(
+    client: TestClient, world: World,
+) -> None:
+    owned, foreign = world.campaign(), world.campaign(owner=GM_B)
+    theirs = world.asset(foreign, owner=GM_B)
+    for campaign in (foreign, "cmp_" + "z" * 22):
+        result = client.delete(_path(campaign, theirs) + "/attachment-intent")
+        assert (result.status_code, result.json()) == (404, NOT_FOUND)
+    for target in (theirs, "ast_" + "z" * 22):
+        result = client.delete(_path(owned, target) + "/attachment-intent")
+        assert (result.status_code, result.content) == (204, b"")
+    assert world.state(theirs) == "ready" and world.driver.ran == []
+
+
+@pytest.mark.parametrize("temporary", [True, False], ids=["temporary", "intentionally retained"])
+def test_discard_after_a_failed_upload_removes_only_temporary_metadata(
+    client: TestClient, world: World, temporary: bool,
+) -> None:
+    campaign = world.campaign()
+    collection = f"/campaigns/{campaign}/assets"
+    data = b"A text note saved with the wrong extension."
+    created = client.post(collection + ("/attachment-intents" if temporary else ""), json={
+        "schema_version": 1, "campaign_id": campaign, "command_id": "cmd-failed-upload-01", "kind": "image",
+        "media_type": "image/png", "size_bytes": len(data), "alt": CANARY_ALT,
+    })
+    assert created.status_code == 201
+    asset = created.json()["asset_id"]
+    path = _path(campaign, asset)
+    rejected = client.put(path + "/bytes", content=data, headers={"content-type": "image/png"})
+    assert rejected.status_code == 415
+    failure = client.get(path + "/status").json()
+    assert failure["state"] == "failed" and failure["alt"] == CANARY_ALT
+    for _ in range(2):
+        assert client.delete(path + "/attachment-intent").status_code == 204
+    after = client.get(path + "/status")
+    with world.db.transaction() as unit:
+        audit = world.audit.for_campaign(unit, campaign)
+    if temporary:
+        assert (after.status_code, after.json()) == (404, NOT_FOUND)
+        assert len(world.driver.ran) == 1
+        assert [(row.action, row.object_ref) for row in audit] == [("asset.deleted", asset)]
+    else:
+        assert (after.status_code, after.json()) == (200, failure)
+        assert world.driver.ran == [] and not audit
+
+
 # ── AC 25: no private text on the serve and delete legs ─────────────────────
 
 

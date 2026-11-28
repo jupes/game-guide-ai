@@ -1,12 +1,13 @@
 """The GM's media upload: create an asset, then send its bytes
 (agent-forge-harness-1kg.8.1.2, slice b of the media bead `1kg.8.1`).
 
-Two Workbench routes on `workbench_router` (`agent-forge-harness-oe6`), wired
+Workbench upload routes on `workbench_router` (`agent-forge-harness-oe6`), wired
 into `service/app.py` by one include line and importing nothing from it:
 
 | Route | Answers |
 | --- | --- |
 | `POST /campaigns/{campaign_id}/assets` | `201`, the `Asset`, `uploading` — a replay of its `command_id` too |
+| `POST /campaigns/{campaign_id}/assets/attachment-intents` | `201`, the GM's temporary upload for an attachment |
 | `PUT /campaigns/{campaign_id}/assets/{asset_id}/bytes` | the `Asset` once processing has ended (below) |
 
 The bytes route answers `200` with the asset `ready`, or the asset `failed`
@@ -14,7 +15,7 @@ with its closed reason: `415` for `unsupported_type` (SEC-25), `413` for
 `too_large`, `422` for any other.
 
 **The capability ships OFF** (media ADR Q-5, MS-11; `WORKBENCH_MEDIA_ENABLED`,
-default false). While it is off neither route MATCHES anything: their route
+default false). While it is off these routes match nothing: their route
 class answers `Match.NONE`, so the router goes on exactly as it would for a
 path that does not exist — the framework's 404, or the SPA fallback's answer
 where the built UI is installed — the same code path, in every topology, not a
@@ -233,7 +234,7 @@ def _guarded[T](work: Callable[[], T]) -> T:
 
 def create_asset(
     db: TransactionalDatabase, assets: AssetStore, *, campaign_id: str, owner_id: int, request: AssetCreateRequest,
-    now: datetime,
+    now: datetime, temporary_attachment: bool = False,
 ) -> Asset:
     """Ownership of the PATH's campaign first, then the body's `campaign_id`
     against it (the brief's requirement 4.7), then the create — whose replay of
@@ -248,6 +249,7 @@ def create_asset(
             made = assets.create(
                 unit, campaign_id, owner_id=owner_id, kind=request.kind, media_type=request.media_type,
                 size_bytes=request.size_bytes, alt=request.alt, command_id=request.command_id, now=now,
+                temporary_attachment=temporary_attachment,
             )
             return made.to_wire()
 
@@ -528,20 +530,26 @@ def build_router(
         _guarded(check)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
-    @create_router.post(CREATE_PATH, response_model=Asset, status_code=201, include_in_schema=False)
-    def create(
-        campaign_id: str,
-        user: SessionData = Depends(gm),
-        raw: bytes = Depends(read_body),
-        db: TransactionalDatabase | None = Depends(database),
-        runtime: MediaRuntime | None = Depends(media),
-        clock: Callable[[], datetime] = Depends(get_clock),
-    ) -> Asset:
-        request = _parse(AssetCreateRequest, raw)
-        live_db, live = _available(db, runtime)
-        _shaped(campaign_id)
-        return create_asset(live_db, live.assets, campaign_id=campaign_id, owner_id=user.user_id, request=request,
-                            now=clock())
+    def register_create(path: str, *, temporary_attachment: bool) -> None:
+        @create_router.post(path, response_model=Asset, status_code=201, include_in_schema=False)
+        def create(
+            campaign_id: str,
+            user: SessionData = Depends(gm),
+            raw: bytes = Depends(read_body),
+            db: TransactionalDatabase | None = Depends(database),
+            runtime: MediaRuntime | None = Depends(media),
+            clock: Callable[[], datetime] = Depends(get_clock),
+        ) -> Asset:
+            request = _parse(AssetCreateRequest, raw)
+            live_db, live = _available(db, runtime)
+            _shaped(campaign_id)
+            return create_asset(
+                live_db, live.assets, campaign_id=campaign_id, owner_id=user.user_id, request=request,
+                now=clock(), temporary_attachment=temporary_attachment,
+            )
+
+    register_create(CREATE_PATH, temporary_attachment=False)
+    register_create(f"{CREATE_PATH}/attachment-intents", temporary_attachment=True)
 
     @create_router.post(f"{CREATE_PATH}/{{asset_id}}/attach", include_in_schema=False)
     def attach(

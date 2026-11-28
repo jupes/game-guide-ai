@@ -1,7 +1,7 @@
 """The media job kinds and the system statements they run
 (agent-forge-harness-1kg.8.1.1, slice a of the media bead).
 
-Three kinds, one registration (`register_jobs`), and nothing that runs by
+The media kinds share one registration (`register_jobs`). Nothing runs by
 itself: the runner's three drivers run what is due (`service/job_driver.py`),
 and slice b (`1kg.8.1.2`) calls `register_jobs` from `_build_stores` when a
 store is configured. Until then no kind here is registered in the running
@@ -25,6 +25,9 @@ service.
   won (`ready`, a return to `uploading`, a tombstone, the primitive), and that
   transition's own path owns the bytes. A row that read `failed` has its objects
   deleted, idempotently.
+* **`asset.expire_attachment`** — seeded only for a new temporary upload.
+  After 24 hours ready or failed, a still-unclaimed upload is retired through
+  `asset.delete`. An earlier job waits for the rest of the grace period.
 * **`asset.reconcile_orphans`** — payload `{}` or `{"after": <key>}`, no dedupe
   key (RQ-12). It walks one ordered key space, `assets/` then `tmp/`, strictly
   after its cursor, examining at most `RECONCILE_BATCH` objects, and deletes
@@ -44,10 +47,9 @@ out part-way it raises `JobOutOfTime`, the runner records only that class name,
 and the job is retried; an early return would have the runner complete — and
 so delete — a job that still had work to do.
 
-**The system statements live here and only here.** They name an asset by its
-id, which is globally unique; no GM-facing method can reach them, and none
-carries or logs a campaign next to a key (MS-2). This module logs nothing
-itself: the runner logs the kind, the job id, the attempt and the class.
+System sweeps use a globally unique asset ID. The attachment-intent lookup
+also resolves the owning account before a conditional discard. The runner
+logs the kind, job id, attempt and error class (MS-2).
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from . import campaign_identity as ident
+from .asset_attachment_intents import EXPIRE_ATTACHMENT_JOB, AttachmentIntents
 from .asset_store import (
     DELETE_JOB,
     DELETED,
@@ -66,11 +69,15 @@ from .asset_store import (
     SWEEP_JOB,
     UPLOADING_BOUND,
     AssetRow,
+    AssetStore,
+    InMemoryAssetStore,
+    PostgresAssetStore,
     asset_rows,
     bound_before_locking,
     stage_row,
     visible_rows,
 )
+from .attachment_cleanup import expire_attachment
 from .campaign_store import Staging, fake, pg
 from .db import InMemoryDatabase, TransactionalDatabase, UnitOfWork
 from .jobs import Job, JobContext, JobHandler, JobQueue, JobRunner, JsonScalar
@@ -243,6 +250,7 @@ class InMemoryAssetSystem:
     one open writer."""
 
     def __init__(self, db: InMemoryDatabase) -> None:
+        self.db = db
         self._rows: Staging[AssetRow | None] = asset_rows(db)
 
     def read_for_sweep(self, unit: UnitOfWork, asset_id: str) -> SweepView | None:
@@ -268,6 +276,7 @@ class InMemoryAssetSystem:
             ),
             new=False,
         )
+        AttachmentIntents(self.db).record_twin_state(twin, asset_id, _FAILED, now)
         return True
 
     def purge(self, unit: UnitOfWork, asset_id: str) -> bool:
@@ -294,6 +303,8 @@ class _Handlers:
     queue: JobQueue
     objects: ObjectStore
     system: AssetSystem
+    assets: AssetStore
+    intents: AttachmentIntents
     clock: Callable[[], datetime]
     #: A test's seam between the sweep's read and its fenced write (AC-8's
     #: second form). None in the running service.
@@ -338,6 +349,12 @@ class _Handlers:
         _in_time(context)
         with self.db.transaction() as unit:
             self.system.purge(unit, asset_id)
+
+    def expire(self, job: Job, context: JobContext) -> None:
+        asset_id = _asset_id(job.payload)
+        _in_time(context)
+        with self.db.transaction() as unit:
+            expire_attachment(unit, self.assets, self.intents, asset_id, now=self.clock(), queue=self.queue)
 
     def sweep(self, job: Job, context: JobContext) -> None:
         asset_id = _asset_id(job.payload)
@@ -402,11 +419,12 @@ def register_jobs(
     db: TransactionalDatabase,
     queue: JobQueue,
     objects: ObjectStore,
+    assets: AssetStore | None = None,
     system: AssetSystem | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     between_read_and_fence: Callable[[], None] | None = None,
 ) -> None:
-    """Register the three kinds on `runner` (L-10(c)). `system` defaults to the
+    """Register the media kinds on `runner` (L-10(c)). `system` defaults to the
     twin's statements for an `InMemoryDatabase` and to PostgreSQL's otherwise.
     Every kind retries until it succeeds: a deletion is never abandoned, a
     stuck row would hold its quota for ever, and a reconcile run that died
@@ -414,9 +432,13 @@ def register_jobs(
     chosen = system
     if chosen is None:
         chosen = InMemoryAssetSystem(db) if isinstance(db, InMemoryDatabase) else PostgresAssetSystem()
-    handlers = _Handlers(db, queue, objects, chosen, clock, between_read_and_fence)
+    twin = chosen.db if isinstance(chosen, InMemoryAssetSystem) else None
+    if assets is None:
+        assets = InMemoryAssetStore(twin, queue) if twin is not None else PostgresAssetStore(queue)
+    handlers = _Handlers(db, queue, objects, chosen, assets, AttachmentIntents(twin), clock, between_read_and_fence)
     runner.register(DELETE_JOB, JobHandler(handlers.delete, max_attempts=None))
     runner.register(SWEEP_JOB, JobHandler(handlers.sweep, max_attempts=None))
+    runner.register(EXPIRE_ATTACHMENT_JOB, JobHandler(handlers.expire, max_attempts=None))
     runner.register(RECONCILE_JOB, JobHandler(handlers.reconcile, max_attempts=None))
 
 
