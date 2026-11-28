@@ -23,6 +23,7 @@ import { useTheme } from '../ds/theme'
 import { useAppNav } from './AppNav'
 import { useChannelSwitch } from './channelSwitch'
 import { useCurrentUser } from './currentUser'
+import { focusDialog } from './focusTrap'
 import { ModelPicker } from './ModelPicker'
 import { modesForRole, accentClass } from './modes'
 import { RevealIndicator } from './RevealIndicator'
@@ -42,6 +43,7 @@ export interface AppHeaderProps {
 
 interface HeaderLiveProps {
   compactLive: boolean
+  modalOpen: boolean
   imageViewer: HTMLElement | null
   fallbackFocus: () => void
 }
@@ -67,7 +69,7 @@ class HeaderLiveControls extends React.Component<HeaderLiveProps, object, Elemen
   private restoreRemovedFocus(before: Element): void {
     const document = this.group.current?.ownerDocument
     if (before.isConnected || !document || document.activeElement !== document.body) return
-    if (!this.props.imageViewer && before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
+    if (!this.props.modalOpen && before.matches('.gm-audio-strip__stop-all, .reveal-indicator__stop-all')) {
       const replacement = this.group.current?.querySelector<HTMLButtonElement>(
         this.props.compactLive || before.matches('.gm-audio-strip__stop-all')
           ? '.reveal-indicator__stop-all' : '.gm-audio-strip__stop-all',
@@ -116,8 +118,17 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
       if (imageViewer.isConnected && !imageViewer.contains(document.activeElement)) imageViewer.focus({ preventScroll: true })
       return
     }
+    if (inert) {
+      // Several workspace dialogs use a body portal. The modal owns keyboard
+      // focus while the selected channel and its siblings are inert.
+      const dialog = channelsRef.current?.ownerDocument.querySelector<HTMLElement>(
+        '[role="dialog"][aria-modal="true"]:not([hidden], [hidden] *, [inert], [inert] *)',
+      )
+      if (dialog) focusDialog(dialog)
+      return
+    }
     channelsRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
-  }, [imageViewer])
+  }, [imageViewer, inert])
 
   return (
     <nav className="app-header" aria-label="Channels">
@@ -137,7 +148,8 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
         </div>
       </div>
 
-      <HeaderLiveControls compactLive={compactLive} imageViewer={imageViewer} fallbackFocus={afterLiveControl} />
+      <HeaderLiveControls compactLive={compactLive} modalOpen={inert || imageViewer !== null}
+        imageViewer={imageViewer} fallbackFocus={afterLiveControl} />
 
       {showSettings && (
         <div className="app-header__controls" inert={inert}>
