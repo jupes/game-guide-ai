@@ -61,10 +61,11 @@ it.each(['an edit', 'a link rotation'] as const)('withdraws reveal information o
   }
 })
 
-it.each(['buffered before hiding', 'requested while offline'])('keeps a sheet response %s from reviving an unverified picture', async timing => {
+const readTimings = ['buffered before hiding', 'released after returning to the tab', 'requested while offline']
+it.each(readTimings)('keeps a sheet response %s from reviving an unverified picture', async timing => {
   let defer = false
   let held: Call | undefined
-  const { transport } = await openStream(call => {
+  const { transport, fetchStream } = await openStream(call => {
     if (defer && call.url.endsWith('/reveals')) {
       held = call
       return 'defer'
@@ -73,7 +74,7 @@ it.each(['buffered before hiding', 'requested while offline'])('keeps a sheet re
   })
   try {
     defer = true
-    if (timing === 'buffered before hiding') {
+    if (timing !== 'requested while offline') {
       act(() => live.reveals.openSheet(published.document_id))
       await waitFor(() => expect(held).toBeDefined())
       vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
@@ -84,6 +85,12 @@ it.each(['buffered before hiding', 'requested while offline'])('keeps a sheet re
       act(() => live.reveals.openSheet(published.document_id))
     }
     expect(live.reveals.status).toBe('unknown')
+    if (timing === 'released after returning to the tab') {
+      fetchStream.mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } }))
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      act(() => document.dispatchEvent(new Event('visibilitychange')))
+    }
     const { slots } = opening
     const fresh = { ...opening, reveal_epoch: opening.reveal_epoch + 1,
       slots: [{ ...slots[0], seq: slots[0].seq + 1, live: null }] }

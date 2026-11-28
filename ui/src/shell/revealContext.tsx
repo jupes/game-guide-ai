@@ -161,6 +161,8 @@ class RevealStore extends Emitter {
   private heldSeq = 0
   /** A higher epoch can win even when its read was sent earlier. Its own freshness timer still applies. */
   private pictureSeq = 0
+  /** A sheet read sent before the channel lost freshness cannot vouch for a resumed table. */
+  private readFloor = 0
   private channel: { token: string; trusted: boolean } | null = null
   private readAfter = 0
   private lastLiveSession: string | null = null
@@ -189,6 +191,7 @@ class RevealStore extends Emitter {
     this.failures = 0
     this.heldSeq = 0
     this.pictureSeq = 0
+    this.readFloor = 0
     this.readAfter = 0
     this.lastLiveSession = null
     this.stopPressed.clear()
@@ -232,6 +235,7 @@ class RevealStore extends Emitter {
             if (this.channel !== channel || this.snap.token !== token || !sameStream(this.snap.state)) return
             if (seq < this.heldSeq && seq !== this.pictureSeq) return
             if (channel) channel.trusted = false
+            this.readFloor = Math.max(this.readFloor, seq)
             this.heldSeq = Math.max(this.heldSeq, seq)
             this.patch(token, { read: 'unknown' })
           },
@@ -315,8 +319,8 @@ class RevealStore extends Emitter {
     const seq = ++this.sendSeq
     this.lastReadAt = Date.now()
     const result = await readReveals(campaignId, fetchImpl)
-    // A buffered sheet response cannot reassert a private title while the channel is paused.
-    if (this.snap.token !== token || this.channelSuspended(token)) return
+    // This response may have been buffered across a full background/foreground cycle.
+    if (this.snap.token !== token || seq < this.readFloor || this.channelSuspended(token)) return
     if (result.kind === 'ok') {
       this.apply(token, seq, result.state)
       return
