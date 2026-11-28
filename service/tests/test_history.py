@@ -16,7 +16,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from service.app import app, get_message_store, get_service
-from service.history import InMemoryMessageStore
+from service.history import ConversationUnavailable, InMemoryMessageStore
 from service.models import ChatMode, ChatResponse, Source
 
 _GROUNDED = ChatResponse(
@@ -88,8 +88,12 @@ class _ExplodingStore:
         bound = self._strategies.get(conversation_id)
         return None if bound is None else (*bound, None)
 
-    def rebind_conversation_strategy(self, conversation_id, *, strategy, manual_alias, catalog_revision):
+    def rebind_conversation_strategy(
+        self, conversation_id, *, strategy, manual_alias, catalog_revision, require_existing=False,
+    ):
         del catalog_revision
+        if require_existing and conversation_id not in self._owners:
+            raise ConversationUnavailable
         self._strategies[conversation_id] = (strategy, manual_alias)
 
     def has_content(self, conversation_id):

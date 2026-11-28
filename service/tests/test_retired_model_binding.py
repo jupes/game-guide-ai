@@ -176,6 +176,27 @@ def test_a_retired_manual_pick_with_no_successor_rebinds_to_auto(store, retired_
     assert store.conversation_strategy(CONV) == ("auto", None)
 
 
+def test_a_conversation_deleted_while_adopting_a_successor_stops_before_dispatch(
+    store, retired_with_successor, monkeypatch,
+):
+    retired, successor = retired_with_successor
+    _bound(store, "manual", retired)
+    read_binding = store.conversation_binding
+
+    def delete_after_read(conversation_id):
+        binding = read_binding(conversation_id)
+        store._owners.pop(conversation_id)
+        store._strategies.pop(conversation_id)
+        return binding
+
+    monkeypatch.setattr(store, "conversation_binding", delete_after_read)
+    monkeypatch.setattr(_FakeService, "answer", lambda *a, **kw: pytest.fail("dispatched a deleted chat"))
+    response = _turn(public_model_id(successor))
+    assert response.status_code == 403
+    assert response.json()["detail"] == "not your conversation"
+    assert store.conversation_strategy(CONV) is None
+
+
 def test_a_disabled_successor_is_not_trusted_falls_back_to_auto(store, retired_with_disabled_successor):
     retired_alias = retired_with_disabled_successor
     _bound(store, "manual", retired_alias)
