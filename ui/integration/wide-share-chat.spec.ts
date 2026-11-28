@@ -68,7 +68,7 @@ test('wide Chat, canvas and live controls remain usable while sharing a table ad
     const expected = origin + '/table?campaign_id=' + campaign
     await expect(canvas).toBeVisible()
     await expect(page.getByText('Secret encounter', { exact: true })).toBeVisible()
-    await expect(feed.getByText('Harbour log turn 4', { exact: true })).toBeAttached()
+    await expect(feed.getByText('Harbour log turn 50', { exact: true })).toBeAttached()
     await page.evaluate(() => document.fonts.ready)
     await message.fill('Wait for the tide.')
 
