@@ -74,3 +74,33 @@
   margin: 0;
   color: var(--md-sys-color-on-surface-variant);
 }
+
+/* The two session actions share a row on short screens. Let their labels
+   wrap within that row, including when the user enlarges the text. */
+@media (height <= 460px) and (orientation: landscape), (height <= 700px) and (orientation: portrait) {
+  .workspace-shell:not([data-layout='wide']) .workspace-shell__session .session-control__group:has(.table-address-share) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--aether-space-1);
+
+    > .session-control__summary,
+    > .session-control__audio,
+    > .table-address-share:has(.table-address-share__contents) { grid-column: 1 / -1; }
+
+    > .session-control__actions,
+    > .table-address-share { display: grid; min-inline-size: 0; }
+
+    > .session-control__actions > .aether-btn,
+    > .table-address-share > .aether-btn {
+      padding-inline: var(--aether-space-2);
+      white-space: normal;
+    }
+
+    .session-control__audio {
+      display: flex;
+      align-items: center;
+      gap: var(--aether-space-2);
+      flex-wrap: wrap;
+    }
+  }
+}

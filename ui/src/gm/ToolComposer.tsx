@@ -244,6 +244,7 @@ export function ToolComposer({
 
   return (
     <div className={['gm-composer', className].filter(Boolean).join(' ')} ref={rootRef}>
+      <div className="gm-composer__tools">
       <ToolRail
         pins={pins}
         availability={availability}
@@ -288,7 +289,7 @@ export function ToolComposer({
           {message}
         </p>
       )}
-
+      </div>
       <div className="gm-composer__row">
         {attachmentControl}
         {/* The composer IS a combobox — it has had `aria-autocomplete="list"`,

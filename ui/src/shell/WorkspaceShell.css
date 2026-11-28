@@ -166,6 +166,7 @@
 
 .workbench__chat {
   flex: 1;
+  container: workbench-chat / size;
 }
 
 .workbench__chat > .chat-pane {
@@ -340,5 +341,36 @@
   .workspace-shell__main:not([data-canvas]),
   .workspace-shell[data-layout] .workbench[data-canvas] .workbench__chat:not([data-concealed]) {
     padding-block: var(--aether-space-1);
+  }
+}
+
+/* On a short phone the session and channels can share the width. The live
+   Stop stays outside the scrollable Share disclosure at either shell width. */
+@media (height <= 460px) and (orientation: landscape) {
+  .workspace-shell:not([data-layout='wide']) .workspace-shell__chrome:has(.workspace-shell__session .table-address-share) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 44%);
+
+    > .workspace-shell__session {
+      grid-area: 1 / 2 / span 3;
+      align-self: start;
+      padding-inline: var(--aether-space-2);
+    }
+    > .workspace-shell__session:has(.table-address-share__contents) { --table-share-height: 68dvh; }
+    > .app-header, .workbench-switch { grid-column: 1; }
+  }
+
+  .workspace-shell[data-layout='wide'] .workspace-shell__chrome:has(.workspace-shell__session .table-address-share__contents) {
+    > .workspace-shell__session { --table-share-height: 68dvh; grid-row: 1 / span 3; align-self: start; }
+    > .app-header, .workbench-switch { grid-column: 1; }
+  }
+}
+
+@media (height <= 460px) and (orientation: landscape), (height <= 700px) and (orientation: portrait) {
+  .workspace-shell:not([data-layout='wide']):has(.workspace-shell__session .table-address-share) {
+    .top-bar { height: var(--aether-touch-min); min-height: var(--aether-touch-min); }
+    .app-header { padding-block: var(--aether-space-1); row-gap: var(--aether-space-1); }
+    .workbench-switch { margin-block: 0; }
+    .workbench[data-canvas] .workbench__chat:not([data-concealed]) { padding-block: var(--aether-space-1); }
   }
 }

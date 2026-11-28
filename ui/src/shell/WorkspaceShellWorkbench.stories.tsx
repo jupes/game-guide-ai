@@ -225,12 +225,20 @@ async function openCanvas(canvasElement: HTMLElement): Promise<ReturnType<typeof
 /** C-1: over a long transcript the composer is on screen and the transcript is what scrolls. */
 async function expectComposerOnScreen(canvasElement: HTMLElement): Promise<void> {
   // The thread loads after the shell renders: wait for its newest turn before measuring it.
-  await within(canvasElement).findByText('Question number 40 about the harbour')
+  const canvas = within(canvasElement)
+  await canvas.findByText('Question number 40 about the harbour')
   const composer = box(canvasElement, '.gm-composer')
   await expect(composer.top).toBeGreaterThanOrEqual(0)
   await expect(composer.bottom).toBeLessThanOrEqual(window.innerHeight + 1)
   const transcript = canvasElement.querySelector('.chat-pane__exchanges')
   if (transcript === null) throw new Error('no transcript')
+  // scrollHeight > clientHeight also holds when chrome has collapsed the entire transcript.
+  await expect(transcript.clientHeight).toBeGreaterThanOrEqual(44)
+  for (const target of [transcript, canvas.getByRole('textbox', { name: 'Message' })]) {
+    const { left, top, width, height } = target.getBoundingClientRect()
+    const hit = target.ownerDocument.elementFromPoint(left + width / 2, top + height / 2)
+    await expect(target.contains(hit), `${target.className} center hit ${hit?.tagName}.${hit?.className}`).toBe(true)
+  }
   await expect(transcript.scrollHeight).toBeGreaterThan(transcript.clientHeight)
 }
 
@@ -420,9 +428,7 @@ export const Medium812x375Chat: Story = {
     await expectViewport('landscape812')
     const canvas = await openCanvas(canvasElement)
     await userEvent.click(canvas.getByRole('button', { name: 'Chat' }))
-    const composer = box(canvasElement, '.gm-composer')
-    await expect(composer.top).toBeGreaterThanOrEqual(0)
-    await expect(composer.bottom).toBeLessThanOrEqual(window.innerHeight + 1)
+    await expectComposerOnScreen(canvasElement)
     await expectNoPageOverflow()
     await expectNothingClipped(canvasElement)
   },

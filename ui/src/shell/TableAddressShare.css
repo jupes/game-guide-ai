@@ -27,34 +27,6 @@
   inline-size: min(256px, 100%, calc(var(--table-share-height) - var(--aether-touch-min) - 2rem));
 }
 
-/* The short landscape layout already gives the session its own column. Keep
-   End and Share on one line and let the other chrome use the adjacent column. */
-@media (height <= 460px) and (orientation: landscape) {
-  .workspace-shell__session .session-control__group:has(.table-address-share) {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    justify-items: start;
-  }
-
-  .workspace-shell__session .session-control__summary,
-  .workspace-shell__session .session-control__audio,
-  .workspace-shell__session .table-address-share:has(.table-address-share__contents) {
-    grid-column: 1 / -1;
-  }
-
-  .workspace-shell[data-layout='narrow'] .workspace-shell__chrome:has(.workspace-shell__session .table-address-share) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 44%);
-    > .workspace-shell__session { grid-area: 1 / 2 / span 3; align-self: start; }
-    > .app-header, .workbench-switch { grid-column: 1; }
-  }
-
-  .workspace-shell[data-layout] .workspace-shell__chrome:has(.workspace-shell__session .table-address-share__contents) {
-    > .workspace-shell__session { --table-share-height: 68dvh; grid-row: 1 / span 3; align-self: start; }
-    > .app-header, .workbench-switch { grid-column: 1; }
-  }
-}
-
 @media (width < 600px) {
   .workspace-shell__session .table-address-share { display: flex; flex-direction: column; }
   .session-control__group > .table-address-share:has(.table-address-share__contents) { flex-basis: auto; }

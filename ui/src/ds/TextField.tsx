@@ -112,15 +112,34 @@ export function TextField({
   // reset before measuring — scrollHeight never reports LESS than the current
   // height, so without the reset the field could only ever grow, never shrink
   // back when the draft is deleted.
-  React.useLayoutEffect(() => {
+  const sizeToDraft = React.useCallback(() => {
     if (!autoGrow || !multiline) return
     const ta = textareaRef.current
     if (!ta) return
     ta.style.height = 'auto'
-    const next = Math.min(ta.scrollHeight, autoGrowMaxPx)
-    ta.style.height = `${next}px`
-    ta.style.overflowY = ta.scrollHeight > autoGrowMaxPx ? 'auto' : 'hidden'
-  }, [value, autoGrow, autoGrowMaxPx, multiline])
+    const contentHeight = ta.scrollHeight
+    // A field mounted behind Canvas has no layout yet. Leave its native row height.
+    if (contentHeight === 0) return
+    ta.style.height = `${Math.min(contentHeight, autoGrowMaxPx)}px`
+    ta.style.overflowY = contentHeight > autoGrowMaxPx ? 'auto' : 'hidden'
+  }, [autoGrow, autoGrowMaxPx, multiline])
+  React.useLayoutEffect(sizeToDraft, [sizeToDraft, value])
+
+  // A pane switch or rotation can change line wrapping without editing the draft.
+  // Observe the row's width only so adjusting the field height cannot feed back.
+  React.useEffect(() => {
+    const row = textareaRef.current?.parentElement
+    if (!autoGrow || !multiline || !row || typeof ResizeObserver === 'undefined') return
+    let width: number | undefined
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = entry.contentRect.width
+      if (nextWidth === width) return
+      width = nextWidth
+      if (width > 0) sizeToDraft()
+    })
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [autoGrow, multiline, sizeToDraft])
   // Associate the label with its control so assistive tech (and getByLabelText)
   // can resolve it — password/email inputs have no implicit accessible name.
   const controlId = React.useId()

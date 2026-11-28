@@ -1,0 +1,186 @@
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { TableSessionAnswerSchema, TableSnapshotSchema } from '../src/gm/contracts'
+
+function fixture(name: string) {
+  const value = process.env[`TABLE_BROWSER_${name}`]
+  if (!value) throw new Error(`Missing table browser fixture ${name}`)
+  return value
+}
+
+async function prepareThread(request: APIRequestContext, origin: string, campaign: string, documentId: string) {
+  const headers = { Origin: origin }
+  const base = `${origin}/campaigns/${campaign}`
+  const post = async (path: string, data: object) => {
+    const result = await request.post(path, { headers, data: { schema_version: 1, ...data } })
+    expect(result.ok(), await result.text()).toBe(true)
+    return result.json()
+  }
+  const { conversation_id } = await post(origin + '/conversations', { campaign_id: campaign, started_mode: 'gm' })
+  const image = readFileSync(fileURLToPath(new URL('./fixtures/tidepool-archive.png', import.meta.url)))
+  const { asset_id } = await post(base + '/assets/attachment-intents', {
+    campaign_id: campaign, command_id: randomBytes(16).toString('base64url'), kind: 'image',
+    media_type: 'image/png', size_bytes: image.length, alt: 'Floor plan of the Tidepool Archive',
+  })
+  const asset = `${base}/assets/${asset_id}`
+  const upload = await request.put(asset + '/bytes', { headers: { ...headers, 'Content-Type': 'image/png' }, data: image })
+  expect(upload.status()).toBe(200)
+  for (const use of ['map', 'portrait']) await post(asset + '/attach', { conversation_id, use })
+  const current = await request.get(base + '/table-session')
+  const { session } = TableSessionAnswerSchema.parse(await current.json())
+  if (session?.state !== 'live') throw new Error('Expected the media fixture to have a live table')
+  await post(base + '/reveals', {
+    command_id: randomBytes(16).toString('base64url'), document_id: documentId, session_id: session.session_id,
+    reveal_epoch: session.reveal_epoch, version: 1, mask: ['name'], audience: { kind: 'table' },
+  })
+  return conversation_id as string
+}
+
+function touchPoint(control: Locator, whole = false) {
+  return control.evaluate((el, full) => {
+    const rect = el.getBoundingClientRect()
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2
+    const points = full ? [[x,y],[rect.left + 8,y],[rect.right - 8,y],[x,rect.top + 8],[x,rect.bottom - 8]] : [[x,y]]
+    return rect.height >= 44 && rect.width >= 44 && points.every(([px,py]) => el.contains(document.elementFromPoint(px,py)))
+      ? { x, y } : null
+  }, whole)
+}
+
+async function tap(page: Page, control: Locator, whole = false) {
+  await expect.poll(() => touchPoint(control, whole)).not.toBeNull()
+  const point = (await touchPoint(control, whole))!
+  await page.touchscreen.tap(point.x, point.y)
+}
+
+async function openChat(page: Page, width: number, height: number) {
+  const origin = fixture('PLAYER_URL'), campaign = fixture('MEDIA_CAMPAIGN'), documentId = fixture('MEDIA_PUBLIC_DOCUMENT')
+  await page.context().addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
+  const thread = await prepareThread(page.request, origin, campaign, documentId)
+  await page.setViewportSize({ width, height })
+  await page.goto(`${origin}/workspace#campaign=${campaign}&conversation=${thread}&document=${documentId}`)
+  await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
+  await tap(page, page.getByRole('button', { name: 'Chat', exact: true }))
+  const feed = page.getByRole('region', { name: 'Conversation' })
+  await expect(feed.getByRole('button', { name: 'Expand image' })).toHaveCount(2)
+  const stop = page.locator('.app-header .reveal-indicator').getByRole('button', { name: /^Stop all(?: \(\d+\))?$/ })
+  await expect(stop).toBeVisible()
+  return { origin, campaign, feed, stop }
+}
+
+async function reachOlderAction(page: Page, feed: Locator, action: Locator, chromium: boolean) {
+  const start = await feed.evaluate(el => el.scrollTop)
+  expect(start).toBeGreaterThan(0)
+  await feed.focus()
+  const finger = chromium ? await page.context().newCDPSession(page) : null
+  try {
+    for (let step = 0; step < 22 && !await touchPoint(action); step++) {
+      const view = (await feed.boundingBox())!
+      const target = (await action.boundingBox())!
+      const distance = target.y + target.height / 2 - (view.y + view.height / 2)
+      const before = await feed.evaluate(el => el.scrollTop)
+      if (finger) {
+        const x = view.x + view.width * 0.24
+        const y = view.y + view.height * (distance < 0 ? 0.18 : 0.82)
+        const length = Math.sign(-distance) * Math.min(Math.abs(distance), view.height * 0.64)
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+        for (let i = 1; i <= 8; i++) {
+          await finger.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + length * i / 8 }] })
+          await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+        }
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      } else {
+        // Mobile WebKit exposes native keyboard scrolling and taps through Playwright.
+        await page.keyboard.press(distance < 0 ? 'ArrowUp' : 'ArrowDown')
+      }
+      await expect.poll(() => feed.evaluate(el => el.scrollTop)).not.toBe(before)
+    }
+  } finally {
+    await finger?.detach()
+  }
+  expect(await feed.evaluate(el => el.scrollTop)).toBeLessThan(start)
+  await expect.poll(() => touchPoint(action)).not.toBeNull()
+}
+
+for (const viewport of [{ width: 667, height: 375 }, { width: 844, height: 390 }]) {
+  test(`a GM can read earlier turns, compose and stop a live table at ${viewport.width}px`,
+    async ({ context, page, browserName }, info) => {
+      const { origin, campaign, feed, stop } = await openChat(page, viewport.width, viewport.height)
+      const chat = page.getByRole('button', { name: 'Chat', exact: true })
+      const canvas = page.getByRole('button', { name: 'Canvas', exact: true })
+      await page.screenshot({ path: info.outputPath(`landscape-${viewport.width}-chat.png`), scale: 'css', animations: 'disabled' })
+      // Enough room for a legible line and a complete 44px action.
+      await expect.poll(() => feed.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(72)
+      const message = page.getByRole('textbox', { name: 'Message', exact: true })
+      const send = page.getByRole('button', { name: 'Send message', exact: true })
+      const draft = 'Ask the archive keeper which stair leads to the tide pools.'
+      if (viewport.width === 667) {
+        await tap(page, page.getByRole('button', { name: 'More', exact: true }))
+        const menu = page.getByRole('menu', { name: 'More tools' })
+        await expect.poll(() => touchPoint(menu.getByRole('menuitem').first())).not.toBeNull()
+        await page.keyboard.press('Escape')
+        await expect(menu).toBeHidden()
+        await tap(page, message)
+        await page.keyboard.insertText('/')
+        const tools = page.getByRole('listbox', { name: 'Tools' })
+        await expect.poll(() => touchPoint(tools.getByRole('option').first())).not.toBeNull()
+        await expect(message).toBeFocused()
+        await page.keyboard.press('Escape')
+        await expect(tools).toBeHidden()
+        await message.fill('')
+      }
+      await tap(page, message)
+      await page.keyboard.insertText(draft)
+      for (const control of [chat, canvas, stop, send]) await expect.poll(() => touchPoint(control, true)).not.toBeNull()
+      await tap(page, canvas)
+      await expect(page.getByRole('heading', { name: 'Vashti', exact: true })).toBeVisible()
+      await tap(page, chat)
+      await expect(message).toHaveValue(draft)
+
+      const older = feed.locator('.thread-image').filter({ has: page.getByText('Map', { exact: true }) })
+      const action = older.getByRole('button', { name: 'Link to document', exact: true })
+      await reachOlderAction(page, feed, action, browserName === 'chromium')
+      await page.screenshot({ path: info.outputPath(`landscape-${viewport.width}-earlier.png`), scale: 'css', animations: 'disabled' })
+      await tap(page, action)
+      const dialog = page.getByRole('dialog', { name: 'Map', exact: true })
+      await expect(dialog.getByRole('combobox', { name: 'Document', exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(action).toBeFocused()
+
+      const share = page.getByRole('button', { name: 'Share table', exact: true })
+      const end = page.getByRole('button', { name: 'End session', exact: true })
+      await expect.poll(() => touchPoint(end, true)).not.toBeNull()
+      await tap(page, share, true)
+      await expect(page.getByRole('textbox', { name: 'Table address' })).toHaveValue(
+        `${origin}/table?campaign_id=${campaign}`)
+      await tap(page, share)
+      await expect(message).toHaveValue(draft)
+      const stopped = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/reveals/stop'))
+      await tap(page, stop)
+      expect((await stopped).status()).toBe(200)
+      const snapshot = await context.request.get(`${fixture('SCREEN_URL')}/table/snapshot?campaign_id=${campaign}`)
+      expect(snapshot.status()).toBe(200)
+      const frame = TableSnapshotSchema.parse(await snapshot.json()).frames.find(item => item.event === 'snapshot')
+      expect(frame?.slots).toEqual([expect.objectContaining({ slot: 'table', content: null })])
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    })
+}
+
+test('a GM can read, compose, share the address and stop on a compact portrait phone', async ({ page }, info) => {
+  const { feed, stop } = await openChat(page, 320, 568)
+  await page.screenshot({ path: info.outputPath('portrait-320-chat.png'), scale: 'css', animations: 'disabled' })
+  await expect.poll(() => feed.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(72)
+  const message = page.getByRole('textbox', { name: 'Message', exact: true })
+  await tap(page, message)
+  await page.keyboard.insertText('Meet at the lower stair.')
+  await expect.poll(() => touchPoint(page.getByRole('button', { name: 'Send message' }), true)).not.toBeNull()
+  const share = page.getByRole('button', { name: 'Share table', exact: true })
+  await tap(page, share, true)
+  await expect(page.getByRole('textbox', { name: 'Table address' })).toBeVisible()
+  await tap(page, share)
+  await expect(message).toHaveValue('Meet at the lower stair.')
+  const stopped = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/reveals/stop'))
+  await tap(page, stop, true)
+  expect((await stopped).status()).toBe(200)
+})

@@ -578,6 +578,7 @@ function ChatPaneBody({
     [setChatRegion],
   )
   const [atBottom, setAtBottom] = React.useState(true)
+  const followingLatest = React.useRef(true)
 
   // Load earlier (1kg.3.6): the feed's height just before a press, captured
   // synchronously in the click handler — before React has re-rendered for
@@ -644,14 +645,30 @@ function ChatPaneBody({
   const scrollToLatest = React.useCallback(() => {
     const feed = feedRef.current
     if (!feed) return
+    followingLatest.current = true
     feed.scrollTop = feed.scrollHeight
     setAtBottom(true)
   }, [])
 
   const handleFeedScroll = React.useCallback(() => {
     const feed = feedRef.current
-    if (!feed) return
-    setAtBottom(distanceFromBottom(feed) <= AT_BOTTOM_THRESHOLD_PX)
+    if (!feed || feed.clientHeight === 0) return
+    followingLatest.current = distanceFromBottom(feed) <= AT_BOTTOM_THRESHOLD_PX
+    setAtBottom(followingLatest.current)
+  }, [])
+
+  // A recalled thread can finish loading behind Canvas; its images can also gain
+  // height after the turn arrives. Follow the newest message when layout settles
+  // only if the reader has not scrolled back into the conversation.
+  React.useEffect(() => {
+    const feed = feedRef.current
+    if (!feed || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (followingLatest.current && feed.clientHeight > 0) feed.scrollTop = feed.scrollHeight
+    })
+    observer.observe(feed)
+    if (feed.firstElementChild) observer.observe(feed.firstElementChild)
+    return () => observer.disconnect()
   }, [])
 
   // Follow new content only when the reader is already at the bottom. Keyed on
@@ -977,6 +994,7 @@ function ChatPaneBody({
         {arrival}
       </p>
 
+      <div className="chat-pane__utilities">
       {/* Jump-to-latest — only while the reader has scrolled away (pp6q.1.3).
           A real <button> rather than a floating decoration so it is keyboard
           reachable and announced, like the ChatGPT/Claude equivalent. */}
@@ -1042,6 +1060,7 @@ function ChatPaneBody({
           {chatPromptCounterMessage(draftLength)}
         </p>
       )}
+      </div>
       {showTools ? (
         <ToolComposer
           key={conversationId ?? scope?.key ?? 'new'}
