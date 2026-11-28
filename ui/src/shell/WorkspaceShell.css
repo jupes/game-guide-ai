@@ -374,3 +374,12 @@
     .workbench[data-canvas] .workbench__chat:not([data-concealed]) { padding-block: var(--aether-space-1); }
   }
 }
+
+@media (460px < height <= 700px) {
+  .workspace-shell[data-layout='wide']:has(.workspace-shell__session .table-address-share__contents) {
+    .top-bar { height: auto; padding-block: var(--aether-space-1); }
+    .app-header { padding-block: var(--aether-space-1); row-gap: var(--aether-space-1); }
+    .workspace-shell__main:not([data-canvas]),
+    .workbench[data-canvas] .workbench__chat { padding-block: var(--aether-space-1); }
+  }
+}

@@ -21,6 +21,7 @@ from _pg import DSN, connect, throwaway_database
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
 from test_reveal_db import _campaign, _document, _parts, _pg_world, _seat, _session, _write
+from test_table_stream_reads_db import _ready_ambience
 
 from service import migrations
 from service.conversation_store import PostgresConversationStore
@@ -151,6 +152,7 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         media_campaign = world.campaigns.create(unit, owner_id=media_owner, name="Tidepool Cartographers").id
     _session(world, media_campaign, owner=media_owner)
     media_document = _document(world, media_campaign)
+    _, media_cue = _ready_ambience(dsn, media_campaign, media_owner)
 
     # Opening the GM thread loads a full page. Four earlier turns remain for
     # the real cursor request. Paragraphs rewrap when a phone rotates in Canvas.
@@ -199,6 +201,7 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "TABLE_BROWSER_SESSION": session.id,
         "TABLE_BROWSER_PUBLIC_DOCUMENT": shared,
         "TABLE_BROWSER_MEDIA_CAMPAIGN": media_campaign,
+        "TABLE_BROWSER_MEDIA_CUE": media_cue,
         "TABLE_BROWSER_HISTORY_THREAD": history.id,
         "TABLE_BROWSER_MEDIA_OWNER_COOKIE": encode_session(SessionData(media_owner, "dm"), secret),
         "TABLE_BROWSER_MEDIA_PUBLIC_DOCUMENT": media_document,

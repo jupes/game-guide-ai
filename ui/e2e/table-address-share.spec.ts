@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
-import jsQR from 'jsqr'
 import { TOOL_IDS } from '../src/gm/contracts'
 import { expect, signIn, test, type TesterAccount } from './fixtures'
+import { decodeQrScreenshot } from './qrScreenshot'
 import { installRevealRoutes } from './revealStubs'
 import { CAMPAIGN_ID, DOCUMENT_ID, DOCUMENT_TITLE, installWorkbenchRoutes, THREAD_PAGE } from './workbenchStubs'
 
@@ -21,19 +21,7 @@ async function prepareGM(page: Page, account: TesterAccount) {
 
 async function scan(image: Locator): Promise<string | undefined> {
   const png = await image.screenshot({ animations: 'disabled', scale: 'css' })
-  const raster = await image.page().evaluate(async (base64) => {
-    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
-    const canvas = document.createElement('canvas')
-    canvas.width = bitmap.width
-    canvas.height = bitmap.height
-    const context = canvas.getContext('2d')!
-    context.drawImage(bitmap, 0, 0)
-    bitmap.close()
-    const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height)
-    return { rgba: Array.from(data), width, height }
-  }, png.toString('base64'))
-  return jsQR(Uint8ClampedArray.from(raster.rgba), raster.width, raster.height)?.data
+  return decodeQrScreenshot(image.page(), png)
 }
 
 function hitTest(locator: Locator, allCorners = false): Promise<boolean> {
@@ -77,8 +65,11 @@ async function revealWithSwipes(page: Page, target: Locator, allCorners = false)
 test('the GM shares a scannable table address that still requires table access', async ({
   page, browser, baseURL, accounts, isMobile,
 }, info) => {
-  await prepareGM(page, accounts[1])
-  if (!isMobile) await page.setViewportSize({ width: 1440, height: 900 })
+  const reveals = await prepareGM(page, accounts[1])
+  if (!isMobile) {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    reveals.confirm({ document_id: DOCUMENT_ID, version: 1, mask: ['name'] })
+  }
   await page.addInitScript(() => {
     // A phone can decline clipboard access. Capture the copy request, then exercise that refusal too.
     let copies = 0
@@ -109,6 +100,19 @@ test('the GM shares a scannable table address that still requires table access',
   await page.screenshot({ path: info.outputPath('table-address-qr.png'), animations: 'disabled', scale: 'css' })
 
   if (!isMobile) {
+    await page.setViewportSize({ width: 1024, height: 480 })
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+    const message = page.getByRole('textbox', { name: 'Message', exact: true })
+    await expect.poll(() => hitTest(message, true)).toBe(true)
+    await message.click()
+    await expect(message).toBeFocused()
+    await expect.poll(() => hitTest(image, true)).toBe(true)
+    // A 306-character table address can span 77 modules including the quiet zone.
+    // Reserve two CSS pixels per module even on the suite's short loopback host.
+    expect((await image.boundingBox())!.width).toBeGreaterThanOrEqual(2 * 77)
+    expect(await scan(image)).toBe(expected)
+    await page.evaluate(() => { document.documentElement.style.removeProperty('font-size') })
+
     for (const viewport of [{ width: 320, height: 568 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(viewport)
       await image.scrollIntoViewIfNeeded()
