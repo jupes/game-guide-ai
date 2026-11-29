@@ -1,0 +1,73 @@
+html {
+  color-scheme: light;
+  color: #151515;
+  background: #fff;
+  font: 16px/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+body {
+  max-inline-size: 47rem;
+  margin: 1.5rem auto;
+  padding-inline: 1rem;
+}
+
+h1, h2, h3 {
+  break-after: avoid-page;
+  line-height: 1.2;
+}
+
+h1 {
+  margin-block: 0 1rem;
+}
+
+pre {
+  white-space: pre-wrap;
+}
+
+table[role="presentation"] {
+  inline-size: 100%;
+  border-collapse: collapse;
+}
+
+table[role="presentation"] > thead td {
+  padding-block-end: .6rem;
+  color: #731b12;
+  font-weight: 700;
+}
+
+.print-controls {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-end: .75rem;
+}
+
+.print-action {
+  min-block-size: 44px;
+  padding-inline: 1rem;
+  font: inherit;
+}
+
+@page {
+  margin: 17mm 15mm;
+}
+
+@media print {
+  html {
+    font-size: 11pt;
+  }
+
+  body {
+    max-inline-size: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .print-controls {
+    display: none;
+  }
+
+  table[role="presentation"] > thead {
+    display: table-header-group;
+  }
+}

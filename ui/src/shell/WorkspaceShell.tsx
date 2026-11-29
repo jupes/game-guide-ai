@@ -357,6 +357,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
           <TopBar navToggle={navToggle} />
         </div>
         <AppHeader showSettings={!settingsInDrawer} inert={drawerOpen || modal} compactLive={compactLive}
+          tableStopInDialog={exportDialogOpen}
           imageViewer={otherModal || drawerOpen ? null : imageViewer} />
         {workbench && (
           <div className="workspace-shell__chrome-part workspace-shell__session" inert={drawerOpen || modal}>

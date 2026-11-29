@@ -30,6 +30,10 @@
   flex-wrap: wrap;
 }
 
+.app-header__live[inert] {
+  visibility: hidden;
+}
+
 .app-header__live:has(.gm-audio-strip) {
   display: flex;
   flex: 1 1 100%;

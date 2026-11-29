@@ -54,7 +54,7 @@ import { buildPrivateDocumentExport } from './documentExport'
 import { assistantCanEdit, documentFieldReads } from './documentFields'
 import { documentTitle } from './documentTitle'
 import { GameDocument } from './GameDocument'
-import { PlayerCopyDialog } from './PlayerCopyDialog'
+import { DocumentCopyDialog, type DocumentCopyAction } from './DocumentCopyDialog'
 import { PortraitUpload } from './PortraitUpload'
 import { documentTypeById } from './registry'
 import { NO_REVEAL_CONTROLS, revealPresentation } from './revealPresentation'
@@ -201,8 +201,8 @@ function OpenCanvas({ document, layout, fetchImpl, onExportDialogOpenChange }: O
   const [exportStatus, setExportStatus] = React.useState<{
     visit: typeof exportVisit; pending: boolean; message: string
   } | null>(null)
-  const [playerCopy, setPlayerCopy] = React.useState<{
-    visit: typeof exportVisit; document: Document; opener: HTMLElement | null
+  const [copyDialog, setCopyDialog] = React.useState<{
+    visit: typeof exportVisit; document: Document; opener: HTMLElement | null; action: DocumentCopyAction
   } | null>(null)
   const exportFeedback = exportStatus?.visit === exportVisit ? exportStatus : null
   React.useLayoutEffect(() => {
@@ -254,8 +254,10 @@ function OpenCanvas({ document, layout, fetchImpl, onExportDialogOpenChange }: O
         return
       }
       acceptDocument(result.document)
-      if (format === 'player-safe') {
-        setPlayerCopy({ visit: exportVisit, document: result.document, opener })
+      if (format === 'player-safe' || format === 'print') {
+        const action: DocumentCopyAction = format === 'player-safe'
+          ? { kind: 'download' } : { kind: 'print', campaignName: selection.campaign.name }
+        setCopyDialog({ visit: exportVisit, document: result.document, opener, action })
         return
       }
       const file = buildPrivateDocumentExport(result.document, selection.campaign.name, format)
@@ -354,21 +356,21 @@ function OpenCanvas({ document, layout, fetchImpl, onExportDialogOpenChange }: O
   const table = reveals.status === 'live' && !reveals.stopping.has(documentId) && !reveals.stopping.has('*')
     ? reveals.state?.slots.find((entry) => entry.slot.kind === 'table' && entry.live?.document_id === documentId)?.live
     : null
-  const activePlayerCopy = playerCopy?.visit === exportVisit && !document.archived &&
-    playerCopy.document.write_revision === revision ? playerCopy : null
-  const exportDialogOpen = activePlayerCopy !== null
+  const activeCopyDialog = copyDialog?.visit === exportVisit && !document.archived &&
+    copyDialog.document.write_revision === revision ? copyDialog : null
+  const exportDialogOpen = activeCopyDialog !== null
   React.useLayoutEffect(() => {
     if (!exportDialogOpen) return
     onExportDialogOpenChange?.(true)
     return () => onExportDialogOpenChange?.(false)
   }, [onExportDialogOpenChange, exportDialogOpen])
   const restoreExportFocus = React.useCallback(() => {
-    if (activePlayerCopy === null) return
+    if (activeCopyDialog === null) return
     window.requestAnimationFrame(() => {
       if (window.document.activeElement !== window.document.body || currentExportVisit.current !== exportVisit) return
-      returnFocus(activePlayerCopy.opener, titleRef.current)
+      returnFocus(activeCopyDialog.opener, titleRef.current)
     })
-  }, [activePlayerCopy, exportVisit, titleRef])
+  }, [activeCopyDialog, exportVisit, titleRef])
 
   async function openReveal(): Promise<void> {
     const opener = window.document.activeElement
@@ -496,11 +498,11 @@ function OpenCanvas({ document, layout, fetchImpl, onExportDialogOpenChange }: O
         revealedFields={presentation.fields}
         revealedNote={presentation.note}
       />
-      {activePlayerCopy !== null && scope !== null && (
-        <PlayerCopyDialog document={activePlayerCopy.document} fetchImpl={fetchImpl}
+      {activeCopyDialog !== null && scope !== null && (
+        <DocumentCopyDialog document={activeCopyDialog.document} action={activeCopyDialog.action} fetchImpl={fetchImpl}
           table={table ? { key: table.disclosure_id, version: table.version } : null}
           checkingTable={reveals.status === 'loading'}
-          onClose={() => setPlayerCopy(null)}
+          onClose={() => setCopyDialog(null)}
           returnFocus={restoreExportFocus}
           isCurrent={() => currentExportVisit.current === exportVisit && isCurrentScope(scope.key) &&
             readOpenDocument()?.document_id === documentId && readOpenDocument()?.write_revision === revision}

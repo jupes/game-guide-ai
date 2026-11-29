@@ -83,7 +83,7 @@ import './CanvasPane.css'
  * therefore the measurement — passes it in rather than this pane guessing.
  */
 export type CanvasLayout = 'wide' | 'compact' | 'fullScreen'
-export type DocumentExportChoice = PrivateDocumentExport | 'player-safe'
+export type DocumentExportChoice = PrivateDocumentExport | 'player-safe' | 'print'
 
 export interface CanvasPaneProps {
   /** The document's name. GM-private (X-7). */
@@ -283,6 +283,7 @@ export function CanvasPane({
         ['markdown', 'GM copy · Markdown'],
         ...(playerExportAvailable ? [['player-safe', 'Player-safe copy'] as const] : []),
         ['json', 'GM-only JSON'],
+        ...(playerExportAvailable ? [['print', 'Print…'] as const] : []),
       ] as const).map(([format, label]) => (
         <button key={format} type="button" role="menuitem" className="gm-canvas__menu-item"
           aria-disabled={exportPending || undefined} onClick={() => {
