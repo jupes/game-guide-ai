@@ -22,7 +22,7 @@ from .attachments import cap_text
 from .db import Database
 from .evidence import RetrievalStageError
 from .history import MessageStore
-from .metrics import BooleanMetricPoint, MetricLabels, MetricsSink, record_safely
+from .metrics import BooleanMetricPoint, MetricLabels, MetricsSink, record_response_preferences, record_safely
 from .model_catalog import (
     CATALOG,
     CATALOG_REVISION,
@@ -598,6 +598,7 @@ def _answer_turn(
                 labels=MetricLabels(mode=req.mode.value, route_template="/chat"),
             ),
         )
+        record_response_preferences(metrics, req.mode, req.preferences)
         user_message_id, assistant_message_id = _persist_turn(
             store, conversation_id, req.mode.value, req.prompt, resp.answer,
             suggestions=(

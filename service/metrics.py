@@ -19,9 +19,11 @@ from .workbench_contracts import AssetFailure, DocumentTypeId
 
 if TYPE_CHECKING:
     from .audit_log import AuditAction
+    from .models import ChatMode, ResponsePreferences
 
 MediaAudience = Literal["gm", "table"]
 MediaKind = Literal["image", "audio"]
+PreferenceName = Literal["verbosity", "rules_citations", "stat_block_format", "tone"]
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +41,7 @@ class MetricLabels(BaseModel):
     document_type: Annotated[DocumentTypeId, Field(strict=False)] | None = None
     media_audience: MediaAudience | None = None
     media_kind: MediaKind | None = None
+    preference_name: PreferenceName | None = None
 
 
 _SERVICE_LABELS = frozenset({"environment", "release", "mode", "route_template"})
@@ -48,6 +51,7 @@ _UI_LABELS = frozenset(
 _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
 _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
 _MEDIA_LABELS = frozenset({"media_audience", "media_kind"})
+_PREFERENCE_LABELS = frozenset({"mode", "preference_name"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
 StreamAction = Literal["table.opened", "table.reconnect", "gm.opened", "gm.reconnect"]
 StreamListenerState = Literal["listening", "unavailable"]
@@ -72,6 +76,12 @@ _CATALOG = {
         "kind": "boolean",
         "unit": "boolean",
         "labels": _SERVICE_LABELS,
+    },
+    "service.memory.preference_custom": {
+        "kind": "boolean",
+        "unit": "boolean",
+        "labels": _PREFERENCE_LABELS,
+        "required_labels": _PREFERENCE_LABELS,
     },
     "service.chat.error": {
         "kind": "boolean",
@@ -346,6 +356,16 @@ def record_safely(sink: MetricsSink, point: MetricPoint) -> None:
         sink.record(point)
     except Exception:
         log.warning("metric recording failed (name=%s)", point.name)
+
+
+def record_response_preferences(sink: MetricsSink, mode: ChatMode, preferences: ResponsePreferences) -> None:
+    """Count a custom choice by setting and mode without emitting the selected value."""
+    for name in get_args(PreferenceName):
+        if getattr(preferences, name) != "default":
+            record_safely(sink, BooleanMetricPoint(
+                name="service.memory.preference_custom", kind="boolean", unit="boolean", value=True,
+                labels=MetricLabels(mode=mode.value, preference_name=name),
+            ))
 
 
 def record_document_version_action(

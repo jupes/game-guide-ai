@@ -1,6 +1,6 @@
 """Behavior tests for the shared service/UI metrics contract (eiio.4)."""
 
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,9 +12,10 @@ from service.metrics import (
     LangfuseMetricsSink,
     MetricBatch,
     NoopMetricsSink,
+    PreferenceName,
     build_metrics_sink,
 )
-from service.models import ChatResponse
+from service.models import ChatResponse, ResponsePreferences
 
 
 def test_ui_web_vital_uses_the_canonical_catalog_contract():
@@ -64,6 +65,25 @@ def test_service_gate_metric_accepts_a_bounded_boolean_point():
     )
 
     assert batch.points[0].value is True
+
+
+def test_preference_metrics_cover_only_the_request_settings() -> None:
+    assert set(get_args(PreferenceName)) == set(ResponsePreferences.model_fields)
+
+
+@pytest.mark.parametrize("labels", [
+    {"mode": "gm"},
+    {"preference_name": "tone"},
+    {"mode": "gm", "preference_name": "private text"},
+    {"mode": "gm", "preference_name": "tone", "value": "warm"},
+    {"mode": "gm", "preference_name": "tone", "release": "sample"},
+])
+def test_preference_metric_rejects_incomplete_or_unbounded_labels(labels: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        MetricBatch.model_validate({"points": [{
+            "name": "service.memory.preference_custom", "kind": "boolean", "unit": "boolean",
+            "value": True, "labels": labels,
+        }]})
 
 
 def test_error_category_rejects_unbounded_values():
