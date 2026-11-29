@@ -423,7 +423,7 @@ def _build_stores(db: Database) -> None:
         assets = PostgresAssetStore(queue)
         asset_jobs.register_jobs(runner, db=db, queue=queue, objects=objects, assets=assets)
         _state["media"] = assets_api.MediaRuntime(objects, assets)
-        _state["table_audio_media"] = TableAudioMedia(db, objects)
+        _state["table_audio_media"] = TableAudioMedia(db, objects, metrics=metrics)
     _state["jobs"] = job_driver.JobDriver(runner, healthy=_schema_understood)
 
 
@@ -1800,7 +1800,9 @@ app.include_router(
     )
 )
 app.include_router(
-    asset_serving_api.build_router(WORKBENCH_GM, get_timeline_database, _media, _media_enabled, _job_driver)
+    asset_serving_api.build_router(
+        WORKBENCH_GM, get_timeline_database, _media, _media_enabled, _job_driver, metrics_sink=get_metrics_sink,
+    )
 )
 app.include_router(table_session_api.build_router(WORKBENCH_GM, get_table_sessions, _job_driver, start_gate))
 app.include_router(

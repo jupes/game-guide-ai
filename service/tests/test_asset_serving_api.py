@@ -42,6 +42,7 @@ from service.campaign_store import InMemoryCampaignStore
 from service.db import InMemoryDatabase
 from service.jobs import InMemoryJobQueue
 from service.media_objects import InMemoryObjectStore, MediaSettings, ObjectPage, ObjectStat, StoreLimiter
+from service.metrics import MetricLabels, MetricPoint, NumericMetricPoint
 from service.session import SessionData
 from service.spa_fallback import install_spa
 from service.workbench_api import FORBIDDEN_ORIGIN_DETAIL, FORBIDDEN_ROLE_DETAIL, NOT_FOUND_DETAIL, api_routes
@@ -304,7 +305,16 @@ def test_the_type_served_is_the_one_the_server_recorded(client: TestClient, worl
     assert answer.content == AUDIO
 
 
-def test_a_range_is_206_and_a_range_past_the_end_is_416(client: TestClient, world: World) -> None:
+def test_a_range_is_206_and_a_range_past_the_end_is_416(
+    client: TestClient, world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    points: list[MetricPoint] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+
+    monkeypatch.setattr(app.state, "metrics_sink", Sink(), raising=False)
     campaign = world.campaign()
     asset = world.asset(campaign)
     size = len(IMAGE)
@@ -327,6 +337,16 @@ def test_a_range_is_206_and_a_range_past_the_end_is_416(client: TestClient, worl
     assert past.headers["cache-control"] == "no-store"
     malformed = client.get(_path(campaign, asset), headers={"range": "bytes=9-0"})
     assert (malformed.status_code, malformed.content) == (200, IMAGE), "an invalid range is ignored"
+    assert points == [
+        NumericMetricPoint(
+            name="service.workbench.media_egress_bytes",
+            kind="numeric",
+            value=count,
+            unit="bytes",
+            labels=MetricLabels(media_audience="gm", media_kind="image"),
+        )
+        for count in (100, 1, 300_000, size)
+    ]
 
 
 def test_a_position_too_long_for_int_is_answered_as_its_value_never_500(client: TestClient, world: World) -> None:

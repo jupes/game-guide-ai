@@ -18,6 +18,7 @@ from typing import Any
 import anyio
 import anyio.to_thread
 import pytest
+from starlette.requests import ClientDisconnect
 
 from service import media_objects as mo
 from service import media_serving as ms
@@ -287,9 +288,10 @@ def _response(limiter: StoreLimiter, stream: Stream, size: int, **given: Any) ->
 
 def test_a_response_pulls_every_chunk_off_the_loop_and_gives_its_lease_back(limiter: StoreLimiter) -> None:
     stream = Stream([b"ab", b"cd", b"e"])
+    samples: list[int] = []
 
     async def main() -> tuple[int, list[dict[str, Any]]]:
-        return threading.get_ident(), await _drive(_response(limiter, stream, 5))
+        return threading.get_ident(), await _drive(_response(limiter, stream, 5, on_bytes_sent=samples.append))
 
     loop_thread, sent = anyio.run(main)
     start = sent[0]
@@ -298,13 +300,52 @@ def test_a_response_pulls_every_chunk_off_the_loop_and_gives_its_lease_back(limi
     assert b"".join(m.get("body", b"") for m in sent[1:]) == b"abcde"
     assert stream.pulled_on and loop_thread not in stream.pulled_on
     assert stream.closed and limiter.borrowed == 0
+    assert samples == [5]
 
 
 def test_a_client_that_leaves_part_way_still_frees_the_lease(limiter: StoreLimiter) -> None:
     stream = Stream([b"x" * 10 for _ in range(1000)])
-    anyio.run(lambda: _drive(_response(limiter, stream, 10_000), disconnect_after=2))
+    samples: list[int] = []
+    sent = anyio.run(lambda: _drive(_response(limiter, stream, 10_000, on_bytes_sent=samples.append),
+                                    disconnect_after=2))
     assert len(stream.pulled_on) < 1000, "the stream stopped when the client left"
     assert stream.closed and limiter.borrowed == 0
+    assert samples == [sum(len(message.get("body", b"")) for message in sent)]
+
+
+def test_a_failed_asgi_send_excludes_the_unsent_chunk(limiter: StoreLimiter) -> None:
+    stream = Stream([b"ab", b"cd"])
+    samples: list[int] = []
+
+    async def receive() -> dict[str, Any]:
+        raise AssertionError("ASGI 2.4 detects a disconnect through send")
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        if message.get("body") == b"cd":
+            raise OSError("client left mid-response")
+
+    async def main() -> None:
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "method": "GET", "headers": []}
+        await _response(limiter, stream, 4, on_bytes_sent=samples.append)(scope, receive, send)
+
+    with pytest.raises(ClientDisconnect):
+        anyio.run(main)
+    assert samples == [2]
+    assert stream.closed and limiter.borrowed == 0
+
+
+def test_empty_body_and_failed_metrics_preserve_byte_response_behavior(limiter: StoreLimiter) -> None:
+    samples: list[int] = []
+
+    def unavailable(size: int) -> None:
+        samples.append(size)
+        raise RuntimeError("sink unavailable")
+
+    anyio.run(lambda: _drive(_response(limiter, Stream([]), 1, on_bytes_sent=unavailable)))
+    assert samples == []
+    sent = anyio.run(lambda: _drive(_response(limiter, Stream([b"ab"]), 2, on_bytes_sent=unavailable)))
+    assert b"".join(message.get("body", b"") for message in sent) == b"ab"
+    assert samples == [2] and limiter.borrowed == 0
 
 
 def test_a_store_that_fails_part_way_ends_the_stream_and_frees_the_lease(limiter: StoreLimiter) -> None:
@@ -319,6 +360,7 @@ def test_the_re_check_is_asked_every_megabyte_and_a_no_ends_the_stream(limiter: 
     chunk = b"z" * (ms.RECHECK_BYTES // 2)
     answers = [True, False]
     asked: list[int] = []
+    samples: list[int] = []
 
     async def recheck() -> bool:
         asked.append(len(asked))
@@ -326,10 +368,12 @@ def test_the_re_check_is_asked_every_megabyte_and_a_no_ends_the_stream(limiter: 
 
     stream = Stream([chunk] * 6)
     with pytest.raises(ms.ReadRevoked):
-        anyio.run(lambda: _drive(_response(limiter, stream, len(chunk) * 6, recheck=recheck)))
+        anyio.run(lambda: _drive(_response(limiter, stream, len(chunk) * 6, recheck=recheck,
+                                          on_bytes_sent=samples.append)))
     assert asked == [0, 1], "asked after the first megabyte and after the second"
     assert len(stream.pulled_on) == 4, "no chunk was pulled after the refusal"
     assert stream.closed and limiter.borrowed == 0
+    assert samples == [2 * ms.RECHECK_BYTES]
 
     short = Stream([b"a" * 10])
     anyio.run(lambda: _drive(_response(limiter, short, 10, recheck=recheck)))

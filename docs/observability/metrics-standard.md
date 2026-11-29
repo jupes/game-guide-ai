@@ -38,6 +38,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
 | `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
 | `service.workbench.audio_command` | categorical | `play`, `stop`, `enable`, `disable` | GM table audio controls |
+| `service.workbench.media_egress_bytes` | numeric | `bytes` | GM asset and table audio responses |
 | `ui.web_vital.ttfb_ms` | numeric | `ms` | browser |
 | `ui.web_vital.fcp_ms` | numeric | `ms` | browser |
 | `ui.web_vital.lcp_ms` | numeric | `ms` | browser |
@@ -62,6 +63,8 @@ answer eval can separately collect node spans for model comparisons. [Usage acco
 | `route_template` | `/`, `/chat`, `/metrics/ui` | service chat, browser chat, Web Vitals and client errors |
 | `browser_family` | `chromium`, `firefox`, `webkit`, `other` | chat interaction, Web Vitals and client errors |
 | `document_type` | Workbench document type IDs | required for canvas export and document version actions |
+| `media_audience` | `gm`, `table` | required for media egress |
+| `media_kind` | `image`, `audio` | required for media egress |
 
 Never record prompts, responses, conversation or user IDs, attachment names/content, stack traces,
 filenames, arbitrary URLs/query strings, IP addresses, or free-form exception text. Details needed
@@ -93,6 +96,11 @@ from these server counts. Both audiences use bounded categories with an empty la
 An audio command point counts one new committed GM command receipt. Replays and refusals produce
 no point. A new Play can preserve the currently looping ambience, and a new Stop can fence older
 commands even when the slots are empty. Use table presence for evidence of player listening.
+
+A media egress sample sums the body bytes accepted by the server's ASGI send calls for one
+authorized response. Range reads count the sent window. Interrupted responses count their sent
+prefix. A refusal or an empty body produces no sample. The audience names the endpoint surface.
+Image thumbnails and audio waveforms count toward their source's media kind.
 
 ## Transport, storage, and failure behavior
 

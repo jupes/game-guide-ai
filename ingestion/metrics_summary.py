@@ -101,6 +101,7 @@ _NUMERIC_RUNTIME_UNITS = {
     "ui.interaction.chat_round_trip_ms": "ms",
     "ui.client.error_count": "count",
 }
+_TOTAL_RUNTIME_UNITS = {"service.workbench.media_egress_bytes": "bytes"}
 _BOOLEAN_RUNTIME_NAMES = {
     "service.chat.gate.answerable",
     "service.chat.error",
@@ -125,7 +126,7 @@ def runtime_metric_queries(
     """Legacy Langfuse v1 queries for typed runtime scores plus native usage."""
     numeric = build_query(
         view="scores-numeric",
-        measures=[("value", "avg")],
+        measures=[("value", "avg"), ("value", "sum")],
         group_by="name",
         since=since,
         now_iso=now_iso,
@@ -198,6 +199,8 @@ def summary_from_runtime_metrics(runtime: dict) -> list[dict]:
         name = row.get("name")
         if name in _NUMERIC_RUNTIME_UNITS:
             add(name, _NUMERIC_RUNTIME_UNITS[name], row, "avg_value")
+        elif name in _TOTAL_RUNTIME_UNITS:
+            add(name, _TOTAL_RUNTIME_UNITS[name], row, "sum_value")
     for row in runtime.get("boolean", []):
         name = row.get("name")
         if name in _BOOLEAN_RUNTIME_NAMES:

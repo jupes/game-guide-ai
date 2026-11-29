@@ -20,6 +20,9 @@ from .workbench_contracts import DocumentTypeId
 if TYPE_CHECKING:
     from .audit_log import AuditAction
 
+MediaAudience = Literal["gm", "table"]
+MediaKind = Literal["image", "audio"]
+
 log = logging.getLogger(__name__)
 
 
@@ -34,6 +37,8 @@ class MetricLabels(BaseModel):
     route_template: Literal["/", "/chat", "/metrics/ui"] | None = None
     browser_family: Literal["chromium", "firefox", "webkit", "other"] | None = None
     document_type: Annotated[DocumentTypeId, Field(strict=False)] | None = None
+    media_audience: MediaAudience | None = None
+    media_kind: MediaKind | None = None
 
 
 _SERVICE_LABELS = frozenset({"environment", "release", "mode", "route_template"})
@@ -42,6 +47,7 @@ _UI_LABELS = frozenset(
 )
 _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
 _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
+_MEDIA_LABELS = frozenset({"media_audience", "media_kind"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
 StreamAction = Literal["table.opened", "table.reconnect", "gm.opened", "gm.reconnect"]
 AudioCommandAction = Literal["enable", "disable", "play", "stop"]
@@ -141,6 +147,12 @@ _CATALOG = {
         "required_labels": frozenset(),
         "categories": frozenset(get_args(AudioCommandAction)),
     },
+    "service.workbench.media_egress_bytes": {
+        "kind": "numeric",
+        "unit": "bytes",
+        "labels": _MEDIA_LABELS,
+        "required_labels": _MEDIA_LABELS,
+    },
 }
 
 
@@ -175,7 +187,7 @@ class NumericMetricPoint(BaseModel):
 
     name: str
     kind: Literal["numeric"]
-    unit: Literal["ms", "ratio", "count"]
+    unit: Literal["ms", "ratio", "count", "bytes"]
     value: FiniteFloat = Field(ge=0)
     labels: MetricLabels = Field(default_factory=MetricLabels)
 
@@ -341,4 +353,11 @@ def record_stream_action(sink: MetricsSink, action: StreamAction) -> None:
 def record_audio_command(sink: MetricsSink, action: AudioCommandAction) -> None:
     record_safely(sink, CategoricalMetricPoint(
         name="service.workbench.audio_command", kind="categorical", unit="category", value=action,
+    ))
+
+
+def record_media_bytes(sink: MetricsSink, audience: MediaAudience, media_kind: MediaKind, size: int) -> None:
+    record_safely(sink, NumericMetricPoint(
+        name="service.workbench.media_egress_bytes", kind="numeric", unit="bytes", value=size,
+        labels=MetricLabels(media_audience=audience, media_kind=media_kind),
     ))

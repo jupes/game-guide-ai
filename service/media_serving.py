@@ -41,16 +41,19 @@ none: its authorisation is the one query that found the key.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 
 import anyio
 from starlette.responses import StreamingResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from . import media_objects
 from .media_objects import ObjectStore, StoreLease, via_store
+
+log = logging.getLogger(__name__)
 
 #: SEC-16, MS-7: a table response re-checks its slot every this many bytes.
 RECHECK_BYTES = 1_000_000
@@ -173,10 +176,12 @@ class ByteResponse(StreamingResponse):
         window: ByteWindow,
         size: int,
         recheck: Callable[[], Awaitable[bool]] | None = None,
+        on_bytes_sent: Callable[[int], None] | None = None,
     ) -> None:
         self._lease = lease
         self._chunks = chunks
         self._recheck = recheck
+        self._on_bytes_sent = on_bytes_sent
         super().__init__(
             self._body(window.length), status_code=206 if window.partial else 200, headers=byte_headers(window, size),
             media_type=media_type,
@@ -208,11 +213,26 @@ class ByteResponse(StreamingResponse):
             yield part
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        sent = 0
+
+        async def count_send(message: Message) -> None:
+            nonlocal sent
+            await send(message)
+            if message["type"] == "http.response.body":
+                sent += len(message.get("body", b""))
+
         try:
-            await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, count_send if self._on_bytes_sent is not None else send)
         finally:
-            with anyio.CancelScope(shield=True):
-                await self._release()
+            try:
+                with anyio.CancelScope(shield=True):
+                    await self._release()
+            finally:
+                if sent and self._on_bytes_sent is not None:
+                    try:
+                        self._on_bytes_sent(sent)
+                    except Exception:
+                        log.warning("media byte accounting failed")
 
     async def _release(self) -> None:
         close = getattr(self._chunks, "close", None)
@@ -231,6 +251,7 @@ async def serve(
     size: int,
     window: ByteWindow,
     recheck: Callable[[], Awaitable[bool]] | None = None,
+    on_bytes_sent: Callable[[int], None] | None = None,
 ) -> ByteResponse:
     """The response for `window` of `key`, or the store's refusal: `StoreBusy`
     when every token is taken, `ObjectMissing` when the object has gone,
@@ -244,4 +265,6 @@ async def serve(
     except BaseException:
         lease.close()
         raise
-    return ByteResponse(lease, chunks, media_type=media_type, window=window, size=size, recheck=recheck)
+    return ByteResponse(
+        lease, chunks, media_type=media_type, window=window, size=size, recheck=recheck, on_bytes_sent=on_bytes_sent,
+    )
