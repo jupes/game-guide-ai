@@ -130,6 +130,25 @@ SEARCH_MAX_CHARS = 100
 WRITE_REVISION_MAX = 2**53 - 1
 VERSION_NUMBER_MAX = 1_000_000
 
+# Field and collection ceilings checked against the shared wire registry.
+ERROR_MESSAGE_MAX_CHARS = 500
+ERROR_FIELD_MAX_CHARS = 64
+ERROR_RETRY_AFTER_MAX_S = 86_400
+ERROR_IN_FLIGHT_MAX_ITEMS = 8
+SUGGESTION_LABEL_MAX_CHARS = 60
+DOCUMENT_LINK_TITLE_MAX_CHARS = 200
+ALT_MAX_CHARS = 300
+ASSET_REF_MAX_SIDE = 20_000
+INVOCATION_ATTEMPT_MAX = 100
+DOCUMENT_TYPE_VERSION_MAX = 1000
+BIBLIOGRAPHIC_PAGE_MAX = 2_147_483_647
+TABLE_PLAYING_HANDLES_MAX = 2
+GM_PRESENCE_ALIAS_MAX_CHARS = 60
+GM_PRESENCE_COUNT_MAX = 1000
+GM_SNAPSHOT_MAX_FRAMES = 200
+TABLE_SNAPSHOT_MAX_FRAMES = 50
+TABLE_EVENT_MAX_SLOTS = 2
+
 
 # ── Identifiers ──────────────────────────────────────────────────────────────
 
@@ -744,14 +763,14 @@ class ConflictInfo(_Contract):
 class ErrorInfo(_Contract):
     code: ErrorCode
     #: Presentable as-is, and never echoes GM-private text back (X-7).
-    message: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=500)]
+    message: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=ERROR_MESSAGE_MAX_CHARS)]
     retryable: StrictBool
     #: The request field at fault, for a validation failure.
-    field: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=64)] | None = None
+    field: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=ERROR_FIELD_MAX_CHARS)] | None = None
     #: Only for ``throttled_user`` (RAIL-20): the daily cap has no window to wait out.
-    retry_after_s: Annotated[WireInt, Field(ge=0, le=86_400)] | None = None
+    retry_after_s: Annotated[WireInt, Field(ge=0, le=ERROR_RETRY_AFTER_MAX_S)] | None = None
     #: Only for ``cap_reached`` (X-5): what is holding the cap.
-    in_flight: Annotated[list[InvocationId], Field(max_length=8)] | None = None
+    in_flight: Annotated[list[InvocationId], Field(max_length=ERROR_IN_FLIGHT_MAX_ITEMS)] | None = None
     #: Only for ``conflict`` on a document write or an AI edit.
     conflict: ConflictInfo | None = None
     #: The mask keys at fault, for a 422 answering a reveal (``1kg.1.6``). **Keys
@@ -894,7 +913,7 @@ class ToolSuggestion(_Contract):
     """Decision RAIL-8: a suggestion arms the composer; it never runs."""
 
     tool_id: ToolId
-    label: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=60)]
+    label: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=SUGGESTION_LABEL_MAX_CHARS)]
     #: A Material Symbols Rounded ligature.
     icon: Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z0-9_]{1,40}$")] | None = None
     brief: (
@@ -908,7 +927,7 @@ class DocumentLink(_Contract):
 
     document_id: OpaqueId
     type: DocumentTypeId
-    title: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)]
+    title: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=DOCUMENT_LINK_TITLE_MAX_CHARS)]
     library_category: LibraryCategory
 
     @model_validator(mode="after")
@@ -925,9 +944,9 @@ class AssetRef(_Contract):
     asset_id: OpaqueId
     #: Audio is a cue, never a media result.
     media_type: Literal["image"]
-    alt: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=300)]
-    width: Annotated[WireInt, Field(ge=1, le=20_000)] | None = None
-    height: Annotated[WireInt, Field(ge=1, le=20_000)] | None = None
+    alt: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=ALT_MAX_CHARS)]
+    width: Annotated[WireInt, Field(ge=1, le=ASSET_REF_MAX_SIDE)] | None = None
+    height: Annotated[WireInt, Field(ge=1, le=ASSET_REF_MAX_SIDE)] | None = None
 
 
 class StatBlockCard(_Contract):
@@ -1147,7 +1166,7 @@ class ToolInvocation(_Contract):
     tool_id: ToolId
     status: InvocationStatus
     #: Counts from one; a retry of a failed attempt increments it (RAIL-18).
-    attempt: Annotated[WireInt, Field(ge=1, le=100)]
+    attempt: Annotated[WireInt, Field(ge=1, le=INVOCATION_ATTEMPT_MAX)]
     #: With ``status: done`` this is "finished before it could be cancelled" (RAIL-23).
     cancel_requested: StrictBool
     created_at: Timestamp
@@ -1460,7 +1479,7 @@ class DocumentVersion(_Contract):
 
 class _TypedFields(_Contract):
     type: DocumentTypeId
-    type_version: Annotated[WireInt, Field(ge=1, le=1000)]
+    type_version: Annotated[WireInt, Field(ge=1, le=DOCUMENT_TYPE_VERSION_MAX)]
 
 
 class BibliographicReference(_Contract):
@@ -1470,7 +1489,7 @@ class BibliographicReference(_Contract):
     book: _CardTitle = Field(repr=False)
     chapter: _CardTitle | None = Field(repr=False)
     section: _CardTitle | None = Field(repr=False)
-    page: Annotated[WireInt, Field(ge=0, le=2_147_483_647)] | None
+    page: Annotated[WireInt, Field(ge=0, le=BIBLIOGRAPHIC_PAGE_MAX)] | None
 
 
 def _ordered_references(references: list[BibliographicReference]) -> list[BibliographicReference]:
@@ -1698,7 +1717,7 @@ class EditRetryRequest(_Contract):
 
     schema_version: SchemaVersion
     conversation_id: OpaqueId
-    attempt: Annotated[WireInt, Field(ge=1, le=100)]
+    attempt: Annotated[WireInt, Field(ge=1, le=INVOCATION_ATTEMPT_MAX)]
 
 
 class _EditResultBase(_Contract):
@@ -1733,7 +1752,7 @@ class EditInvocation(_Contract):
     invocation_id: InvocationId
     document_id: OpaqueId
     status: InvocationStatus
-    attempt: Annotated[WireInt, Field(ge=1, le=100)]
+    attempt: Annotated[WireInt, Field(ge=1, le=INVOCATION_ATTEMPT_MAX)]
     cancel_requested: StrictBool
     created_at: Timestamp
     updated_at: Timestamp
@@ -2053,7 +2072,6 @@ IMAGE_MAX_SIDE = 8_192
 IMAGE_MAX_PIXELS = 25_000_000
 AMBIENCE_MAX_MS = 600_000
 ONE_SHOT_MAX_MS = 30_000
-ALT_MAX_CHARS = 300
 CUE_TITLE_MAX_CHARS = 200
 CUE_PAGE_MAX_ITEMS = 50
 PRESENCE_MAX_PARTICIPANTS = 100
@@ -2376,7 +2394,7 @@ class TablePresenceReport(TablePresenceRegistration):
     action: Literal["report"]
     revision: WriteRevision
     state: Literal["pending", "idle", "listening", "muted"]
-    playing_handles: Annotated[list[PresenceHandle], Field(max_length=2)]
+    playing_handles: Annotated[list[PresenceHandle], Field(max_length=TABLE_PLAYING_HANDLES_MAX)]
 
     @model_validator(mode="after")
     def _playing_evidence(self) -> Self:
@@ -3213,17 +3231,20 @@ class PresenceAudio(str, Enum):
 class ParticipantPresence(_Contract):
     participant_id: OpaqueId
     #: Decision AUD-11: an alias travels only on the GM's channel.
-    alias: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=60), AfterValidator(_one_line)]
+    alias: Annotated[
+        str, StringConstraints(strict=True, min_length=1, max_length=GM_PRESENCE_ALIAS_MAX_CHARS),
+        AfterValidator(_one_line),
+    ]
     audio: PresenceAudio
 
 
 class GuestPresence(_Contract):
     """The v1 guests field counts distinct authorized screen grants (threat model §15.7)."""
 
-    connected: Annotated[WireInt, Field(ge=0, le=1000)]
-    listening: Annotated[WireInt, Field(ge=0, le=1000)]
-    muted: Annotated[WireInt, Field(ge=0, le=1000)]
-    pending: Annotated[WireInt, Field(ge=0, le=1000)]
+    connected: Annotated[WireInt, Field(ge=0, le=GM_PRESENCE_COUNT_MAX)]
+    listening: Annotated[WireInt, Field(ge=0, le=GM_PRESENCE_COUNT_MAX)]
+    muted: Annotated[WireInt, Field(ge=0, le=GM_PRESENCE_COUNT_MAX)]
+    pending: Annotated[WireInt, Field(ge=0, le=GM_PRESENCE_COUNT_MAX)]
 
     @model_validator(mode="after")
     def _adds_up(self) -> Self:
@@ -3335,7 +3356,7 @@ class GmSnapshot(_Contract):
     polling mode of ADR RT-9 — ending with ``ready``."""
 
     schema_version: SchemaVersion
-    frames: Annotated[list[GmEvent], Field(min_length=1, max_length=200)]
+    frames: Annotated[list[GmEvent], Field(min_length=1, max_length=GM_SNAPSHOT_MAX_FRAMES)]
 
     @model_validator(mode="after")
     def _complete(self) -> Self:
@@ -3471,7 +3492,7 @@ class TableRevealSnapshotEvent(_EventBase):
     table slot, and with the enrolled device credential its own."""
 
     event: Literal["snapshot"]
-    slots: Annotated[list[TableSlot], Field(min_length=1, max_length=2)]
+    slots: Annotated[list[TableSlot], Field(min_length=1, max_length=TABLE_EVENT_MAX_SLOTS)]
 
     @model_validator(mode="after")
     def _only_what_this_device_is_entitled_to(self) -> Self:
@@ -3587,7 +3608,7 @@ class TableSnapshot(_Contract):
     slot, later the reveal slots, then ``ready`` (ADR RT-4, RT-9)."""
 
     schema_version: SchemaVersion
-    frames: Annotated[list[TableEvent], Field(min_length=1, max_length=50)]
+    frames: Annotated[list[TableEvent], Field(min_length=1, max_length=TABLE_SNAPSHOT_MAX_FRAMES)]
 
     @model_validator(mode="after")
     def _complete(self) -> Self:

@@ -83,6 +83,25 @@ export const SEARCH_MAX_CHARS = 100
 export const WRITE_REVISION_MAX = Number.MAX_SAFE_INTEGER
 export const VERSION_NUMBER_MAX = 1_000_000
 
+// Field and collection ceilings checked against the shared wire registry.
+export const ERROR_MESSAGE_MAX_CHARS = 500
+export const ERROR_FIELD_MAX_CHARS = 64
+export const ERROR_RETRY_AFTER_MAX_S = 86_400
+export const ERROR_IN_FLIGHT_MAX_ITEMS = 8
+export const SUGGESTION_LABEL_MAX_CHARS = 60
+export const DOCUMENT_LINK_TITLE_MAX_CHARS = 200
+export const ALT_MAX_CHARS = 300
+export const ASSET_REF_MAX_SIDE = 20_000
+export const INVOCATION_ATTEMPT_MAX = 100
+export const DOCUMENT_TYPE_VERSION_MAX = 1000
+export const BIBLIOGRAPHIC_PAGE_MAX = 2_147_483_647
+export const TABLE_PLAYING_HANDLES_MAX = 2
+export const GM_PRESENCE_ALIAS_MAX_CHARS = 60
+export const GM_PRESENCE_COUNT_MAX = 1000
+export const GM_SNAPSHOT_MAX_FRAMES = 200
+export const TABLE_SNAPSHOT_MAX_FRAMES = 50
+export const TABLE_EVENT_MAX_SLOTS = 2
+
 // ── Closed vocabularies (pinned by contracts/workbench/v1/registry.json) ─────
 
 export const TOOL_IDS = [
@@ -479,11 +498,11 @@ export type ConflictInfo = z.infer<typeof ConflictInfoSchema>
 export const ErrorInfoSchema = z.object({
   // Any well-formed code: a newer server may know more than this client does.
   code: z.string().regex(/^[a-z][a-z_]{1,39}$/),
-  message: text(1, 500),
+  message: text(1, ERROR_MESSAGE_MAX_CHARS),
   retryable: z.boolean(),
-  field: text(1, 64).nullish(),
-  retry_after_s: z.number().int().min(0).max(86_400).nullish(),
-  in_flight: z.array(InvocationIdSchema).max(8).nullish(),
+  field: text(1, ERROR_FIELD_MAX_CHARS).nullish(),
+  retry_after_s: z.number().int().min(0).max(ERROR_RETRY_AFTER_MAX_S).nullish(),
+  in_flight: z.array(InvocationIdSchema).max(ERROR_IN_FLIGHT_MAX_ITEMS).nullish(),
   /** Only for `conflict` on a document write or an AI edit. */
   conflict: ConflictInfoSchema.nullish(),
   /** The mask keys at fault, for a 422 answering a reveal (1kg.1.6). **Keys only,
@@ -525,7 +544,7 @@ export type ToolInvocationRequest = z.infer<typeof ToolInvocationRequestSchema>
 /** Decision RAIL-8: a suggestion arms the composer; it never runs. */
 export const ToolSuggestionSchema = z.object({
   tool_id: ToolIdSchema,
-  label: text(1, 60),
+  label: text(1, SUGGESTION_LABEL_MAX_CHARS),
   icon: z.string().regex(/^[a-z0-9_]{1,40}$/).nullish(),
   brief: text(1, SUGGESTION_BRIEF_MAX_CHARS).nullish(),
 })
@@ -536,7 +555,7 @@ export const DocumentLinkSchema = z
   .object({
     document_id: OpaqueIdSchema,
     type: z.enum(DOCUMENT_TYPE_IDS),
-    title: text(1, 200),
+    title: text(1, DOCUMENT_LINK_TITLE_MAX_CHARS),
     library_category: z.enum(LIBRARY_CATEGORIES),
   })
   .refine((link) => DOC_TYPE_LIBRARY_CATEGORY[link.type] === link.library_category, {
@@ -548,9 +567,9 @@ export type DocumentLink = z.infer<typeof DocumentLinkSchema>
 const assetRefShape = {
   asset_id: OpaqueIdSchema,
   media_type: z.literal('image'),
-  alt: text(1, 300),
-  width: z.number().int().min(1).max(20_000).nullish(),
-  height: z.number().int().min(1).max(20_000).nullish(),
+  alt: text(1, ALT_MAX_CHARS),
+  width: z.number().int().min(1).max(ASSET_REF_MAX_SIDE).nullish(),
+  height: z.number().int().min(1).max(ASSET_REF_MAX_SIDE).nullish(),
 }
 
 /** No URL, ever (X-10): the client builds a same-origin URL from the id. */
@@ -698,7 +717,7 @@ export const ToolInvocationSchema = z
     entry_id: OpaqueIdSchema.nullish(),
     tool_id: ToolIdSchema,
     status: z.enum(INVOCATION_STATUSES),
-    attempt: z.number().int().min(1).max(100),
+    attempt: z.number().int().min(1).max(INVOCATION_ATTEMPT_MAX),
     /** With `status: 'done'` this is "finished before it could be cancelled" (RAIL-23). */
     cancel_requested: z.boolean(),
     created_at: TimestampSchema,
@@ -864,7 +883,7 @@ function readFields(
 
 const typedShape = {
   type: z.enum(DOCUMENT_TYPE_IDS),
-  type_version: z.number().int().min(1).max(1000),
+  type_version: z.number().int().min(1).max(DOCUMENT_TYPE_VERSION_MAX),
 }
 const rawFields = z.record(z.string(), z.unknown())
 
@@ -925,7 +944,7 @@ const BibliographicReferenceSchema = z.strictObject({
   book: cardLine(CARD_TITLE_MAX_CHARS),
   chapter: cardLine(CARD_TITLE_MAX_CHARS).nullable(),
   section: cardLine(CARD_TITLE_MAX_CHARS).nullable(),
-  page: z.number().int().min(0).max(2_147_483_647).nullable(),
+  page: z.number().int().min(0).max(BIBLIOGRAPHIC_PAGE_MAX).nullable(),
 })
 
 const bibliography = z.array(BibliographicReferenceSchema).min(1).max(RULES_MAX_CITATIONS)
@@ -1114,7 +1133,7 @@ export type EditRequest = z.infer<typeof EditRequestSchema>
 export const EditRetryRequestSchema = refusingProtoKeys(z.strictObject({
   schema_version: z.literal(CONTRACT_VERSION),
   conversation_id: OpaqueIdSchema,
-  attempt: z.number().int().min(1).max(100),
+  attempt: z.number().int().min(1).max(INVOCATION_ATTEMPT_MAX),
 }))
 
 const editResultBase = {
@@ -1145,7 +1164,7 @@ export const EditInvocationSchema = z
     invocation_id: InvocationIdSchema,
     document_id: OpaqueIdSchema,
     status: z.enum(INVOCATION_STATUSES),
-    attempt: z.number().int().min(1).max(100),
+    attempt: z.number().int().min(1).max(INVOCATION_ATTEMPT_MAX),
     cancel_requested: z.boolean(),
     created_at: TimestampSchema,
     updated_at: TimestampSchema,
@@ -1410,7 +1429,6 @@ export const IMAGE_MAX_SIDE = 8192
 export const IMAGE_MAX_PIXELS = 25_000_000
 export const AMBIENCE_MAX_MS = 600_000
 export const ONE_SHOT_MAX_MS = 30_000
-export const ALT_MAX_CHARS = 300
 export const CUE_TITLE_MAX_CHARS = 200
 export const CUE_PAGE_MAX_ITEMS = 50
 export const PRESENCE_MAX_PARTICIPANTS = 100
@@ -1669,7 +1687,8 @@ export const TablePresenceRequestSchema = refusingProtoKeys(z.discriminatedUnion
   z.strictObject({
     ...presenceRegistrationFields, action: z.literal('report'),
     revision: WriteRevisionSchema,
-    state: z.enum(['pending', 'idle', 'listening', 'muted']), playing_handles: z.array(presenceHandle).max(2),
+    state: z.enum(['pending', 'idle', 'listening', 'muted']),
+    playing_handles: z.array(presenceHandle).max(TABLE_PLAYING_HANDLES_MAX),
   }),
   z.strictObject({ ...presenceRegistrationFields, action: z.literal('close') }),
 ]).refine(body => body.action !== 'report' || (
@@ -2283,10 +2302,10 @@ const GmAudioEventSchema = z
 /** AUD-11: an alias travels only on the GM's channel. */
 const ParticipantPresenceSchema = z.object({
   participant_id: OpaqueIdSchema,
-  alias: oneLine(1, 60),
+  alias: oneLine(1, GM_PRESENCE_ALIAS_MAX_CHARS),
   audio: z.enum(PRESENCE_AUDIO),
 })
-const count = z.number().int().min(0).max(1000)
+const count = z.number().int().min(0).max(GM_PRESENCE_COUNT_MAX)
 /** Guests are counted, never named (AUDIO-21). */
 const GuestPresenceSchema = z
   .object({ connected: count, listening: count, muted: count, pending: count })
@@ -2365,7 +2384,10 @@ const PICTURE_ISSUE = {
 
 /** The GM channel read as a resource — a stream's opening frames, and the polling mode of ADR RT-9. */
 export const GmSnapshotSchema = z
-  .object({ schema_version: z.literal(CONTRACT_VERSION), frames: z.array(GmEventSchema).min(1).max(200) })
+  .object({
+    schema_version: z.literal(CONTRACT_VERSION),
+    frames: z.array(GmEventSchema).min(1).max(GM_SNAPSHOT_MAX_FRAMES),
+  })
   .refine((snapshot) => endsWithReady(snapshot.frames), SNAPSHOT_ISSUE)
   .refine((snapshot) => snapshot.frames.filter((frame) => frame.event === 'session').length <= 1, {
     path: ['frames'],
@@ -2455,7 +2477,11 @@ const TableSlotEventSchema = z.object({
 })
 /** The whole picture this device is entitled to, in one frame (ADR RT-4). */
 const TableRevealSnapshotEventSchema = z
-  .object({ ...eventBase, event: z.literal('snapshot'), slots: z.array(TableSlotSchema).min(1).max(2) })
+  .object({
+    ...eventBase,
+    event: z.literal('snapshot'),
+    slots: z.array(TableSlotSchema).min(1).max(TABLE_EVENT_MAX_SLOTS),
+  })
   .refine((frame) => entitledSlots(frame.slots), SLOTS_ISSUE)
 const TableReadyEventSchema = z.object({ ...eventBase, event: z.literal('ready') })
 const TableReconnectEventSchema = z.object({ ...eventBase, event: z.literal('reconnect') })
@@ -2535,7 +2561,10 @@ const DEAD_ISSUE = { path: ['frames'], message: 'a dead resource shows nothing' 
 
 /** The table channel read as a resource: session, one audio frame per slot, later the reveal slots, then ready. */
 export const TableSnapshotSchema = z
-  .object({ schema_version: z.literal(CONTRACT_VERSION), frames: z.array(TableEventSchema).min(1).max(50) })
+  .object({
+    schema_version: z.literal(CONTRACT_VERSION),
+    frames: z.array(TableEventSchema).min(1).max(TABLE_SNAPSHOT_MAX_FRAMES),
+  })
   .refine((snapshot) => endsWithReady(snapshot.frames), SNAPSHOT_ISSUE)
   // Two session frames could disagree about the role, and a reader that took the
   // first would read a different resource from one that took the last.
@@ -3245,7 +3274,7 @@ export interface ReadSnapshot<F> {
 
 const SnapshotEnvelopeSchema = z.object({
   schema_version: z.literal(CONTRACT_VERSION),
-  frames: z.array(z.unknown()).min(1).max(200),
+  frames: z.array(z.unknown()).min(1).max(GM_SNAPSHOT_MAX_FRAMES),
 })
 
 /** ADR RT-4, REVEAL-13: a snapshot is COMPLETE before `ready`, so a live channel
