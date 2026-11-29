@@ -37,7 +37,8 @@ import config
 import service.generate as generate_module
 from ingestion.retrieval import RetrievedChunk
 from service import provider_deadline
-from service.app import _ERROR_DETAIL, app, get_service
+from service.app import app, get_service
+from service.chat_api import _ERROR_DETAIL
 from service.generate import LLMClient
 from service.model_catalog import DEFAULT_ALIAS
 from service.models import ChatResponse

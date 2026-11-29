@@ -147,7 +147,7 @@ _PRECHECK_MESSAGES: Final = {
     ErrorCode.ACCOUNT_LIMIT_REACHED: STORAGE_CAP_MESSAGE,
 }
 
-#: `/chat`'s provider-error categories (`service.app.normalize_llm_error`), in
+#: `/chat`'s provider-error categories (`service.chat_api.normalize_llm_error`), in
 #: its order: `APITimeoutError` subclasses `APIConnectionError`, so it comes
 #: first. This module cannot import `service.app` (which imports it through the
 #: route module); a test asserts the two classifications agree (I4).

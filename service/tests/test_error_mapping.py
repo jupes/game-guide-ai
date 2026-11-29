@@ -26,7 +26,7 @@ import httpx
 import openai
 import pytest
 
-from service.app import ERROR_STATUS, normalize_llm_error
+from service.chat_api import ERROR_STATUS, normalize_llm_error
 
 _REQUEST = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
 

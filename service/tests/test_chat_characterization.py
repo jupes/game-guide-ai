@@ -73,6 +73,7 @@ import ingestion.rerank as rerank_module
 import ingestion.retrieval as retrieval
 import service.app as service_app
 import service.generate as generate_module
+from service import chat_api
 from service.app import app, require_session
 from service.history import InMemoryMessageStore, StoredAttachment
 from service.metrics import MetricPoint
@@ -357,7 +358,7 @@ class RecordingSink:
 
 
 class CountingBudget:
-    """Stands in for `service.app.check_chat_request`: counts, then raises the
+    """Stands in for `service.chat_api.check_chat_request`: counts, then raises the
     configured refusal or passes through to the real budget."""
 
     def __init__(self, real: Callable[[int], None], exc: BaseException | None = None) -> None:
@@ -667,7 +668,7 @@ def _timeout() -> openai.APITimeoutError:
 def _d4(category: str, retryable: bool) -> dict[str, object]:
     """The D4 provider-error body, as the generation branch answers it."""
     return {"detail": {"category": category, "retryable": retryable,
-                       "message": service_app._ERROR_DETAIL[category]}}
+                       "message": chat_api._ERROR_DETAIL[category]}}
 
 
 def assert_logs_content_free(caplog: pytest.LogCaptureFixture, *present: str) -> None:
@@ -1257,7 +1258,7 @@ def _arrange_gate(
         return Gate(429, headers={"x-chat-throttled": "daily"}, probe=lambda: day.calls["for_account"]), kwargs
     if case == "account_cap_reached":
         monkeypatch.setattr(config, "CHAT_ACCOUNT_DAILY_CAP", 0)
-        return Gate(429, {"detail": service_app.ACCOUNT_CAP_DETAIL},
+        return Gate(429, {"detail": chat_api.ACCOUNT_CAP_DETAIL},
                     headers={"x-chat-throttled": "account"}, probe=lambda: day.calls["for_account"]), kwargs
     if case == "per_user_throttle":
         budget.exc = RateLimited(7)
@@ -1289,8 +1290,8 @@ def test_pre_retrieval_gates_fail_closed_without_spending_retrieval(
 ) -> None:
     store = ProbedStore()
     day = ProbedDay()
-    budget = CountingBudget(service_app.check_chat_request)
-    monkeypatch.setattr(service_app, "check_chat_request", budget)
+    budget = CountingBudget(chat_api.check_chat_request)
+    monkeypatch.setattr(chat_api, "check_chat_request", budget)
     gate, kwargs = _arrange_gate(case, monkeypatch, store, day, budget)
     prompt = kwargs.pop("prompt", FAILING_PROMPT)
     run = post_chat(prompt, rows=HIT, store=store, day=day, **kwargs)
@@ -1338,8 +1339,8 @@ def test_additive_evidence_preserves_pre_retrieval_gates(
 ) -> None:
     monkeypatch.setattr(config, "RAG_ADDITIVE_EVIDENCE", True)
     store, day = ProbedStore(), ProbedDay()
-    budget = CountingBudget(service_app.check_chat_request)
-    monkeypatch.setattr(service_app, "check_chat_request", budget)
+    budget = CountingBudget(chat_api.check_chat_request)
+    monkeypatch.setattr(chat_api, "check_chat_request", budget)
     if case == "everything_down":
         store.faults.update({method: db_down(method) for method in (
             "claim_conversation", "conversation_binding", "claim_conversation_strategy", "attachments_for",
@@ -1398,8 +1399,8 @@ def test_per_user_throttle_refuses_a_chat_call_before_ownership_or_strategy(
     ownership and bind no strategy too (mutant M9: moving `_throttle_chat` below
     `_authorize_conversation` / `claim_conversation_strategy` in service/app.py
     survives the full unit suite without this)."""
-    budget = CountingBudget(service_app.check_chat_request, exc=RateLimited(7))
-    monkeypatch.setattr(service_app, "check_chat_request", budget)
+    budget = CountingBudget(chat_api.check_chat_request, exc=RateLimited(7))
+    monkeypatch.setattr(chat_api, "check_chat_request", budget)
     run = post_chat(FAILING_PROMPT, rows=HIT)
     assert run.response.status_code == 429
     assert run.response.headers.get("retry-after") == "7"

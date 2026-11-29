@@ -360,7 +360,7 @@ def test_a_turn_whose_embedding_times_out_spends_the_pilot_day(
 def test_a_failed_turn_spends_its_own_accounts_day_and_nobody_elses(
     ledger: _Ledger, usage_day: UsageDay, no_backoff: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from service.app import ACCOUNT_CAP_DETAIL
+    from service.chat_api import ACCOUNT_CAP_DETAIL
 
     monkeypatch.setattr(config, "CHAT_ACCOUNT_DAILY_CAP", 1)
     monkeypatch.setattr(config, "CHAT_DAILY_CAP", 500)

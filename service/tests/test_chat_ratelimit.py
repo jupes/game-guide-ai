@@ -101,7 +101,7 @@ def test_a_throttled_chat_says_who_threw_it_and_when_to_return(store) -> None:
     status code cannot prove our limiter fired. The marker says it did, and its
     value says which control — the UI needs different words for "slow down" and
     "the day's budget is gone"."""
-    from service.app import CHAT_THROTTLE_HEADER
+    from service.chat_api import CHAT_THROTTLE_HEADER
 
     refused = _spend_budget(_client_as(store))
     assert refused.status_code == 429
@@ -110,7 +110,7 @@ def test_a_throttled_chat_says_who_threw_it_and_when_to_return(store) -> None:
 
 
 def test_an_ordinary_answer_carries_no_throttle_marker(store) -> None:
-    from service.app import CHAT_THROTTLE_HEADER
+    from service.chat_api import CHAT_THROTTLE_HEADER
 
     ok = _client_as(store).post("/chat", json={"prompt": "what does fireball do"})
     assert ok.status_code == 200
@@ -210,7 +210,7 @@ def test_the_days_last_question_is_answered_and_the_next_is_refused(store) -> No
 def test_the_cap_refusal_names_the_daily_control_not_the_hourly_one(store) -> None:
     """The UI shows different words for the two, so the marker has to distinguish
     them: 'slow down' is wrong and actively misleading once the day is spent."""
-    from service.app import CHAT_THROTTLE_HEADER
+    from service.chat_api import CHAT_THROTTLE_HEADER
 
     client = _client_with_day(store, _FixedDay(pilot=config.CHAT_DAILY_CAP))
     refused = client.post("/chat", json={"prompt": "one more"})
@@ -221,7 +221,7 @@ def test_the_cap_refusal_names_the_daily_control_not_the_hourly_one(store) -> No
 
 def test_the_accounts_last_operation_is_answered_and_the_next_is_refused(store) -> None:
     """The per-account half, symmetric with the pilot-wide one above."""
-    from service.app import ACCOUNT_CAP_DETAIL, CHAT_THROTTLE_HEADER
+    from service.chat_api import ACCOUNT_CAP_DETAIL, CHAT_THROTTLE_HEADER
 
     day = _FixedDay(account=config.CHAT_ACCOUNT_DAILY_CAP - 1)
     client = _client_with_day(store, day)
@@ -238,7 +238,7 @@ def test_the_accounts_last_operation_is_answered_and_the_next_is_refused(store) 
 def test_the_account_cap_is_checked_before_the_pilot_cap(store) -> None:
     """Both spent names the account, never the pilot: the tester's own budget
     is the more specific -- and more actionable -- of the two answers."""
-    from service.app import CHAT_THROTTLE_HEADER
+    from service.chat_api import CHAT_THROTTLE_HEADER
 
     day = _FixedDay(pilot=config.CHAT_DAILY_CAP, account=config.CHAT_ACCOUNT_DAILY_CAP)
     client = _client_with_day(store, day)
