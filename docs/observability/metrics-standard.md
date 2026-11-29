@@ -36,6 +36,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.chat.error_category` | categorical | `validation`, `dependency`, `handler`, `unknown` | `/chat` middleware |
 | `service.workbench.document_version_action` | categorical | `fields_saved`, `field_conflict`, `version_restored`, `version_sealed` | GM document routes |
 | `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
+| `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
 | `ui.web_vital.ttfb_ms` | numeric | `ms` | browser |
 | `ui.web_vital.fcp_ms` | numeric | `ms` | browser |
 | `ui.web_vital.lcp_ms` | numeric | `ms` | browser |
@@ -81,6 +82,12 @@ or rotation commits. A reveal update emits once, and replacing a disclosure can 
 stop point alongside the new display point. Stop-all can end several disclosures in one
 transaction. An empty Stop remains in the audit ledger as an authorized request and produces
 no transition point. Session closure records the session action for its implicit cleanup.
+
+A stream open point counts the start of a response body backed by an admitted lease. A reconnect
+point counts creation of the terminal reconnect frame. The Table inactive frame, rejected admission
+and a client closing its stream produce no reconnect point. The GM protocol uses a reconnect frame
+to prompt a fresh authorized read when its stream closes. Browser receipt and recovery are separate
+from these server counts. Both audiences use bounded categories with an empty label set.
 
 ## Transport, storage, and failure behavior
 

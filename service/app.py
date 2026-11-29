@@ -405,9 +405,9 @@ def _build_stores(db: Database) -> None:
     # route reaches stored text (T-23), over the same rows.
     _state["table_reads"] = TableReads(db, reveal_rows, PostgresDocumentStore())
     if config.TABLE_STREAMS_ENABLED:
-        table_streams = build_table_streams(db)
+        table_streams = build_table_streams(db, metrics=metrics)
         _state["table_streams"] = table_streams
-        _state["gm_streams"] = build_gm_streams(db, table_streams)
+        _state["gm_streams"] = build_gm_streams(db, table_streams, metrics=metrics)
     runner.register(EXPIRE_KIND, table_sessions.expire_handler())
     runner.register(
         DIVIDER_KIND, SessionDividers(db, sessions=sessions, store=PostgresSessionDividerStore()).handler()

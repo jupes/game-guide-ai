@@ -15,6 +15,7 @@ import psycopg
 from .db import Database
 from .gm_stream_admission import GmAdmission, GmLease
 from .gm_stream_reads import GM_STREAM_LIMIT, GmReads, GmWatch
+from .metrics import MetricsSink, NoopMetricsSink, record_stream_action
 from .table_admission import LEASE_HEARTBEAT_S
 from .table_fanout import RECONNECT_FRAME
 from .table_stream_events import CAMPAIGN_WAKEUP_CHANNEL, SESSION_WAKEUP_CHANNEL
@@ -89,6 +90,7 @@ class GmStreams:
         self, admission: GmAdmission, reads: GmReads, table_streams: TableStreams, *,
         poll_s: float = 2.0, heartbeat_s: float = 1.0,
         lifetime_s: Callable[[], float] = lambda: random.uniform(240, 280),
+        metrics: MetricsSink = NoopMetricsSink(),
     ) -> None:
         self.admission = admission
         self._reads = reads
@@ -96,6 +98,7 @@ class GmStreams:
         self._poll_s = poll_s
         self._heartbeat_s = heartbeat_s
         self._lifetime_s = lifetime_s
+        self._metrics = metrics
         self._viewers: set[_Viewer] = set()
         self._wake = asyncio.Event()
         self._worker: asyncio.Task[None] | None = None
@@ -139,6 +142,10 @@ class GmStreams:
             for viewer in self._viewers:
                 viewer.update(None, loop.time())
 
+    def _reconnect_frame(self) -> bytes:
+        record_stream_action(self._metrics, "gm.reconnect")
+        return RECONNECT_FRAME
+
     async def bytes(
         self, lease: GmLease, *, auth_expires_at: datetime, include_presence: bool = True,
     ) -> AsyncGenerator[bytes]:
@@ -149,8 +156,9 @@ class GmStreams:
         viewer = _Viewer(lease.watch)
         previous: GmSnapshot | None = None
         try:
+            record_stream_action(self._metrics, "gm.opened")
             if self._closed or len(self._viewers) >= GM_STREAM_LIMIT:
-                yield RECONNECT_FRAME
+                yield self._reconnect_frame()
                 return
             self._viewers.add(viewer)
             self._wake.set()
@@ -191,13 +199,13 @@ class GmStreams:
                 for frame in updates:
                     if (viewer.closed or viewer.picture != current or datetime.now(UTC) >= auth_expires_at
                             or loop.time() >= expires or loop.time() - viewer.checked >= _FRESH_FOR_S):
-                        yield RECONNECT_FRAME
+                        yield self._reconnect_frame()
                         return
                     yield f"event: {frame.event}\ndata: {frame.model_dump_json()}\n\n".encode()
                 previous = current
                 if not updates:
                     yield b": heartbeat\n\n"
-            yield RECONNECT_FRAME
+            yield self._reconnect_frame()
         finally:
             self._viewers.discard(viewer)
             with anyio.CancelScope(shield=True):
@@ -222,5 +230,7 @@ class GmStreams:
         await self._stop_worker()
 
 
-def build_gm_streams(db: Database, table_streams: TableStreams) -> GmStreams:
-    return GmStreams(GmAdmission(db), GmReads(db), table_streams)
+def build_gm_streams(
+    db: Database, table_streams: TableStreams, *, metrics: MetricsSink = NoopMetricsSink(),
+) -> GmStreams:
+    return GmStreams(GmAdmission(db), GmReads(db), table_streams, metrics=metrics)
