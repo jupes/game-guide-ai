@@ -8,6 +8,7 @@
  */
 
 import React from 'react'
+import { materialSymbolClass } from './iconFont'
 import './GameContentCard.css'
 
 // ── Props (mirrors the DS d.ts exactly) ──────────────────────────────────────
@@ -82,6 +83,8 @@ export function GameContentCard({
   style,
 }: GameContentCardProps): React.JSX.Element {
   const meta = KINDS[kind] ?? { label: '', icon: '', accent: '' }
+  const kickerIcon = icon ?? meta.icon
+  const kickerIconClass = `${materialSymbolClass(kickerIcon)} game-content-card__kicker-icon`
   const compact = density === 'compact'
   const visibleStats = stats?.filter((s) => s.value !== null && s.value !== undefined && s.value !== '')
 
@@ -91,11 +94,11 @@ export function GameContentCard({
         {!compact && (
           <div className="game-content-card__kicker-row">
             <span
-              className="material-symbols-rounded game-content-card__kicker-icon"
+              className={kickerIconClass}
               style={{ color: accent ?? meta.accent }}
               aria-hidden="true"
             >
-              {icon ?? meta.icon}
+              {kickerIcon}
             </span>
             <span className="game-content-card__kicker-label">{kindLabel ?? meta.label}</span>
             {badge && <span className="game-content-card__badge-slot">{badge}</span>}
@@ -104,11 +107,11 @@ export function GameContentCard({
         <div className="game-content-card__title-row">
           {compact && (
             <span
-              className="material-symbols-rounded game-content-card__kicker-icon game-content-card__kicker-icon--compact"
+              className={`${kickerIconClass} game-content-card__kicker-icon--compact`}
               style={{ color: accent ?? meta.accent }}
               aria-hidden="true"
             >
-              {icon ?? meta.icon}
+              {kickerIcon}
             </span>
           )}
           <h3 className="game-content-card__title">{title}</h3>

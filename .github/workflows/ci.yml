@@ -377,6 +377,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Differential fuzz (Pydantic vs Zod)
         run: uv run --frozen --no-sync python contracts/workbench/tools/differential_fuzz.py
+      - name: Verify the self-hosted icon font matches UI sources
+        run: uv run ui/scripts/subsetMaterialSymbols.py --check
 
   # Auto-deploy when everything above is green. A metrics REGRESSION blocks
   # this job; override by re-running the workflow with force_deploy=true

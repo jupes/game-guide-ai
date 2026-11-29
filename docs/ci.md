@@ -141,6 +141,11 @@ summary at `ui/e2e-results/performance.md`. CI adds the Markdown table to the
 run summary and retains the directory as a 30-day artifact even when the gate
 fails.
 
+The contract parity job also checks the self-hosted icon subset against the
+locked UI font and current icon names. After installing UI dependencies, run
+`uv run ui/scripts/subsetMaterialSymbols.py` to refresh the WOFF2, icon list, and
+license. Dynamic icons outside that list load the original same-origin font on demand.
+
 ## The regression gate ("flag, then proceed or back out")
 
 `retrieval-metrics` runs `ingestion/eval_golden.py` against the corpus DB and then

@@ -52,6 +52,16 @@ describe('Avatar — icon variant', () => {
     const icon = screen.getByTestId('avatar').querySelector('.material-symbols-rounded')
     expect(icon).not.toBeNull()
     expect(icon?.textContent).toBe('auto_stories')
+    expect(icon).not.toHaveClass('material-symbols-rounded--full')
+  })
+
+  it('preserves an icon name supplied dynamically outside the usual subset', () => {
+    const name = ['android', 'cell', 'dual', '4', 'bar', 'alert'].join('_')
+    render(<Avatar icon={name} data-testid="avatar" />)
+    const icon = screen.getByTestId('avatar').querySelector('.avatar__icon')
+    expect(icon).toHaveTextContent(name)
+    expect(icon).toHaveClass('material-symbols-rounded--full')
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('prefers src over icon when both provided', () => {

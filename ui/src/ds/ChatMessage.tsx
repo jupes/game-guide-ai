@@ -16,6 +16,7 @@
 
 import React from 'react'
 import { deriveInitials } from './Avatar'
+import { materialSymbolClass } from './iconFont'
 import './ChatMessage.css'
 
 // ── Props (mirrors the DS d.ts exactly) ──────────────────────────────────────
@@ -52,7 +53,7 @@ function MessageAvatar({ role, author, avatar, avatarIcon }: AvatarProps) {
       {avatar ? (
         <img src={avatar} alt={author ?? ''} />
       ) : avatarIcon ? (
-        <span className="chat-message__avatar-icon material-symbols-rounded">
+        <span className={`chat-message__avatar-icon ${materialSymbolClass(avatarIcon)}`}>
           {avatarIcon}
         </span>
       ) : role === 'dm' ? (

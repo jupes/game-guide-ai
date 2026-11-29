@@ -11,6 +11,7 @@
  */
 
 import React from 'react'
+import { materialSymbolClass } from './iconFont'
 import './Chip.css'
 
 export interface ChipProps {
@@ -111,7 +112,7 @@ export function Chip({
 
       {/* Leading icon (hidden when filter-selected shows check instead) */}
       {icon && !isFilterSelected && (
-        <span className="material-symbols-rounded chip__icon" aria-hidden="true">
+        <span className={`${materialSymbolClass(icon)} chip__icon`} aria-hidden="true">
           {icon}
         </span>
       )}
