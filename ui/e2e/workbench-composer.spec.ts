@@ -142,6 +142,8 @@ test('a hydrated Rules card exposes its numbered sources by touch and keyboard o
     items: [{ schema_version: 1, entry_kind: 'tool', entry_id: ENTRY, created_at: invocation.created_at,
       brief: 'Look up cover', invocation }],
   } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
   await page.goto(WORKSPACE)
   const details = page.locator('.tool-card details').filter({ hasText: '2 sources' })
   const summary = details.locator('summary')
