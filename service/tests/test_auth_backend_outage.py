@@ -26,7 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import config
-from service import app as app_module
+from service import auth_api
 from service.app import app, get_auth_store, get_service
 from service.auth_store import EmailTaken, InMemoryAuthStore, User
 from service.hashing import HashingCapacityError
@@ -202,7 +202,7 @@ def test_hashing_saturation_keeps_its_own_shed_message():
     def explode(_password: str) -> str:
         raise HashingCapacityError("all hash slots busy")
 
-    with mock.patch.object(app_module, "hash_password", explode):
+    with mock.patch.object(auth_api, "hash_password", explode):
         r = client.post("/auth/signup", json={**CREDENTIALS, "invite": token})
     assert r.status_code == 503
     assert r.json()["detail"] == "busy, please retry"

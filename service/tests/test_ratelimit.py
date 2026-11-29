@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import config
-from service import ratelimit
+from service import auth_api, ratelimit
 from service.app import app, get_auth_store
 from service.auth_store import InMemoryAuthStore
 from service.ratelimit import RateLimited, SlidingWindowLimiter
@@ -257,19 +257,18 @@ def test_signup_is_throttled_too(store) -> None:
 def test_throttle_runs_before_any_hashing(store, monkeypatch) -> None:
     """The point of the limit is to cap how much argon2 work an anonymous caller
     can trigger — so it must be checked before the hash, not after."""
-    from service import app as app_module
-
     hashes: list[str] = []
 
     def _record(stored: str, pw: str) -> bool:
         hashes.append(pw)
         return False
 
-    monkeypatch.setattr(app_module, "verify_password", _record)
+    monkeypatch.setattr(auth_api, "verify_password", _record)
     client = TestClient(app)
     for _ in range(config.AUTH_RATE_LIMIT_PER_ACCOUNT):
         _login(client)
     before = len(hashes)
+    assert before > 0, "an allowed attempt reached the hasher"
     assert _login(client).status_code == 429
     assert len(hashes) == before, "a throttled attempt must not reach the hasher"
 
