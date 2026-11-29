@@ -124,6 +124,7 @@ test('a GM can start and end the live table from the phone workspace', async ({ 
 
 test('a phone starts an explicit one-shot document edit and records the result', async ({ page }) => {
   await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
   const campaign = `/campaigns/${CAMPAIGN_ID}`
   const path = `${campaign}/documents/${DOCUMENT_ID}`
   let enabled = false
@@ -223,6 +224,8 @@ test('a phone starts an explicit one-shot document edit and records the result',
   await expect(message).toBeFocused()
   await expect(page.locator('.gm-composer__edit-target')).toContainText(`Editing ${DOCUMENT_TITLE} · whole document`)
   await expect(page.getByRole('combobox', { name: 'Message', exact: true })).toHaveCount(0)
+  expect((await message.boundingBox())?.width).toBeGreaterThanOrEqual(160)
+  await expect(send).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('Escape')
   await expect(send).toHaveCount(0)
   await expect(message).toHaveValue('Keep this instruction')

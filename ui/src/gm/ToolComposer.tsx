@@ -377,7 +377,7 @@ export function ToolComposer({
           />
         </div>
         {editTarget ? (
-          <Button variant="tonal" size="small" onClick={submit}
+          <Button variant="tonal" size="small" className="gm-composer__edit-submit" onClick={submit}
             disabled={sendUnavailable || overLength || trimWire(draft) === ''}>Edit document</Button>
         ) : <IconButton
           icon="send"
