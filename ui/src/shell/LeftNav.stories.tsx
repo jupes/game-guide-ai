@@ -33,7 +33,7 @@ type Story = StoryObj<typeof meta>
 // 1dw: the header's "New conversation" and each row's "Rename …" are both
 // small IconButtons (ds/IconButton's 44px floor, ds/IconButton.stories.tsx
 // `Sizes`/`DarkSizes`) — but that ds/ story never renders LeftNav, so a
-// narrower rule scoped to `.left-nav__conversation-rename` (or any other
+// narrower rule scoped to `.left-nav__conversation-action` (or any other
 // LeftNav-only selector) could shrink either one without either ds/ story or
 // this file's own jsdom tests ever noticing. Measured here, at the call site.
 export const Playground: Story = {

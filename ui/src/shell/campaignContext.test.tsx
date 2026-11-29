@@ -196,6 +196,32 @@ afterEach(() => {
   window.history.replaceState(null, '', '/')
 })
 
+describe('conversation deletion', () => {
+  it.each([204, 401])('ignores a late %s after the account changes', async status => {
+    const local = new MemoryConversationStore()
+    const { id } = local.create('sage', 'Local ferry notes')
+    const { server, signal } = await mount({
+      local, route: call => call.method === 'DELETE' ? 'defer' : defaultRoute(call),
+    })
+    const oldDelete = live.c.deleteOwnedConversation
+    const deletion = oldDelete(id)
+    const sent = server.calls.at(-1)!
+    expect(sent).toMatchObject({ method: 'DELETE', url: `/conversations/${id}` })
+    await switchAccount(signal, BOB)
+    act(() => live.nav.setConversationId(id))
+    expect(sent.signal?.aborted).toBe(true)
+    await act(async () => {
+      sent.reply({ status })
+      await expect(deletion).resolves.toBe(false)
+    })
+    expect(live.user.user.id).toBe(BOB)
+    expect(live.nav.conversationId).toBe(id)
+    expect(local.get(id)?.title).toBe('Local ferry notes')
+    expect(await oldDelete(id)).toBe(false)
+    expect(server.lines().filter(line => line.startsWith('DELETE '))).toHaveLength(1)
+  })
+})
+
 describe('permanent deletion of the selected campaign', () => {
   const marker = (campaignId: string) => ({ campaignId, documentId: '*', sessionId: 'ses_a', epoch: 1, commandId: 'cmd_stop' })
   const pending: Route = call => call.url.endsWith('/delete') ? 'defer' : defaultRoute(call)

@@ -13,7 +13,7 @@ export interface IconButtonProps {
   disabled?: boolean
   /** Temporarily unavailable, while staying in the focus order. */
   'aria-disabled'?: boolean
-  'aria-haspopup'?: 'menu'
+  'aria-haspopup'?: 'menu' | 'dialog'
   'aria-expanded'?: boolean
   'aria-controls'?: string
   /** Accessible label — required since the button has no text. */

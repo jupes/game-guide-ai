@@ -45,6 +45,7 @@ import {
   concludeCampaign,
   createCampaign as postCampaign,
   deleteCampaign,
+  deleteConversation,
   type CampaignDeleteResult,
   getCampaign,
   getConversation,
@@ -155,6 +156,7 @@ export interface CampaignContextValue {
   clearCampaign(): Promise<SwitchOutcome>
   prepareCampaignDeletion(scopeKey: string): Promise<boolean>
   deleteSelectedCampaign(scopeKey: string, password: string): Promise<CampaignDeleteResult>
+  deleteOwnedConversation(id: string): Promise<boolean>
   /** Only in `failed`; a no-op while its own request is in flight. */
   retrySelection(): void
   /** Single-flight; guards run before the POST; on `created` the campaign
@@ -660,6 +662,32 @@ class CampaignStore {
     return allowed === 'switched' && this.nav.mode === 'gm' && this.nav.screen === 'workspace'
   }
 
+  async deleteOwnedConversation(id: string, account: string, local: ConversationStore): Promise<boolean> {
+    if (this.snap.account !== account) return false
+    const epoch = this.epoch
+    const result = await deleteConversation(id, this.fetcher())
+    if (epoch !== this.epoch) return false
+    if (result === 'unauthorized') notifyUnauthorized()
+    if (result !== 'deleted') return false
+    local.remove(id)
+    if (local.get(id) !== undefined) return false
+
+    if (this.nav.conversationId === id) this.nav.setConversationId(null)
+    if (this.parkedThread?.id === id) this.parkedThread = null
+    this.threadStore.forget(id)
+    this.knownCampaignThreads.delete(id)
+    const { pendingThread, threads, campaignThreads } = this.snap
+    if (pendingThread === id || threads.includes(id) || campaignThreads.includes(id)) {
+      this.set({
+        ...this.snap,
+        pendingThread: pendingThread === id ? null : pendingThread,
+        threads: threads.filter(thread => thread !== id),
+        campaignThreads: campaignThreads.filter(thread => thread !== id),
+      })
+    }
+    return true
+  }
+
   async deleteSelectedCampaign(scopeKey: string, password: string, account: string, local: ConversationStore): Promise<CampaignDeleteResult> {
     const { scope } = this.snap
     if (!scope || scope.key !== scopeKey || this.nav.mode !== 'gm' || this.nav.screen !== 'workspace') return { kind: 'failed' }
@@ -868,6 +896,7 @@ const INERT: CampaignContextValue = {
   clearCampaign: inertOutcome<SwitchOutcome>('unchanged'),
   prepareCampaignDeletion: inertOutcome(false),
   deleteSelectedCampaign: inertOutcome<CampaignDeleteResult>({ kind: 'failed' }),
+  deleteOwnedConversation: inertOutcome(false),
   retrySelection: () => {},
   createCampaign: inertOutcome<CreateOutcome>(FAILED),
   setConcluded: inertOutcome<ConcludeOutcome>('failed'),
@@ -940,6 +969,8 @@ export function CampaignProvider({ children, restore = null, fetchImpl }: Campai
     clearCampaign: store.clearCampaign,
     prepareCampaignDeletion: store.prepareCampaignDeletion,
     deleteSelectedCampaign: (key, password) => store.deleteSelectedCampaign(key, password, userId, local),
+    deleteOwnedConversation: id => authStatus === 'authenticated'
+      ? store.deleteOwnedConversation(id, account, local) : Promise.resolve(false),
     retrySelection: store.retrySelection,
     createCampaign: store.createCampaign,
     setConcluded: store.setConcluded,
@@ -949,7 +980,7 @@ export function CampaignProvider({ children, restore = null, fetchImpl }: Campai
     isCurrentScope: store.isCurrentScope,
     // Only these four snapshot fields reach the value, so a change to the document key,
     // the thread bookkeeping or anything else does not re-render a useCampaign consumer (C-13).
-  }), [snap.enabled, snap.list, snap.selection, snap.scope, store, userId, local])
+  }), [snap.enabled, snap.list, snap.selection, snap.scope, store, userId, local, authStatus, account])
   const documentValue = React.useMemo<CampaignDocumentValue>(() => ({
     documentKey: snap.documentKey,
     setDocumentKey: store.setDocumentKey,

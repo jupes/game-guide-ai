@@ -51,9 +51,12 @@ interface IndexValue {
   rows: Rows
   isCurrent(): boolean
   bindAfterTurn(id: string, mode: ChatMode): void
+  forget(id: string): void
 }
 
-const IndexContext = React.createContext<IndexValue>({ rows: EMPTY, isCurrent: () => true, bindAfterTurn: () => {} })
+const IndexContext = React.createContext<IndexValue>({
+  rows: EMPTY, isCurrent: () => true, bindAfterTurn: () => {}, forget: () => {},
+})
 
 export function ConversationIndexProvider({ children, fetchImpl = fetch }: {
   children: React.ReactNode
@@ -65,6 +68,7 @@ export function ConversationIndexProvider({ children, fetchImpl = fetch }: {
   const session = React.useMemo(() => createSession(account, enabled, fetchImpl), [account, enabled, fetchImpl])
   const [loaded, setLoaded] = React.useState<{ session: Session; rows: Rows } | null>(null)
   const [bound, setBound] = React.useState<{ session: Session; rows: Rows } | null>(null)
+  const [forgotten, setForgotten] = React.useState<{ session: Session; ids: ReadonlySet<string> } | null>(null)
 
   React.useLayoutEffect(() => {
     session.setCurrent(true)
@@ -82,13 +86,21 @@ export function ConversationIndexProvider({ children, fetchImpl = fetch }: {
 
   const rows = React.useMemo(() => {
     const index = loaded?.session === session ? loaded.rows : EMPTY
-    return bound?.session === session ? new Map([...index, ...bound.rows]) : index
-  }, [loaded, bound, session])
+    const combined = bound?.session === session ? new Map([...index, ...bound.rows]) : index
+    if (forgotten?.session !== session) return combined
+    return new Map([...combined].filter(([id]) => !forgotten.ids.has(id)))
+  }, [loaded, bound, forgotten, session])
   React.useLayoutEffect(() => session.setRows(rows), [rows, session])
 
   const value = React.useMemo<IndexValue>(() => ({
     rows,
     isCurrent: session.isCurrent,
+    forget(id) {
+      if (!session.isCurrent()) return
+      setForgotten(previous => ({
+        session, ids: new Set([...(previous?.session === session ? previous.ids : []), id]),
+      }))
+    },
     bindAfterTurn(id, mode) {
       void session.bind(id, mode).then((row) => {
         if (row === null || !session.isCurrent()) return
