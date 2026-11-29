@@ -17,10 +17,11 @@ from service.db import Database, PoolSettings
 from service.gm_stream_admission import GmAdmission
 from service.gm_stream_reads import GmReads, GmWatch
 from service.gm_streams import GmStreams, _updates
+from service.metrics import MetricPoint
 from service.reveals import GmReveal
 from service.reveals_api import _state_of
-from service.table_admission import LEASE_EXPIRY, TableFull
-from service.table_fanout import TableFanout, listen_table_wakeups
+from service.table_admission import LEASE_EXPIRY, TableAdmission, TableFull
+from service.table_fanout import RECONNECT_FRAME, TableFanout, listen_table_wakeups
 from service.table_reads import TableStreamReads
 from service.table_stream_events import SESSION_WAKEUP_CHANNEL
 from service.table_streams import TableStreams
@@ -130,6 +131,62 @@ def test_four_reserved_permits_across_instances_and_expired_lease_cannot_release
             world.db.close()
 
     asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+
+
+@pytest.mark.parametrize("broken_sink", [False, True])
+def test_stream_metrics_count_authorized_response_start_and_terminal_reconnect(dsn, broken_sink):
+    world = _pg_world(dsn, fill=True)
+    campaign = _campaign(world)
+    _dm(dsn, world.owner)
+    _session(world, campaign)
+    player = world.players[0]
+    _seat(world, campaign, "confirmed", player)
+    points: list[MetricPoint] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+            if broken_sink:
+                raise RuntimeError("metrics unavailable")
+
+    async def scenario():
+        db = Database(dsn, PoolSettings(sync_max=0, async_max=2))
+        sink = Sink()
+        table = TableStreams(
+            TableAdmission(db),
+            TableFanout(TableStreamReads(db), lambda notify: listen_table_wakeups(dsn, notify), lifetime_s=lambda: 0),
+            metrics=sink,
+        )
+        gm = GmStreams(GmAdmission(db), GmReads(db), table, lifetime_s=lambda: 0, metrics=sink)
+        now = datetime.now(UTC)
+        try:
+            assert await table.admission.open(campaign, account_id=world.players[1], grant_id=None, now=now) is None
+            assert await gm.admission.open(campaign, account_id=player, now=now) is None
+            assert points == []
+
+            lease = await table.admission.open(campaign, account_id=player, grant_id=None, now=now)
+            assert lease is not None
+            assert [frame async for frame in table.bytes(lease)] == [RECONNECT_FRAME]
+
+            gm_lease = await gm.admission.open(campaign, account_id=world.owner, now=now)
+            assert gm_lease is not None
+            assert [frame async for frame in gm.bytes(gm_lease, auth_expires_at=now + timedelta(hours=1))] == [
+                RECONNECT_FRAME,
+            ]
+        finally:
+            await gm.close()
+            await table.close()
+            await db.aclose()
+            world.db.close()
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM campaign.table_stream_connections").fetchone() == (0,)
+    assert [point.model_dump(mode="json", exclude_none=True) for point in points] == [
+        {"name": "service.workbench.stream_action", "kind": "categorical", "unit": "category",
+         "value": action, "labels": {}}
+        for action in ("table.opened", "table.reconnect", "gm.opened", "gm.reconnect")
+    ]
 
 
 def test_delayed_opening_subscribes_before_read_and_captures_one_shot_committed_during_first_read(dsn):

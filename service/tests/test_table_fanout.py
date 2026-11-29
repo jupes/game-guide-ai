@@ -12,6 +12,7 @@ import psycopg
 import pytest
 
 from service import table_fanout, table_streams
+from service.metrics import MetricPoint
 from service.table_admission import StreamLease
 from service.table_audio_projection import opening_audio, table_audio_frames
 from service.table_fanout import TableFanout, _Viewer
@@ -432,9 +433,17 @@ def test_replacement_subscription_keeps_the_shared_listener_after_the_first_clos
     asyncio.run(scenario())
 
 
-def test_the_http_stream_releases_its_lease_if_renewal_fails_or_client_leaves(monkeypatch) -> None:
+@pytest.mark.parametrize("broken_sink", [False, True])
+def test_the_http_stream_releases_its_lease_if_renewal_fails_or_client_leaves(monkeypatch, broken_sink) -> None:
     monkeypatch.setattr(table_streams, "LEASE_HEARTBEAT_S", 0)
     lease = StreamLease(uuid4(), WATCH, session_expires_at=datetime.now(UTC) + timedelta(hours=1))
+    points: list[MetricPoint] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+            if broken_sink:
+                raise RuntimeError("metrics unavailable")
 
     class Admission:
         available = True
@@ -451,9 +460,11 @@ def test_the_http_stream_releases_its_lease_if_renewal_fails_or_client_leaves(mo
             self.released += 1
 
     class Fanout:
+        inactive = False
+
         def known_inactive(self, watch):
             assert watch is lease.watch
-            return False
+            return self.inactive
 
         async def stream(self, watch):
             assert watch == lease.watch
@@ -462,7 +473,8 @@ def test_the_http_stream_releases_its_lease_if_renewal_fails_or_client_leaves(mo
 
     async def scenario():
         admission = Admission()
-        streams = TableStreams(admission, Fanout())
+        fanout = Fanout()
+        streams = TableStreams(admission, fanout, metrics=Sink())
         connection = streams.bytes(lease)
         assert await anext(connection) == b": heartbeat\n\n"
         await connection.aclose()
@@ -470,8 +482,14 @@ def test_the_http_stream_releases_its_lease_if_renewal_fails_or_client_leaves(mo
         admission.available = False
         assert [frame async for frame in streams.bytes(lease)] == [table_fanout.RECONNECT_FRAME]
         assert admission.released == 2
+        fanout.inactive = True
+        assert [frame async for frame in streams.bytes(lease)] == [table_fanout.INACTIVE_FRAME]
+        assert admission.released == 3
 
     asyncio.run(scenario())
+    assert [point.value for point in points] == [
+        "table.opened", "table.opened", "table.reconnect", "table.opened",
+    ]
 
 
 def _lease_at_cutoff(expiry, deadline):

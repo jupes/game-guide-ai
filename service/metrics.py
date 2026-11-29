@@ -41,6 +41,7 @@ _UI_LABELS = frozenset(
 _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
 _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
+StreamAction = Literal["table.opened", "table.reconnect", "gm.opened", "gm.reconnect"]
 _TABLE_TRANSITIONS = frozenset({
     AuditAction.SESSION_STARTED, AuditAction.SESSION_ENDED, AuditAction.SESSION_EXPIRED, AuditAction.SESSION_ROTATED,
     AuditAction.REVEAL_DISPLAYED, AuditAction.REVEAL_UPDATED, AuditAction.REVEAL_STOPPED,
@@ -122,6 +123,13 @@ _CATALOG = {
         "labels": frozenset(),
         "required_labels": frozenset(),
         "categories": frozenset(action.value for action in _TABLE_TRANSITIONS),
+    },
+    "service.workbench.stream_action": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": frozenset(),
+        "required_labels": frozenset(),
+        "categories": frozenset(get_args(StreamAction)),
     },
 }
 
@@ -311,4 +319,10 @@ def record_document_version_action(
 def record_table_transition(sink: MetricsSink, action: AuditAction) -> None:
     record_safely(sink, CategoricalMetricPoint(
         name="service.workbench.table_transition", kind="categorical", unit="category", value=action.value,
+    ))
+
+
+def record_stream_action(sink: MetricsSink, action: StreamAction) -> None:
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.stream_action", kind="categorical", unit="category", value=action,
     ))

@@ -15,6 +15,7 @@ import psycopg
 
 from .db import Database, default_dsn
 from .gm_stream_reads import GM_STREAM_LIMIT
+from .metrics import MetricsSink, NoopMetricsSink, record_stream_action
 from .table_admission import LEASE_HEARTBEAT_S, TABLE_STREAM_LIMIT, StreamLease, TableAdmission
 from .table_fanout import INACTIVE_FRAME, RECONNECT_FRAME, TableFanout, listen_table_wakeups
 from .table_reads import TableStreamReads
@@ -24,9 +25,12 @@ _RENEWAL_TIMEOUT_S: Final = 2.0
 
 
 class TableStreams:
-    def __init__(self, admission: TableAdmission, fanout: TableFanout) -> None:
+    def __init__(
+        self, admission: TableAdmission, fanout: TableFanout, *, metrics: MetricsSink = NoopMetricsSink(),
+    ) -> None:
         self.admission = admission
         self._fanout = fanout
+        self._metrics = metrics
 
     async def _renew(self, lease: StreamLease) -> bool:
         try:
@@ -44,6 +48,7 @@ class TableStreams:
             expires_at = min(expires_at, auth_expires_at)
         async with aclosing(self._fanout.stream(lease.watch)) as frames:
             try:
+                record_stream_action(self._metrics, "table.opened")
                 while True:
                     remaining = (expires_at - datetime.now(UTC)).total_seconds()
                     if remaining <= 0:
@@ -72,8 +77,11 @@ class TableStreams:
                         return
                     if frame is None:
                         return
+                    reconnect = frame == RECONNECT_FRAME
+                    if reconnect:
+                        record_stream_action(self._metrics, "table.reconnect")
                     yield frame
-                    if frame == RECONNECT_FRAME or frame == INACTIVE_FRAME:
+                    if reconnect or frame == INACTIVE_FRAME:
                         return
             finally:
                 with anyio.CancelScope(shield=True), anyio.move_on_after(2):
@@ -100,8 +108,8 @@ class TableStreams:
         }
 
 
-def build_table_streams(db: Database) -> TableStreams:
+def build_table_streams(db: Database, *, metrics: MetricsSink = NoopMetricsSink()) -> TableStreams:
     if db.settings.async_max == 0:
         raise ValueError("WORKBENCH_TABLE_STREAMS_ENABLED requires a table async database pool")
     listen = partial(listen_table_wakeups, default_dsn())
-    return TableStreams(TableAdmission(db), TableFanout(TableStreamReads(db), listen))
+    return TableStreams(TableAdmission(db), TableFanout(TableStreamReads(db), listen), metrics=metrics)
