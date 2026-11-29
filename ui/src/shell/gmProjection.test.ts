@@ -31,6 +31,75 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('a live campaign with media disabled', () => {
+  it.each([false, true])('leaves time for pagehide when an established stream closes (navigation: %s)',
+    async (navigating) => {
+      const { sink, apply } = observer()
+      const { frames } = await snapshot(1).json()
+      const opening = frames.map((frame: { event: string }) => `event: ${frame.event}\ndata: ${JSON.stringify(frame)}\n\n`).join('')
+      let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+      const stream = new ReadableStream<Uint8Array>({
+        start(target) {
+          controller = target
+          target.enqueue(new TextEncoder().encode(opening))
+        },
+      })
+      const request = vi.fn<typeof fetch>(async path => String(path).endsWith('/stream')
+        ? new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } }) : snapshot(2))
+      const transport = startGmProjection(campaign, session, request, sink, null, { retryAt: 0 })
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(apply).toHaveBeenCalledExactlyOnceWith(state(1))
+        controller?.close()
+        await vi.advanceTimersByTimeAsync(10)
+        expect(request).toHaveBeenCalledTimes(1)
+        if (navigating) window.dispatchEvent(new Event('pagehide'))
+        await vi.advanceTimersByTimeAsync(100)
+        if (navigating) {
+          expect(request).toHaveBeenCalledTimes(1)
+          expect(apply).toHaveBeenCalledExactlyOnceWith(state(1))
+        } else {
+          expect(request.mock.calls[1]?.[0]).toBe(`/campaigns/${campaign}/snapshot`)
+          expect(apply).toHaveBeenLastCalledWith(state(2))
+        }
+      } finally { transport.dispose() }
+    })
+
+  it.each(['stream', 'snapshot'] as const)('stops the pending %s on pagehide and reads a fresh picture on restore',
+    async (blockedRoute) => {
+      const { sink, apply, unknown } = observer()
+      let pending: AbortSignal | undefined
+      const request = vi.fn<typeof fetch>(async (input, init) => {
+        const route = String(input).split('/').at(-1)
+        if (route === blockedRoute && pending === undefined) {
+          pending = init?.signal ?? undefined
+          return new Promise((_resolve, reject) => {
+            pending?.addEventListener('abort', () => reject(pending?.reason), { once: true })
+          })
+        }
+        return route === 'stream' ? full() : snapshot(3)
+      })
+      const transport = startGmProjection(campaign, session, request, sink, null, { retryAt: 0 })
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(pending?.aborted).toBe(false)
+        const before = request.mock.calls.length
+        unknown.mockClear()
+        window.dispatchEvent(new Event('pagehide'))
+        window.dispatchEvent(new Event('online'))
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(pending?.aborted).toBe(true)
+        expect(request).toHaveBeenCalledTimes(before)
+        expect(apply).not.toHaveBeenCalled()
+        expect(unknown).toHaveBeenCalledOnce()
+        window.dispatchEvent(new Event('pageshow'))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(unknown).toHaveBeenCalled()
+        expect(apply).toHaveBeenCalledExactlyOnceWith(state(3))
+      } finally {
+        transport.dispose()
+      }
+    })
+
   it('polls the unified snapshot on full admission and refreshes the table once on a generation change', async () => {
     const { sink, apply, unwatch } = observer()
     let epoch = 1, gen = 1
