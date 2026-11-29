@@ -79,6 +79,19 @@ describe('IconButton — disabled', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
     expect(handleClick).not.toHaveBeenCalled()
   })
+
+  it('keeps focus and suppresses activation while aria-disabled', async () => {
+    const handleClick = vi.fn()
+    const { rerender } = render(<IconButton icon="download" ariaLabel="Export" onClick={handleClick} />)
+    const button = screen.getByRole('button', { name: 'Export' })
+    await userEvent.tab()
+    rerender(<IconButton icon="download" ariaLabel="Export" aria-disabled onClick={handleClick} />)
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.keyboard('{Enter}')
+    await userEvent.click(button)
+    expect(handleClick).not.toHaveBeenCalled()
+  })
 })
 
 describe('IconButton — selected state', () => {

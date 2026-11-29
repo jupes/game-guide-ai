@@ -19,9 +19,12 @@
   -webkit-appearance: none;
 }
 
-.aether-icon-btn:disabled {
+.aether-icon-btn:is(:disabled, [aria-disabled="true"]) {
   cursor: not-allowed;
   opacity: 0.38;
+}
+
+.aether-icon-btn:disabled {
   pointer-events: none;
 }
 
@@ -104,11 +107,11 @@
   transition: opacity var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
 }
 
-.aether-icon-btn:hover:not(:disabled) .aether-icon-btn__state {
+.aether-icon-btn:hover:not(:disabled, [aria-disabled="true"]) .aether-icon-btn__state {
   opacity: 0.08;
 }
 
-.aether-icon-btn:active:not(:disabled) .aether-icon-btn__state {
+.aether-icon-btn:active:not(:disabled, [aria-disabled="true"]) .aether-icon-btn__state {
   opacity: 0.12;
 }
 

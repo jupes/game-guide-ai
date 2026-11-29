@@ -35,6 +35,7 @@ describe('buildExportPayload', () => {
   it('has an exported timestamp at root', () => {
     const p = buildExportPayload([DONE])
     expect(p.exported).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(Object.keys(p).sort()).toEqual(['exchanges', 'exported'])
   })
 
   it('maps a done exchange with answer + sources', () => {
