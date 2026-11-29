@@ -379,6 +379,7 @@ def _build_stores(db: Database) -> None:
         ),
     )
     _state["job_queue"] = queue
+    metrics = getattr(app.state, "metrics_sink", NoopMetricsSink())
     table_sessions = TableSessions(
         db,
         campaigns=PostgresCampaignStore(),
@@ -387,6 +388,7 @@ def _build_stores(db: Database) -> None:
         jobs=queue,
         reconcile=lambda unit, campaign_id: reconciliation.enqueue_reconciliation(unit, queue, campaign_id),
         dividers=enqueuer(queue),
+        metrics=metrics,
     )
     _state["table_sessions"] = table_sessions
     # The GM's reveal service (1kg.7.2), over the same stores and the same rows.
@@ -397,6 +399,7 @@ def _build_stores(db: Database) -> None:
         reveals=reveal_rows,
         documents=PostgresDocumentStore(),
         audit=PostgresAuditLog(),
+        metrics=metrics,
     )
     # The table's read side (1kg.7.2 PR-2): the one module through which a table
     # route reaches stored text (T-23), over the same rows.

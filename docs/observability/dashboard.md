@@ -49,6 +49,7 @@ grouping dimension matters** (discovered live):
 | Client errors | scores-numeric | `value` / sum | `name` + time | `ui.client.error_count` |
 | Document export requests | scores-categorical | `count` / count | `stringValue` + time | filter to `ui.workbench.document_export_requested`. Inspect bounded `document_type` in score metadata. |
 | Document version actions | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.document_version_action`. Read `field_conflict` alongside `fields_saved` when checking canvas save health. |
+| Table lifecycle and reveals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.table_transition` for counts by committed action. Traffic and reconnect health use separate measures. |
 
 Model observations describe explicitly traced synthetic evaluations. For authenticated chat, obtain
 provider attempts, tokens and estimated cost from the [usage ledger](../runbooks/usage-capture.md).

@@ -40,6 +40,7 @@ from service.db import InMemoryDatabase, InMemoryTransaction
 from service.invites import Role
 from service.job_driver import JobDriver
 from service.jobs import InMemoryJobQueue
+from service.metrics import MetricPoint, MetricsSink, NoopMetricsSink
 from service.reconciliation import RECONCILE_KIND, enqueue_reconciliation
 from service.session import SessionData
 from service.table_session_store import InMemoryTableSessionStore, no_slots
@@ -97,7 +98,7 @@ class _World:
     driver: _RecordingDriver
     now: list[datetime] = field(default_factory=lambda: [T0])
 
-    def lifecycle(self, db: Any = None) -> TableSessions:
+    def lifecycle(self, db: Any = None, *, metrics: MetricsSink = NoopMetricsSink()) -> TableSessions:
         return TableSessions(
             self.counting if db is None else db,
             campaigns=self.campaigns,
@@ -106,6 +107,7 @@ class _World:
             jobs=self.jobs,
             reconcile=lambda unit, campaign_id: enqueue_reconciliation(unit, self.jobs, campaign_id),
             clock=lambda: self.now[0],
+            metrics=metrics,
         )
 
     def campaign(self, owner: int = GM_A, name: str = "Nocturne", *, archived: bool = False) -> str:
@@ -235,6 +237,62 @@ def test_a_start_opens_one_session_and_its_replay_answers_it_writing_nothing(
     again = _session(_start(client, campaign))
     assert again["session_id"] == first["session_id"], "a new Start while live answers the live session"
     assert world.ledger(campaign) == ["session.started"]
+
+
+def test_table_session_metrics_follow_committed_transitions(
+    client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    points: list[MetricPoint] = []
+
+    class Sink:
+        broken = False
+
+        def record(self, point: MetricPoint) -> None:
+            if self.broken:
+                raise RuntimeError("metrics unavailable")
+            points.append(point)
+
+    sink = Sink()
+    lifecycle = world.lifecycle(metrics=sink)
+    monkeypatch.setitem(app.dependency_overrides, appmod.get_table_sessions, lambda: lifecycle)
+    campaign = world.campaign()
+
+    def refuse_enqueue(*args: Any, **kwargs: Any) -> None:
+        raise psycopg.OperationalError("expiry job unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(world.jobs, "enqueue", refuse_enqueue)
+        assert _start(client, campaign).status_code == 503
+    assert points == []
+    assert world.ledger(campaign) == []
+
+    start_command = _command()
+    session = _session(_start(client, campaign, start_command))["session_id"]
+    assert _session(_start(client, campaign, start_command))["session_id"] == session
+    assert _session(_start(client, campaign))["session_id"] == session
+    rotate_command = _command()
+    assert _session(_rotate(client, campaign, session, rotate_command))["gen"] == 2
+    assert _session(_rotate(client, campaign, session, rotate_command))["gen"] == 2
+    _session(_end(client, campaign, session))
+    _session(_end(client, campaign, session))
+
+    second = _session(_start(client, campaign))["session_id"]
+    world.now[0] = T0 + timedelta(hours=13)
+    assert _session(client.get(_path(campaign)))["state"] == "ended"
+    _session(_end(client, campaign, second))
+    _as(GM_B)
+    assert _start(client, campaign).status_code == 404
+    assert [point.model_dump(mode="json", exclude_none=True) for point in points] == [
+        {"name": "service.workbench.table_transition", "kind": "categorical", "unit": "category",
+         "value": action, "labels": {}}
+        for action in ("session.started", "session.rotated", "session.ended", "session.started", "session.expired")
+    ]
+
+    sink.broken = True
+    _as(GM_A)
+    restarted = _session(_start(client, campaign))
+    assert restarted["state"] == "live"
+    assert world.ledger(campaign)[-1] == "session.started"
 
 
 def test_the_status_read_answers_null_then_the_session_and_writes_nothing(client: TestClient, world: _World) -> None:
