@@ -31,7 +31,8 @@
 
 import * as React from 'react'
 import { flushSync } from 'react-dom'
-import type { Document, DocumentLink, EditInvocation, EditScope } from '../gm/contracts'
+import type { Document, DocumentLink, EditInstruction, EditInvocation, TimelineEntry } from '../gm/contracts'
+import type { DocumentSelection, EditAction } from '../gm/SelectionBar'
 import { getDocument, type DocumentReadResult } from '../gm/documentApi'
 import { documentTitle } from '../gm/documentTitle'
 import { useAppNav } from './AppNav'
@@ -73,11 +74,14 @@ export interface AssistantEditTarget {
 export interface AssistantEditRun {
   readonly conversationId: string
   readonly link: DocumentLink
-  readonly instruction: string
+  readonly instruction: EditInstruction
   readonly invocation: EditInvocation
-  readonly scope: Extract<EditScope, { kind: 'document' | 'field' }>
+  readonly scope: Extract<TimelineEntry, { entry_kind: 'edit' }>['scope']
   readonly transport?: 'sending' | 'lost'
 }
+
+type AssistantSelectionHandler =
+  (document: Document, action: EditAction, selection: DocumentSelection) => Promise<string | null>
 
 export interface AssistantCanvasChange {
   readonly documentId: string
@@ -128,6 +132,8 @@ export interface CanvasActions {
   readOpenDocument(): Document | null
   registerAssistantArm(handler: (document: Document, field?: string) => void): () => void
   requestAssistantArm(field?: string): void
+  registerAssistantSelection(handler: AssistantSelectionHandler): () => void
+  requestAssistantSelection(action: EditAction, selection: DocumentSelection): Promise<string | null>
   readAssistantTarget(conversationId: string | null): AssistantEditTarget | undefined
   setAssistantTarget(conversationId: string | null, target?: AssistantEditTarget): void
   setAssistantRun(id: string, run?: AssistantEditRun): void
@@ -230,6 +236,7 @@ class CanvasStore {
   private dialogResolve: ((proceed: boolean) => void) | null = null
   private listening = false
   private assistantArm: ((document: Document, field?: string) => void) | null = null
+  private assistantSelection: AssistantSelectionHandler | null = null
 
   constructor(refs: Refs, fetchImpl: typeof fetch | undefined) {
     this.refs = refs
@@ -378,6 +385,21 @@ class CanvasStore {
   requestAssistantArm = (field?: string): void => {
     const { doc } = this.snap
     if (this.active && doc.kind === 'open' && !doc.document.archived) this.assistantArm?.(doc.document, field)
+  }
+
+  registerAssistantSelection = (handler: AssistantSelectionHandler): (() => void) => {
+    this.assistantSelection = handler
+    return () => {
+      if (this.assistantSelection === handler) this.assistantSelection = null
+    }
+  }
+
+  requestAssistantSelection = (action: EditAction, selection: DocumentSelection): Promise<string | null> => {
+    const { doc } = this.snap
+    if (!this.active || doc.kind !== 'open' || doc.document.archived || !this.assistantSelection) {
+      return Promise.resolve(null)
+    }
+    return this.assistantSelection(doc.document, action, selection)
   }
 
   setAssistantTarget(scopeKey: string | null, conversationId: string | null, target?: AssistantEditTarget): void {
@@ -684,6 +706,8 @@ const INERT_ACTIONS: CanvasActions = {
   readOpenDocument: () => null,
   registerAssistantArm: () => () => {},
   requestAssistantArm: () => {},
+  registerAssistantSelection: () => () => {},
+  requestAssistantSelection: () => Promise.resolve(null),
   readAssistantTarget: () => undefined,
   setAssistantTarget: () => {},
   setAssistantRun: () => {},
@@ -785,6 +809,8 @@ function CanvasProviderRoot({ children, fetchImpl }: CanvasProviderProps): React
       },
       registerAssistantArm: store.registerAssistantArm,
       requestAssistantArm: store.requestAssistantArm,
+      registerAssistantSelection: store.registerAssistantSelection,
+      requestAssistantSelection: store.requestAssistantSelection,
       readAssistantTarget: (conversationId) => store.snapshotFor(scopeKey).assistantTargets.get(conversationId),
       setAssistantTarget: (conversationId, target) => store.setAssistantTarget(scopeKey, conversationId, target),
       setAssistantRun: (id, run) => store.setAssistantRun(scopeKey, id, run),
