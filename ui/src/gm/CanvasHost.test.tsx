@@ -232,6 +232,8 @@ describe('each state of the column (2.6)', () => {
     expect(exportButton).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('menuitem', { name: 'GM copy · Markdown' })).toHaveFocus()
     await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('menuitem', { name: 'Player-safe copy' })).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
     expect(screen.getByRole('menuitem', { name: 'GM-only JSON' })).toHaveFocus()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('menu', { name: 'Export document' })).toBeNull()

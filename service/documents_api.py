@@ -109,7 +109,12 @@ from .document_wire import (
     writable,
 )
 from .image_attachments import handout_name, hold_image_thread, ready_image
-from .player_document_export import InvalidCopyMask, TableCopyUnavailable, prepare_player_document_copy
+from .player_document_export import (
+    CurrentCopyChanged,
+    InvalidCopyMask,
+    TableCopyUnavailable,
+    prepare_player_document_copy,
+)
 from .reveal_store import PostgresRevealStore, RevealStore
 from .session import SessionData
 from .timeline_store import PostgresTimelineStore, TimelineStore, entry_id_check_regex
@@ -878,7 +883,9 @@ def build_router(
         except InvalidCopyMask:
             raise _invalid("mask") from None
         except TableCopyUnavailable:
-            raise _refusal(409, ErrorCode.CONFLICT, "This document is no longer shown to the whole table.") from None
+            raise _refusal(409, ErrorCode.CONFLICT, "The table copy changed or is no longer shown.") from None
+        except CurrentCopyChanged:
+            raise _refusal(409, ErrorCode.CONFLICT, "The saved version changed. Reopen the document.") from None
 
     @router.patch("/campaigns/{campaign_id}/documents/{document_id}", response_model=Document)
     def patch(

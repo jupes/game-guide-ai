@@ -33,6 +33,10 @@ class InvalidCopyMask(Exception):
     """The chosen mask cannot be projected from the current document."""
 
 
+class CurrentCopyChanged(Exception):
+    """The working version changed after the copy dialog sealed it."""
+
+
 _MARKDOWN = re.compile(r"[\\\x60*_{}\[\]()#+\-.!<>|~&]")
 _ABILITY_LABELS: dict[AbilityKey, str] = {
     "str": "Strength", "dex": "Dexterity", "con": "Constitution",
@@ -106,6 +110,8 @@ def prepare_player_document_copy(
             record = documents.hold(unit, campaign_id, document_id)
             if record is None or record.is_archived:
                 raise MissingParent()
+            if request.source.expected_version is not None and request.source.expected_version != record.version.number:
+                raise CurrentCopyChanged()
             doc_type = REGISTRY.document_type(record.type)
             if doc_type is None:
                 raise DocumentUnsupported("type")
@@ -130,6 +136,8 @@ def prepare_player_document_copy(
                 slot.live for slot in picture.entries if slot.audience_kind == "table" and slot.participant_id is None
             ), None) if picture else None
             if live is None or live.document_id != document_id:
+                raise TableCopyUnavailable()
+            if request.source.disclosure_id is not None and request.source.disclosure_id != live.disclosure_id:
                 raise TableCopyUnavailable()
             pinned = documents.snapshot(unit, campaign_id, document_id, live.version)
             if pinned is None or not pinned.version.is_sealed:

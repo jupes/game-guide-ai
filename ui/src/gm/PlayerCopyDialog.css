@@ -1,0 +1,47 @@
+.player-copy__options {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.player-copy__options legend {
+  font-weight: 700;
+  padding: 0;
+}
+
+.player-copy__choice {
+  display: flex;
+  align-items: center;
+  gap: var(--aether-space-2);
+  min-block-size: var(--aether-touch-min);
+}
+
+.player-copy__choice input {
+  margin: 0;
+  accent-color: var(--md-sys-color-primary);
+}
+
+.player-copy__choice:has(input:disabled) {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.player-copy__preview {
+  max-block-size: 14rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--aether-space-3);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--aether-radius-chip);
+}
+
+.player-copy__version {
+  margin: 0 0 var(--aether-space-2);
+  font-size: 13px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.player-copy__preview h1,
+.player-copy__preview h2 {
+  font-size: 1.125rem;
+}

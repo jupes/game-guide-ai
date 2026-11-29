@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
-import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TIMELINE_PAGE_MAX_ITEMS, TOOL_IDS, type AssetRef, type EditRequest, type FieldPatchRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
+import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, PlayerDocumentCopyRequestSchema, TIMELINE_PAGE_MAX_ITEMS, TOOL_IDS, type AssetRef, type EditRequest, type FieldPatchRequest, type PlayerDocumentCopyRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
 import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
+import { liveFixture, pictureFixture } from '../src/gm/revealFixtures'
 
 const THREAD = 'cnv_e2eWorkbenchThread00000001'
 const ENTRY = 'entry_e2eWorkbenchTool00000001'
@@ -302,7 +303,7 @@ test('a phone downloads private Markdown and JSON from the saved canvas revision
 
   await openExport()
   const downloadingJson = page.waitForEvent('download')
-  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowUp')
   await expect(options.getByRole('menuitem', { name: 'GM-only JSON', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   const json = await downloadingJson
@@ -312,6 +313,108 @@ test('a phone downloads private Markdown and JSON from the saved canvas revision
   expect(payload).not.toHaveProperty('document_id')
   expect(payload).not.toHaveProperty('campaign_id')
   expect(requests).toEqual(['seal', 'save started', 'saved', 'seal', 'seal'])
+})
+
+test('a phone reviews the pinned player copy and downloads only the confirmed server preview', async ({ page }) => {
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const path = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
+  const hidden = 'PRIVATE_CURRENT_IDENTITY'
+  const pinned = liveFixture(DOCUMENT_ID, ['voice'], { version: 1, stale_text: true })
+  const document = DocumentSchema.parse({ ...DOCUMENT, data: { ...DOCUMENT.data, true_identity: hidden } })
+  const pinnedText = '# NPC Dossier\n\n## Voice\n\nA steady murmur.\n'
+  const currentText = '# NPC Dossier\n\n## Voice\n\nQuiet, clipped, never raised\n'
+  const filename = 'the-drowned-coast-npc-dossier-players-20260916.md'
+  const calls: PlayerDocumentCopyRequest['source'][] = []
+  let seals = 0
+  let releaseObsolete = () => {}
+  const obsolete = new Promise<void>((resolve) => { releaseObsolete = resolve })
+  let downloads = 0
+  page.on('download', () => { downloads += 1 })
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
+  } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/reveals`,
+    (route) => route.fulfill({ json: { schema_version: 1, state: pictureFixture({ table: pinned }) } }))
+  await page.route((url) => url.pathname === path, (route) => route.fulfill({ json: document }))
+  await page.route((url) => url.pathname === `${path}/seal`, (route) => {
+    seals += 1
+    return route.fulfill({ json: document })
+  })
+  await page.route((url) => url.pathname === `${path}/player-copy`, async (route) => {
+    expect(seals).toBeGreaterThan(0)
+    const { source } = PlayerDocumentCopyRequestSchema.parse(route.request().postDataJSON())
+    calls.push(source)
+    const order = calls.length
+    if (order === 2) {
+      await obsolete
+      await route.fulfill({ json: {
+        schema_version: 1, source: 'current', type: 'npc', version_number: 2,
+        filename, markdown: '# Discarded result\n',
+      } }).catch(() => { /* The browser may already have canceled the request. */ })
+      return
+    }
+    if (order === 3) return route.fulfill({ status: 503, json: {} })
+    return route.fulfill({ json: {
+      schema_version: 1, source: source.kind, type: 'npc', version_number: source.kind === 'table' ? 1 : 2,
+      filename, markdown: source.kind === 'table' ? pinnedText : currentText,
+    } })
+  })
+
+  await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
+  const canvas = page.getByRole('region', { name: DOCUMENT_TITLE, exact: true })
+  const more = canvas.getByRole('button', { name: 'More canvas actions', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Player-safe copy', exact: true })
+  const preview = dialog.getByRole('region', { name: 'Copy preview', exact: true })
+  async function openCopy(): Promise<void> {
+    await more.tap()
+    await canvas.getByRole('menuitem', { name: 'Export', exact: true }).tap()
+    await canvas.getByRole('menuitem', { name: 'Player-safe copy', exact: true }).tap()
+    await expect(dialog).toBeFocused()
+    await expect(page.locator('.workspace-shell__body')).toHaveAttribute('inert', '')
+  }
+  await openCopy()
+  await expect(dialog.getByRole('radio', { name: 'What the table sees' })).toBeChecked()
+  await expect(preview).toContainText('A steady murmur.')
+  await expect(preview).toContainText('Version 1')
+  await expect(dialog).not.toContainText(hidden)
+  expect(calls).toEqual([{ kind: 'table', disclosure_id: pinned.disclosure_id }])
+  expect(downloads).toBe(0)
+
+  await dialog.getByRole('radio', { name: 'Current version' }).check()
+  await expect(preview).toHaveCount(0)
+  await expect(dialog.getByRole('checkbox', { name: 'True identity' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Preview copy' }).tap()
+  await expect.poll(() => calls).toHaveLength(2)
+  expect(calls[1]).toMatchObject({ kind: 'current', expected_version: 2, mask: expect.arrayContaining(['name', 'voice']) })
+  await dialog.getByRole('checkbox', { name: 'Name', exact: true }).uncheck()
+  releaseObsolete()
+  await expect(dialog.getByRole('button', { name: 'Download Markdown' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Preview copy' }).tap()
+  await expect(dialog.getByRole('alert')).toHaveText('Could not prepare the copy. Try again.')
+  await dialog.getByRole('button', { name: 'Try again' }).tap()
+  await expect(preview).toContainText('Quiet, clipped, never raised')
+  await expect(preview).toContainText('Version 2')
+  await expect(dialog).not.toContainText(hidden)
+  await expect(dialog).not.toContainText('Discarded result')
+  expect(calls.slice(2)).toEqual(Array(2).fill({ kind: 'current', expected_version: 2, mask: ['voice'] }))
+  expect(await page.evaluate(() => window.document.documentElement.scrollWidth)).toBe(320)
+
+  const downloading = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: 'Download Markdown' }).tap()
+  const download = await downloading
+  expect(download.suggestedFilename()).toBe(filename)
+  expect(await readFile(await download.path(), 'utf8')).toBe(currentText)
+  await expect(dialog).toHaveCount(0)
+  await expect(more).toBeFocused()
+
+  await openCopy()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(more).toBeFocused()
+  expect(downloads).toBe(1)
 })
 
 async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Promise<void> {

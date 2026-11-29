@@ -45,15 +45,16 @@ import { useAssistantCanvas, useCanvasActions, useCanvasState, useWorkbenchActiv
 import { useLibraryPanel } from '../shell/libraryPanel'
 import { useReveals } from '../shell/revealContext'
 import { LIBRARY_COPY, WORKBENCH_COPY } from '../shell/workbenchCopy'
-import { CanvasPane, type CanvasLayout } from './CanvasPane'
+import { CanvasPane, type CanvasLayout, type DocumentExportChoice } from './CanvasPane'
 import { versionLabel } from './canvasStatus'
 import type { Document, DocumentVersion } from './contracts'
 import { assistantEditAvailable, getDocumentHistory, restoreDocumentVersion, sealDocument, unarchiveDocument } from './documentApi'
 import { DocumentAutosave } from './documentAutosave'
-import { buildPrivateDocumentExport, type PrivateDocumentExport } from './documentExport'
+import { buildPrivateDocumentExport } from './documentExport'
 import { assistantCanEdit, documentFieldReads } from './documentFields'
 import { documentTitle } from './documentTitle'
 import { GameDocument } from './GameDocument'
+import { PlayerCopyDialog } from './PlayerCopyDialog'
 import { PortraitUpload } from './PortraitUpload'
 import { documentTypeById } from './registry'
 import { NO_REVEAL_CONTROLS, revealPresentation } from './revealPresentation'
@@ -152,10 +153,11 @@ interface OpenCanvasProps {
   document: Document
   layout: CanvasLayout
   fetchImpl: typeof fetch | undefined
+  onExportDialogOpenChange?: (open: boolean) => void
 }
 
 /** One open document. A pending field remains mounted when an earlier write lands. */
-function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX.Element {
+function OpenCanvas({ document, layout, fetchImpl, onExportDialogOpenChange }: OpenCanvasProps): React.JSX.Element {
   const { closeDocument, openerRef, composerRef, titleRef, registerDirtySource, acceptDocument, readOpenDocument,
     flushBeforeLeaving, announce } = useCanvasActions()
   const { requestAssistantArm, requestAssistantSelection, setAssistantChange, registerAssistantEditableDocument } = useCanvasActions()
@@ -199,6 +201,9 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   const [exportStatus, setExportStatus] = React.useState<{
     visit: typeof exportVisit; pending: boolean; message: string
   } | null>(null)
+  const [playerCopy, setPlayerCopy] = React.useState<{
+    visit: typeof exportVisit; document: Document; opener: HTMLElement | null
+  } | null>(null)
   const exportFeedback = exportStatus?.visit === exportVisit ? exportStatus : null
   React.useLayoutEffect(() => {
     currentExportVisit.current = exportVisit
@@ -226,9 +231,11 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
     if (canArmAssistant) return registerAssistantEditableDocument(documentId)
   }, [canArmAssistant, documentId, registerAssistantEditableDocument])
 
-  async function exportDocument(format: PrivateDocumentExport): Promise<void> {
+  async function exportDocument(format: DocumentExportChoice): Promise<void> {
     if (!workbenchActive || scope === null || selection.kind !== 'selected' || activeExport.current === exportVisit) return
     activeExport.current = exportVisit
+    const focused = window.document.activeElement
+    const opener = focused instanceof HTMLElement ? focused : null
     const current = () => currentExportVisit.current === exportVisit && isCurrentScope(scope.key) &&
       readOpenDocument()?.document_id === documentId
     const preparing = 'Preparing export…'
@@ -247,6 +254,10 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         return
       }
       acceptDocument(result.document)
+      if (format === 'player-safe') {
+        setPlayerCopy({ visit: exportVisit, document: result.document, opener })
+        return
+      }
       const file = buildPrivateDocumentExport(result.document, selection.campaign.name, format)
       downloadText(file.filename, file.mediaType, file.content)
       announce('Download started.')
@@ -340,6 +351,24 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
     fieldReads.some((field) => field.key === 'portrait' && field.editable)
   const presentation =
     type === undefined ? NO_REVEAL_CONTROLS : revealPresentation(reveals, documentId, type, reveals.seats ?? [])
+  const table = reveals.status === 'live' && !reveals.stopping.has(documentId) && !reveals.stopping.has('*')
+    ? reveals.state?.slots.find((entry) => entry.slot.kind === 'table' && entry.live?.document_id === documentId)?.live
+    : null
+  const activePlayerCopy = playerCopy?.visit === exportVisit && !document.archived &&
+    playerCopy.document.write_revision === revision ? playerCopy : null
+  const exportDialogOpen = activePlayerCopy !== null
+  React.useLayoutEffect(() => {
+    if (!exportDialogOpen) return
+    onExportDialogOpenChange?.(true)
+    return () => onExportDialogOpenChange?.(false)
+  }, [onExportDialogOpenChange, exportDialogOpen])
+  const restoreExportFocus = React.useCallback(() => {
+    if (activePlayerCopy === null) return
+    window.requestAnimationFrame(() => {
+      if (window.document.activeElement !== window.document.body || currentExportVisit.current !== exportVisit) return
+      returnFocus(activePlayerCopy.opener, titleRef.current)
+    })
+  }, [activePlayerCopy, exportVisit, titleRef])
 
   async function openReveal(): Promise<void> {
     const opener = window.document.activeElement
@@ -371,6 +400,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
       }}
       onArmAssistantEdit={canArmAssistant ? () => requestAssistantArm() : undefined}
       onExportVariant={workbenchActive && restoring === null ? (format) => void exportDocument(format) : undefined}
+      playerExportAvailable={!document.archived}
       exportPending={exportFeedback?.pending === true}
       onRetrySave={saves.retryable ? () => autosave.retry() : undefined}
       historyOpen={historyOpen}
@@ -466,6 +496,16 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         revealedFields={presentation.fields}
         revealedNote={presentation.note}
       />
+      {activePlayerCopy !== null && scope !== null && (
+        <PlayerCopyDialog document={activePlayerCopy.document} fetchImpl={fetchImpl}
+          table={table ? { key: table.disclosure_id, version: table.version } : null}
+          checkingTable={reveals.status === 'loading'}
+          onClose={() => setPlayerCopy(null)}
+          returnFocus={restoreExportFocus}
+          isCurrent={() => currentExportVisit.current === exportVisit && isCurrentScope(scope.key) &&
+            readOpenDocument()?.document_id === documentId && readOpenDocument()?.write_revision === revision}
+        />
+      )}
     </CanvasPane>
   )
 }
@@ -494,9 +534,10 @@ function Panel({ heading, body, children }: PanelProps): React.JSX.Element {
 export interface CanvasHostProps {
   /** For tests: the `fetch` the history reads go through. */
   fetchImpl?: typeof fetch
+  onExportDialogOpenChange?: (open: boolean) => void
 }
 
-export function CanvasHost({ fetchImpl }: CanvasHostProps): React.JSX.Element | null {
+export function CanvasHost({ fetchImpl, onExportDialogOpenChange }: CanvasHostProps): React.JSX.Element | null {
   const { doc } = useCanvasState()
   const { closeDocument, retry, openerRef, composerRef } = useCanvasActions()
   const library = useLibraryPanel()
@@ -541,6 +582,7 @@ export function CanvasHost({ fetchImpl }: CanvasHostProps): React.JSX.Element | 
           document={doc.document}
           layout={layout}
           fetchImpl={fetchImpl}
+          onExportDialogOpenChange={onExportDialogOpenChange}
         />
       )
       break
