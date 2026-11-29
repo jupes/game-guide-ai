@@ -369,6 +369,8 @@ async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Prom
   await send.tap()
   await expect.poll(() => calls).toEqual(['autosave', 'edit'])
   await expect(page.locator('.assistant-lane__status-text')).toHaveText('Assistant is editing…')
+  const editAgain = page.getByRole('button', { name: 'Edit again', exact: true })
+  await expect(editAgain).toHaveCount(0)
   await page.getByRole('button', { name: 'Cancel', exact: true }).tap()
   await expect(page.locator('.assistant-lane__status-text')).toHaveText('Cancellation requested.')
   await showCanvas.tap()
@@ -412,6 +414,27 @@ async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Prom
   await page.reload()
   await chat.tap()
   await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+  await expect(editAgain).toBeVisible()
+  await message.fill('/npc an existing tool brief')
+  await editAgain.tap()
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('/npc an existing tool brief')
+  await expect(message).toHaveAccessibleDescription('Clear the /command first')
+
+  await message.fill('Keep this draft while arming an edit')
+  await editAgain.focus()
+  await page.keyboard.press('Enter')
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('Keep this draft while arming an edit')
+  await expect(page.locator('.gm-composer__edit-target')).toContainText(`Editing ${DOCUMENT_TITLE} · whole document`)
+  await expect(page.getByRole('button', { name: 'Edit document', exact: true })).toBeEnabled()
+  expect(editRequests).toHaveLength(1)
+
+  await showCanvas.tap()
+  await canvas.getByRole('button', { name: 'Back', exact: true }).tap()
+  await expect(editAgain).toHaveCount(0)
+  await expect(page.locator('.gm-composer__edit-target')).toHaveCount(0)
+  await expect(message).toHaveValue('Keep this draft while arming an edit')
 }
 
 test('a phone starts an explicit one-shot document edit and records the result', async ({ page }) => {

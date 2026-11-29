@@ -154,7 +154,7 @@ interface OpenCanvasProps {
 /** One open document. A pending field remains mounted when an earlier write lands. */
 function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX.Element {
   const { closeDocument, openerRef, composerRef, titleRef, registerDirtySource, acceptDocument, flushBeforeLeaving, announce } = useCanvasActions()
-  const { requestAssistantArm, requestAssistantSelection, setAssistantChange } = useCanvasActions()
+  const { requestAssistantArm, requestAssistantSelection, setAssistantChange, registerAssistantEditableDocument } = useCanvasActions()
   const { assistantRuns, assistantChange } = useAssistantCanvas()
   const [autosave] = React.useState(() => new DocumentAutosave(document, acceptDocument, fetchImpl))
   const saves = React.useSyncExternalStore(autosave.subscribe, autosave.getSnapshot)
@@ -204,6 +204,9 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
     })
     return () => abort.abort()
   }, [campaignId, document.archived, fetchImpl])
+  React.useLayoutEffect(() => {
+    if (canArmAssistant) return registerAssistantEditableDocument(documentId)
+  }, [canArmAssistant, documentId, registerAssistantEditableDocument])
 
   const loadFirstPage = React.useCallback(async (): Promise<void> => {
     const request = ++historyRequest.current

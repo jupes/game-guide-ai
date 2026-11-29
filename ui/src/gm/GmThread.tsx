@@ -95,6 +95,7 @@ export interface GmThreadProps {
   /** CANVAS-3: Open in canvas. */
   onOpenDocument?: (link: DocumentLink) => void
   onEditStatus?: (invocation: EditInvocation) => void
+  editAgain?: { documentId: string; onPress: () => void }
   toolLaneProps?: (turn: Extract<GmTurn, { kind: 'tool' }>) => Partial<Pick<AssistantLaneProps,
     'onArmSuggestion' | 'onRetry' | 'onCancel' | 'onCheckAgain' | 'onEditBrief' | 'onRunAgain' | 'availability'
     | 'campaignId' | 'bestiary'>>
@@ -117,6 +118,7 @@ export function GmThread({
   mediaScope,
   onOpenDocument,
   onEditStatus,
+  editAgain,
   toolLaneProps,
   hasEarlier = false,
   loadingEarlier = false,
@@ -190,7 +192,7 @@ export function GmThread({
             ref={index === 0 ? firstExchangeRef : index === anchorIndex ? nextAnchorRef : undefined}
           >
             <Narration turn={turn} />
-            <Outcome turn={turn} onOpenDocument={onOpenDocument} onEditStatus={onEditStatus}
+            <Outcome turn={turn} onOpenDocument={onOpenDocument} onEditStatus={onEditStatus} editAgain={editAgain}
               toolLaneProps={toolLaneProps} campaignId={campaignId} mediaScope={mediaScope} />
           </div>
         ),
@@ -301,6 +303,7 @@ function Outcome({
   turn,
   onOpenDocument,
   onEditStatus,
+  editAgain,
   toolLaneProps,
   campaignId,
   mediaScope,
@@ -308,6 +311,7 @@ function Outcome({
   turn: ExchangeTurn
   onOpenDocument?: (link: DocumentLink) => void
   onEditStatus?: (invocation: EditInvocation) => void
+  editAgain?: GmThreadProps['editAgain']
   toolLaneProps?: GmThreadProps['toolLaneProps']
   campaignId?: string
   mediaScope?: AssistantLaneProps['mediaScope']
@@ -334,7 +338,8 @@ function Outcome({
       return <AssistantLane invocation={null} onOpenDocument={onOpenDocument ?? noCanvas} />
     case 'edit':
       return <EditOutcome key={`${campaignId ?? ''}:${turn.invocation.invocation_id}`}
-        turn={turn} campaignId={campaignId} onOpenDocument={onOpenDocument} onEditStatus={onEditStatus} />
+        turn={turn} campaignId={campaignId} onOpenDocument={onOpenDocument} onEditStatus={onEditStatus}
+        onEditAgain={editAgain?.documentId === turn.document.document_id ? editAgain.onPress : undefined} />
     case 'attached_image':
       return <ChatMessage role="dm" author="You · attached">
         {campaignId
@@ -369,11 +374,12 @@ function savedEditStatus(invocation: EditInvocation): { state: string; message: 
   }
 }
 
-function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus }: {
+function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus, onEditAgain }: {
   turn: Extract<ExchangeTurn, { kind: 'edit' }>
   campaignId?: string
   onOpenDocument?: (link: DocumentLink) => void
   onEditStatus?: (invocation: EditInvocation) => void
+  onEditAgain?: () => void
 }): React.JSX.Element {
   const [checked, setChecked] = React.useState<EditInvocation | null>(null)
   const [workingAction, setWorkingAction] = React.useState<'check' | 'cancel' | null>(null)
@@ -467,6 +473,11 @@ function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus }: {
             <Button ref={cancelButton} variant="text" size="small" aria-disabled={workingAction !== null}
               onClick={() => void recover('cancel')}>{LANE_ACTION_LABEL.cancel}</Button>
           )}
+        </div>
+      )}
+      {invocation.status === 'done' && onEditAgain && (
+        <div className="assistant-lane__actions">
+          <Button variant="text" size="small" onClick={onEditAgain}>Edit again</Button>
         </div>
       )}
     </LaneFrame>
