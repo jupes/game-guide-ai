@@ -319,8 +319,8 @@ def main() -> None:
                 [bun, "run", "test:e2e", "--config", "playwright.table-stream.config.ts"],
                 cwd=ROOT / "ui",
                 check=True,
-                # Each phone profile runs serially, including three real degraded-mode poll cycles.
-                timeout=180,
+                # The serial profile includes eight print windows and three real degraded-mode poll cycles.
+                timeout=240,
                 env=env
                 | {
                     "TABLE_BROWSER_ENGINE": args.browser,
