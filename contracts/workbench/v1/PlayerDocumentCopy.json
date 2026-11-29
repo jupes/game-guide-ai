@@ -17,6 +17,10 @@
       "schema_version": 1, "source": "current", "type": "npc", "version_number": 2,
       "filename": "coast-npc-dossier-players-20261128.md", "markdown": "# NPC Dossier\n",
       "document_id": "doc_exportcanary"
+    } },
+    { "name": "an unpaired surrogate in the Markdown", "why": "The UTF-8 file must contain well-formed text", "value": {
+      "schema_version": 1, "source": "current", "type": "npc", "version_number": 2,
+      "filename": "coast-npc-dossier-players-20261128.md", "markdown": "\ud800"
     } }
   ]
 }

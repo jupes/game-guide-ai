@@ -1948,7 +1948,7 @@ export const PlayerDocumentCopySchema = z.strictObject({
   type: z.enum(DOCUMENT_TYPE_IDS),
   version_number: VersionNumberSchema,
   filename: z.string().regex(/^[a-z0-9-]{1,98}\.md$/),
-  markdown: z.string().min(1),
+  markdown: z.string().min(1).refine(isWellFormedText, WELL_FORMED),
 })
 
 /**
