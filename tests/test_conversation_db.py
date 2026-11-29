@@ -30,6 +30,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -41,7 +42,7 @@ from _pg import connect, needs_db, throwaway_database
 import config
 from service import conversations_api, history
 from service import migrations as mig
-from service.campaign_store import InMemoryCampaignStore, MissingParent, PostgresCampaignStore
+from service.campaign_store import InMemoryCampaignStore, MissingParent, PostgresCampaignStore, pg
 from service.campaign_store import shared_rows as twin_table
 from service.conversation_store import (
     Conversation,
@@ -964,15 +965,20 @@ def test_delete_is_owner_scoped_idempotent_and_rolled_back_with_its_parent(world
 
 @needs_db
 @pytest.mark.parametrize("legacy_writer", [False, True])
-def test_a_claim_waiting_on_deletion_cannot_resurrect_linked_legacy_history(dsn: str, legacy_writer: bool) -> None:
+@pytest.mark.parametrize("linked", [False, True], ids=["personal", "campaign"])
+def test_a_claim_waiting_on_deletion_cannot_resurrect_legacy_history(
+    dsn: str, legacy_writer: bool, linked: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     owner, db = _an_owner(dsn), _database(dsn)
     conversations, messages = PostgresConversationStore(), PostgresMessageStore(dsn)
     # Old arbitrary user-supplied IDs include human-readable text, not just UUIDs.
     retired = "Private title from a legacy client"
     assert messages.claim_conversation(retired, owner) == owner
-    with db.transaction() as unit:
-        campaign = PostgresCampaignStore().create(unit, owner_id=owner, name="A").id
-        assert conversations.link_campaign(unit, retired, owner_id=owner, campaign_id=campaign)
+    campaign = None
+    if linked:
+        with db.transaction() as unit:
+            campaign = PostgresCampaignStore().create(unit, owner_id=owner, name="A").id
+            assert conversations.link_campaign(unit, retired, owner_id=owner, campaign_id=campaign)
     messages.append_exchange(retired, "sage", "private question", "private answer")
     messages.append_attachment(retired, "notes.txt", "text/plain", "private handout")
 
@@ -990,7 +996,13 @@ def test_a_claim_waiting_on_deletion_cannot_resurrect_linked_legacy_history(dsn:
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with db.transaction() as unit:
-            assert conversations.delete_campaign_conversations(unit, campaign, owner_id=owner) == 1
+            if campaign is None:
+                # Keep the real delete transaction open until the older writer is waiting on it.
+                deleting = PostgresMessageStore(dsn)
+                monkeypatch.setattr(deleting, "_connect", lambda: nullcontext(pg(unit).conn))
+                deleting.delete_owned(retired, owner)
+            else:
+                assert conversations.delete_campaign_conversations(unit, campaign, owner_id=owner) == 1
             pending = pool.submit(claim)
             assert _until_blocked(dsn)
         pending.result(timeout=PATIENCE)
