@@ -20,7 +20,7 @@ from urllib.request import urlopen
 from _pg import DSN, connect, throwaway_database
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
-from test_reveal_db import _campaign, _document, _parts, _pg_world, _seat, _session, _write
+from test_reveal_db import _campaign, _doc_of, _document, _edit, _parts, _pg_world, _seat, _session, _write
 from test_table_stream_reads_db import _ready_ambience
 
 from service import migrations
@@ -29,7 +29,7 @@ from service.hashing import hash_password
 from service.reveal_scope import TableTarget
 from service.session import SessionData, encode_session
 from service.timeline_store import PostgresTimelineStore, new_entry_id
-from service.workbench_contracts import TIMELINE_PAGE_MAX_ITEMS
+from service.workbench_contracts import TIMELINE_PAGE_MAX_ITEMS, DocumentTypeId
 
 ROOT = Path(__file__).resolve().parent.parent
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -127,9 +127,13 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
             disposable_session.id,
             owner_id=world.other_owner,
         )
+    print_owner = world.players[4]
     test_password = secrets.token_urlsafe(24)
     with connect(dsn) as connection:
-        connection.execute("UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s)", (world.owner, world.other_owner))
+        connection.execute(
+            "UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s, %s)",
+            (world.owner, world.other_owner, print_owner),
+        )
         connection.execute(
             "UPDATE auth.users SET password_hash = %s WHERE id = %s",
             (hash_password(test_password), world.other_owner),
@@ -187,6 +191,22 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
     _, peer_bells = _ready_ambience(dsn, peer_campaign, peer_owner, asset_number=3, title="Lantern bells")
     _, peer_other_bells = _ready_ambience(dsn, peer_campaign, peer_owner, asset_number=4, title="Lantern bells")
 
+    # Printing compares a live handout on two services without changing the other fixtures' tables.
+    with world.db.transaction() as unit:
+        print_campaign = world.campaigns.create(unit, owner_id=print_owner, name="Greywatch Ferries").id
+    print_session = _session(world, print_campaign, owner=print_owner)
+    _seat(world, print_campaign, "confirmed", player)
+    print_document = _doc_of(world, print_campaign, DocumentTypeId.HANDOUT, {
+        "name": "Greywatch ferry notice",
+        "body": "The ferry leaves the west landing at dusk. Bring a lantern.",
+    })
+    _write(world, print_campaign, print_session.id, print_document, TableTarget(), mask=("name", "body"))
+    _edit(world, print_campaign, print_document, {
+        "name": "Greywatch sealed orders",
+        "body": "Hide the patrol ledger under the old bridge.",
+        "tags": ["PRIVATE-PRINT-CANARY"],
+    })
+
     secret = secrets.token_urlsafe(48)
     return os.environ | {
         "DATABASE_URL": dsn,
@@ -202,6 +222,9 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "RAG_TRACING": "0",
         "OPENAI_API_KEY": "local-table-browser-profile",
         "TABLE_BROWSER_CAMPAIGN": campaign,
+        "TABLE_BROWSER_PRINT_CAMPAIGN": print_campaign,
+        "TABLE_BROWSER_PRINT_DOCUMENT": print_document,
+        "TABLE_BROWSER_PRINT_OWNER_COOKIE": encode_session(SessionData(print_owner, "dm"), secret),
         "TABLE_BROWSER_SESSION": session.id,
         "TABLE_BROWSER_PUBLIC_DOCUMENT": shared,
         "TABLE_BROWSER_MEDIA_CAMPAIGN": media_campaign,
