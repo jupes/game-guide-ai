@@ -31,6 +31,8 @@ export default defineConfig({
     },
   },
   server: {
+    // Match the production device policy on HTML served by the dev process.
+    headers: { 'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()' },
     // Dev wiring: same-origin in the browser, no CORS changes to the service.
     // Keep in sync with nginx.conf (the compose-mode proxy) — every service
     // API prefix must appear in BOTH, or the SPA fallback swallows it (cnqf).
