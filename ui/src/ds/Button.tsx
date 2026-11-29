@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { materialSymbolClass } from './iconFont'
 import './Button.css'
 
 export interface ButtonProps {
@@ -65,7 +66,7 @@ export function Button({
       <span className="aether-btn__state" aria-hidden="true" />
 
       {icon && (
-        <span className="material-symbols-rounded" aria-hidden="true">
+        <span className={materialSymbolClass(icon)} aria-hidden="true">
           {icon}
         </span>
       )}
@@ -73,7 +74,7 @@ export function Button({
       <span className="aether-btn__label">{children}</span>
 
       {trailingIcon && (
-        <span className="material-symbols-rounded" aria-hidden="true">
+        <span className={materialSymbolClass(trailingIcon)} aria-hidden="true">
           {trailingIcon}
         </span>
       )}

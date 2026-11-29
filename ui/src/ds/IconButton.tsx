@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { materialSymbolClass } from './iconFont'
 import './IconButton.css'
 
 export interface IconButtonProps {
@@ -61,7 +62,7 @@ export function IconButton({
       {/* State layer for hover/press ripple */}
       <span className="aether-icon-btn__state" aria-hidden="true" />
 
-      <span className="material-symbols-rounded" aria-hidden="true">
+      <span className={materialSymbolClass(icon)} aria-hidden="true">
         {icon}
       </span>
     </button>

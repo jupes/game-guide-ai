@@ -12,6 +12,7 @@
  */
 
 import React from 'react'
+import { materialSymbolClass } from './iconFont'
 import './Avatar.css'
 
 /** Avatar palette tone — the four Aetheril accent families. */
@@ -83,7 +84,7 @@ export function Avatar({
         icon
           ? (
             <span
-              className="material-symbols-rounded avatar__icon"
+              className={`${materialSymbolClass(icon)} avatar__icon`}
               aria-hidden="true"
             >
               {icon}
