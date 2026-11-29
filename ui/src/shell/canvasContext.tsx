@@ -107,6 +107,7 @@ interface AssistantCanvasState {
   readonly assistantTargets: ReadonlyMap<string | null, AssistantEditTarget>
   readonly assistantRuns: ReadonlyMap<string, AssistantEditRun>
   readonly assistantChange: AssistantCanvasChange | null
+  readonly assistantEditableDocumentId: string | null
 }
 
 export interface OpenTarget {
@@ -131,7 +132,9 @@ export interface CanvasActions {
   acceptDocument(document: Document): void
   readOpenDocument(): Document | null
   registerAssistantArm(handler: (document: Document, field?: string) => void): () => void
-  requestAssistantArm(field?: string): void
+  /** Share the canvas's edit availability with completed lanes that link this document. */
+  registerAssistantEditableDocument(documentId: string): () => void
+  requestAssistantArm(field?: string, expectedDocumentId?: string): void
   registerAssistantSelection(handler: AssistantSelectionHandler): () => void
   requestAssistantSelection(action: EditAction, selection: DocumentSelection): Promise<string | null>
   readAssistantTarget(conversationId: string | null): AssistantEditTarget | undefined
@@ -188,6 +191,7 @@ const NO_ASSISTANT_TARGETS: AssistantCanvasState['assistantTargets'] = new Map()
 const NO_ASSISTANT_RUNS: AssistantCanvasState['assistantRuns'] = new Map()
 const INERT_ASSISTANT: AssistantCanvasState = {
   assistantTargets: NO_ASSISTANT_TARGETS, assistantRuns: NO_ASSISTANT_RUNS, assistantChange: null,
+  assistantEditableDocumentId: null,
 }
 const NBSP = ' '
 
@@ -266,10 +270,10 @@ class CanvasStore {
   private set(next: Snapshot): void {
     const previous = this.snap.doc
     const current = next.doc
-    if ((next.assistantTargets.size > 0 || next.assistantChange !== null) &&
+    if ((next.assistantTargets.size > 0 || next.assistantChange !== null || next.assistantEditableDocumentId !== null) &&
         (current.kind !== 'open' || current.document.archived || previous.kind !== 'open' ||
          current.document.document_id !== previous.document.document_id)) {
-      next = { ...next, assistantTargets: NO_ASSISTANT_TARGETS, assistantChange: null }
+      next = { ...next, assistantTargets: NO_ASSISTANT_TARGETS, assistantChange: null, assistantEditableDocumentId: null }
     }
     this.snap = next
     for (const listener of [...this.listeners]) listener()
@@ -382,9 +386,24 @@ class CanvasStore {
     }
   }
 
-  requestAssistantArm = (field?: string): void => {
+  registerAssistantEditableDocument(scopeKey: string | null, documentId: string): () => void {
     const { doc } = this.snap
-    if (this.active && doc.kind === 'open' && !doc.document.archived) this.assistantArm?.(doc.document, field)
+    if (scopeKey === null || this.snap.scopeKey !== scopeKey || doc.kind !== 'open' ||
+        doc.document.document_id !== documentId || doc.document.archived) return () => {}
+    this.set({ ...this.snap, assistantEditableDocumentId: documentId })
+    return () => {
+      if (this.snap.scopeKey === scopeKey && this.snap.assistantEditableDocumentId === documentId) {
+        this.set({ ...this.snap, assistantEditableDocumentId: null })
+      }
+    }
+  }
+
+  requestAssistantArm = (field?: string, expectedDocumentId?: string): void => {
+    const { doc, assistantEditableDocumentId } = this.snap
+    if (!this.active || doc.kind !== 'open' || doc.document.archived ||
+        doc.document.document_id !== assistantEditableDocumentId ||
+        (expectedDocumentId !== undefined && expectedDocumentId !== assistantEditableDocumentId)) return
+    this.assistantArm?.(doc.document, field)
   }
 
   registerAssistantSelection = (handler: AssistantSelectionHandler): (() => void) => {
@@ -705,6 +724,7 @@ const INERT_ACTIONS: CanvasActions = {
   acceptDocument: () => {},
   readOpenDocument: () => null,
   registerAssistantArm: () => () => {},
+  registerAssistantEditableDocument: () => () => {},
   requestAssistantArm: () => {},
   registerAssistantSelection: () => () => {},
   requestAssistantSelection: () => Promise.resolve(null),
@@ -808,6 +828,7 @@ function CanvasProviderRoot({ children, fetchImpl }: CanvasProviderProps): React
         return doc.kind === 'open' ? doc.document : null
       },
       registerAssistantArm: store.registerAssistantArm,
+      registerAssistantEditableDocument: (documentId) => store.registerAssistantEditableDocument(scopeKey, documentId),
       requestAssistantArm: store.requestAssistantArm,
       registerAssistantSelection: store.registerAssistantSelection,
       requestAssistantSelection: store.requestAssistantSelection,
@@ -834,9 +855,9 @@ function CanvasProviderRoot({ children, fetchImpl }: CanvasProviderProps): React
     [store, scopeKey, setChatRegion, setDrawerOpener],
   )
 
-  const { assistantTargets, assistantRuns, assistantChange } = snap
-  const assistant = React.useMemo(() => ({ assistantTargets, assistantRuns, assistantChange }),
-    [assistantTargets, assistantRuns, assistantChange])
+  const { assistantTargets, assistantRuns, assistantChange, assistantEditableDocumentId } = snap
+  const assistant = React.useMemo(() => ({ assistantTargets, assistantRuns, assistantChange, assistantEditableDocumentId }),
+    [assistantTargets, assistantRuns, assistantChange, assistantEditableDocumentId])
   return (
     <CanvasActionsContext.Provider value={actions}>
       <CanvasStateContext.Provider value={snap}>

@@ -29,9 +29,9 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
   const { scope, isCurrentScope } = useCampaign()
   const { mode, conversationId: selectedId, setConversationId } = useAppNav()
   const { ensureThread } = useCampaignThreads()
-  const { assistantTargets, assistantRuns } = useAssistantCanvas()
+  const { assistantTargets, assistantRuns, assistantEditableDocumentId } = useAssistantCanvas()
   const {
-    readOpenDocument, registerAssistantArm, registerAssistantSelection, readAssistantTarget,
+    readOpenDocument, registerAssistantArm, requestAssistantArm, registerAssistantSelection, readAssistantTarget,
     setAssistantTarget, setView, flushBeforeLeaving,
     setAssistantRun, finishAssistantRun, setAssistantChange, acceptDocument, bumpDocumentsVersion,
   } = useCanvasActions()
@@ -198,6 +198,10 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
 
   return {
     runs: assistantRuns,
+    editAgain: active && mode === 'gm' && assistantEditableDocumentId !== null ? {
+      documentId: assistantEditableDocumentId,
+      onPress: () => requestAssistantArm(undefined, assistantEditableDocumentId),
+    } : undefined,
     editTarget: target && {
       title: target.title, field: target.field?.label, preparing, documentBusy,
       onSubmit: (text: string) => void submit({ kind: 'text', text }), onClear: clear,

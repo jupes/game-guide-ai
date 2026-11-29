@@ -331,6 +331,25 @@ describe('GmThread — saved assistant edits (CANVAS-24 and CANVAS-25)', () => {
     expect(onOpenDocument).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ document_id: 'doc_9k2f7a1c' }))
   })
 
+  it('offers Edit again only from a completed lane for the editable canvas document', async () => {
+    const [saved] = turnsFromTimeline([EDIT_ENTRY])
+    if (saved.kind !== 'edit') throw new Error('expected an edit turn')
+    const onPress = vi.fn()
+    const editAgain = { documentId: saved.document.document_id, onPress }
+    const { rerender } = render(<GmThread turns={[saved]} editAgain={{ ...editAgain, documentId: 'doc_other' }} />)
+    expect(screen.queryByRole('button', { name: 'Edit again' })).toBeNull()
+
+    const noChange = { ...saved.invocation, result: { outcome: 'no_change' as const, prose: '', suggestions: [] } }
+    rerender(<GmThread turns={[{ ...saved, invocation: noChange }]} editAgain={editAgain} />)
+    expect(screen.getByText('No changes were needed')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Edit again' }))
+    expect(onPress).toHaveBeenCalledOnce()
+
+    const cancelled = { ...saved.invocation, status: 'cancelled' as const, result: null }
+    rerender(<GmThread turns={[{ ...saved, invocation: cancelled }]} editAgain={editAgain} />)
+    expect(screen.queryByRole('button', { name: 'Edit again' })).toBeNull()
+  })
+
   it.each([
     ['no change', { status: 'done', result: { outcome: 'no_change', prose: '', suggestions: [] }, error: null },
       'No changes were needed'],

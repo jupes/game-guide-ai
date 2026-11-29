@@ -377,7 +377,7 @@ function ChatPaneBody({
   // half above the other.
   const timeline = useGmTimeline(conversationId, gm, loadTimeline)
   const [focusRequest, bumpFocusRequest] = React.useReducer((count: number) => count + 1, 0)
-  const { runs: documentEdits, editTarget, editIssue, clear: clearEditTarget, onEditStatus } = useDocumentEditComposer({
+  const { runs: documentEdits, editTarget, editIssue, editAgain, clear: clearEditTarget, onEditStatus } = useDocumentEditComposer({
     active: gm && destination === 'gm' && selection.kind === 'selected', conversationId, drafts,
     focus: bumpFocusRequest, notice: setArrival,
   })
@@ -964,6 +964,7 @@ function ChatPaneBody({
         ) : gm ? (
           <GmThread
             onEditStatus={onEditStatus}
+            editAgain={editAgain}
             turns={gmTurns}
             campaignId={scope?.campaignId}
             mediaScope={mediaScope}
