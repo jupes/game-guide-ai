@@ -163,6 +163,14 @@ def test_document_version_metrics_count_one_concurrent_seal_and_exclude_a_rolled
 
     sink = Sink()
 
+    with pytest.raises(HTTPException) as seal_refused:
+        seal_document(RefusingCommit(), stores, campaign_id=CAMPAIGN, document_id=document.document_id,
+                      owner_id=owner, now=NOW, metrics=sink)
+    assert seal_refused.value.status_code == 503
+    unsealed = read_document(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id, owner_id=owner)
+    assert not unsealed.version.sealed
+    assert points == []
+
     def seal() -> Document:
         return seal_document(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id,
                              owner_id=owner, now=NOW, metrics=sink)
@@ -185,6 +193,16 @@ def test_document_version_metrics_count_one_concurrent_seal_and_exclude_a_rolled
     assert current.write_revision == document.write_revision
     assert "voice" not in current.data
     assert [point.value for point in points] == ["version_sealed"]
+
+    saved = patch_document(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id,
+                           owner_id=owner, request=request, now=NOW, metrics=sink)
+    with pytest.raises(HTTPException) as restore_refused:
+        restore_document(RefusingCommit(), stores, campaign_id=CAMPAIGN, document_id=document.document_id,
+                         owner_id=owner, version_number=1, now=NOW, metrics=sink)
+    assert restore_refused.value.status_code == 503
+    current = read_document(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id, owner_id=owner)
+    assert current == saved
+    assert [point.value for point in points] == ["version_sealed", "fields_saved"]
 
 
 def test_portraits_require_a_ready_image_in_the_documents_campaign_and_keep_old_versions(dsn: str, owner: int) -> None:
