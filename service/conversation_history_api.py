@@ -1,4 +1,4 @@
-"""Session-authenticated message history and conversation attachments."""
+"""Session-authenticated conversation deletion, message history and attachments."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import logging
 from collections.abc import Callable
 from enum import Enum
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
@@ -122,6 +122,25 @@ def build_router(
     db_errors: tuple[type[BaseException], ...],
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.delete(
+        "/conversations/{conversation_id}", status_code=204, dependencies=[Depends(check_same_origin)],
+    )
+    def delete_conversation(
+        conversation_id: str,
+        session: SessionData = Depends(require_session),
+        store: MessageStore | None = Depends(get_message_store),
+    ) -> Response:
+        """Delete the caller's conversation. Any absent or foreign ID is a no-op."""
+        spend_write(session.user_id)
+        if store is None:
+            raise HTTPException(status_code=503, detail="message history unavailable")
+        try:
+            store.delete_owned(conversation_id, session.user_id)
+        except db_errors as exc:
+            log.warning("conversation deletion failed (error=%s)", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="message history unavailable") from None
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.get("/conversations/{conversation_id}/messages", response_model=MessagesResponse)
     def conversation_messages(

@@ -13,6 +13,7 @@ Run from repo root:
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from service.app import app, get_message_store, get_service
@@ -265,3 +266,29 @@ def test_no_message_store_counts_the_day() -> None:
 
     for cls in (_Protocol, _InMemory, _Postgres):
         assert not hasattr(cls, "calls_today"), cls
+
+
+def test_memory_store_deletion_is_owner_scoped_and_rejects_delayed_writes() -> None:
+    store = InMemoryMessageStore()
+    store.claim_conversation("erased", 1)
+    store.claim_conversation("kept", 2)
+    message_id = store.append("erased", "sage", "user", "private text")
+    attachment = store.append_attachment("erased", "private.txt", "text/plain", "private text")
+    store.claim_conversation_strategy("erased", strategy="auto", manual_alias=None, catalog_revision="current")
+    store.delete_owned("erased", 2)
+    assert store.owner_of("erased") == 1
+    store.delete_owned("erased", 1)
+    store.delete_owned("erased", 1)
+    assert (store.owner_of("erased"), store.owner_of("kept")) == (None, 2)
+    assert (store.recent("erased", 10), store.attachments_for("erased"), store.conversation_binding("erased")) == (
+        [], [], None,
+    )
+    with pytest.raises(ConversationUnavailable):
+        store.claim_conversation("erased", 1)
+    with pytest.raises(ConversationUnavailable):
+        store.append_exchange("erased", "sage", "old prompt", "late reply")
+    with pytest.raises(ConversationUnavailable):
+        store.append_attachment("erased", "late.txt", "text/plain", "private text")
+    kept_message_id = store.append("kept", "sage", "user", "kept")
+    assert message_id is not None and kept_message_id is not None and kept_message_id > message_id
+    assert store.append_attachment("kept", "kept.txt", "text/plain", "kept").id > attachment.id

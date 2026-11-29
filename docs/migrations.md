@@ -405,6 +405,12 @@ for that ID. The key is generated inside the database. The marker carries no
 conversation text, campaign, owner or timestamp. Preserve the marker table
 and its key together when restoring a database.
 
+Migration 0039 extends this marker to a personal conversation deleted
+through the authenticated `DELETE /conversations/{id}` route. The delete
+filters by the signed-in account and records the marker in the same
+transaction as the cascade. An owned deletion, a foreign ID and an absent
+ID each return an empty 204 response. Only a deleted row adds a marker.
+
 Deploy the conversation-writer compatibility release from PR #299 first.
 Drain revisions older than that release before applying 0034 and offering
 campaign deletion. The compatibility release works against 0033 and 0034.
@@ -422,10 +428,11 @@ and reconcile pending media jobs before opening the instance to clients.
 A conversation created and deleted between snapshots leaves no row in the
 older snapshot from which to reconstruct its marker. If the snapshot predates
 0034, recover the original key and marker set before accepting chat writes.
-An earlier snapshot may also contain a personal chat that was linked to a
-campaign and erased later. Review and remove such retired aggregates in
-the offline copy using the authoritative erasure records. Verify that this
-read-only check returns zero before allowing either reads or writes.
+An earlier snapshot may also contain a chat erased later, whether it was
+linked to a campaign or deleted on its own. Match the restored rows against
+the recovered markers and remove any retired aggregates from the offline
+copy. Verify that this read-only check returns zero before allowing either
+reads or writes.
 
 ```sql
 SELECT count(*) AS restored_retired_conversations

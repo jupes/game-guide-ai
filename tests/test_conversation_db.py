@@ -1370,3 +1370,114 @@ def test_postgresql_pages_ids_that_tie_on_time_exactly_once_in_its_own_order(dsn
             if cursor is None:
                 break
         assert walked == whole, f"limit {size}: {walked} against {whole}; {facts}"
+
+
+@needs_db
+@pytest.mark.parametrize("linked", [False, True], ids=["personal", "campaign"])
+def test_signed_conversation_delete_cascades_and_refuses_stale_writes(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, linked: bool,
+) -> None:
+    from contextlib import closing
+    from unittest.mock import Mock
+    from urllib.parse import quote
+
+    from fastapi.testclient import TestClient
+
+    import service.app as appmod
+    from service import ratelimit
+    from service.auth_store import PostgresAuthStore
+    from service.session import SessionData, encode_session
+    from service.timeline_store import PostgresTimelineStore, new_entry_id
+
+    owner = _an_owner(dsn)
+    role = "dm" if linked else "player"
+    with connect(dsn) as connection:
+        connection.execute("UPDATE auth.users SET role = %s WHERE id = %s", (role, owner))
+        other = connection.execute(
+            "INSERT INTO auth.users (email, password_hash) VALUES ('other@example.com', 'x') RETURNING id"
+        ).fetchone()[0]
+    db = _database(dsn)
+    messages, timeline = PostgresMessageStore(db=db), PostgresTimelineStore()
+    deleted = "personal history from an old client"
+    kept = "history from another account"
+    missing = "conversation never created"
+    private_text = "Owner private deletion canary"
+    other_text = "Keep this other account history"
+    messages.claim_conversation(deleted, owner)
+    messages.claim_conversation(kept, other)
+    messages.append_exchange(deleted, "sage", private_text, "private answer")
+    messages.append_exchange(kept, "sage", other_text, "another answer")
+    messages.append_attachment(deleted, "private-canary.txt", "text/plain", private_text)
+    messages.claim_conversation_strategy(deleted, strategy="auto", manual_alias=None, catalog_revision=CATALOG_REVISION)
+    try:
+        with db.transaction() as unit:
+            if linked:
+                campaign = PostgresCampaignStore().create(unit, owner_id=owner, name="Harbour").id
+                assert PostgresConversationStore().link_campaign(unit, deleted, owner_id=owner, campaign_id=campaign)
+            timeline.append(unit, deleted, {
+                "schema_version": 1, "entry_kind": "chat", "entry_id": new_entry_id(),
+                "created_at": T0.isoformat(), "mode": "sage", "prompt": private_text, "answer": None,
+            }, T0, owner_id=owner)
+            assert len(timeline.entry_window(unit, deleted, before=None, limit=10)) == 1
+
+        secret = "conversation-delete-signed-test-only"
+        provider = Mock()
+        monkeypatch.setattr(config, "SESSION_SECRET", secret)
+        monkeypatch.setattr(ratelimit, "check_chat_request", lambda _owner: None)
+        monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+        overrides = {
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+            appmod.get_message_store: lambda: messages,
+            appmod.get_service: lambda: provider,
+            appmod.get_timeline_database: lambda: db,
+            appmod.get_timeline_store: lambda: timeline,
+            appmod.get_usage_day: lambda: None,
+        }
+        for dependency, substitute in overrides.items():
+            monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+        def headers(account: int, account_role: str) -> dict[str, str]:
+            cookie = encode_session(SessionData(account, account_role), secret)
+            return {"Cookie": f"{config.SESSION_COOKIE_NAME}={cookie}", "Origin": "https://testserver"}
+
+        owner_headers, other_headers = headers(owner, role), headers(other, "player")
+        path = "/conversations/" + quote(deleted, safe="")
+        absent_path = "/conversations/" + quote(missing, safe="")
+        with closing(TestClient(appmod.app, base_url="https://testserver")) as client:
+            assert private_text in client.get(path + "/messages", headers=owner_headers).text
+            refused_origin = client.delete(path, headers={**owner_headers, "Origin": "https://other.invalid"})
+            assert refused_origin.status_code == 403
+            denied = client.delete(path, headers=other_headers)
+            absent = client.delete(absent_path, headers=owner_headers)
+            assert messages.owner_of(deleted) == owner
+            erased = client.delete(path, headers=owner_headers)
+            replay = client.delete(path, headers=owner_headers)
+            for response in (denied, absent, erased, replay):
+                assert (response.status_code, response.content) == (204, b"")
+                assert response.headers["Cache-Control"] == "no-store"
+                assert response.headers == erased.headers
+
+            assert client.get(path + "/messages", headers=owner_headers).json()["messages"] == []
+            assert client.get(path + "/attachments", headers=owner_headers).json()["attachments"] == []
+            retry = client.post("/chat", headers=owner_headers, json={
+                "prompt": "Tell me about initiative", "mode": "sage", "conversation_id": deleted,
+            })
+            assert (retry.status_code, retry.json()) == (403, {"detail": "not your conversation"})
+        assert provider.mock_calls == []
+        assert messages.owner_of(deleted) is None
+        assert messages.recent(deleted, 10) == []
+        assert messages.attachments_for(deleted) == []
+        assert messages.conversation_binding(deleted) is None
+        with db.transaction() as unit:
+            assert timeline.entry_window(unit, deleted, before=None, limit=10) == []
+        assert messages.owner_of(kept) == other
+        assert messages.recent(kept, 10)[0].content == other_text
+        for account in (owner, other):
+            with pytest.raises(ConversationUnavailable):
+                messages.claim_conversation(deleted, account)
+        with connect(dsn) as connection:
+            digests = connection.execute("SELECT octet_length(digest) FROM chat.retired_conversations").fetchall()
+            assert digests == [(32,)]
+        assert messages.claim_conversation(missing, owner) == owner
+    finally:
+        db.close()
