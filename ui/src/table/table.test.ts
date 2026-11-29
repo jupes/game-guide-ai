@@ -80,6 +80,22 @@ describe('account-authorized player table', () => {
     })
   })
 
+  it.each([
+    { named: true, headings: [['H2', 'Shared with the table'], ['H3', 'Ferry notice'], ['H4', 'Text']] },
+    { named: false, headings: [['H2', 'Shared with the table'], ['H3', 'Text']] },
+  ])('orders and nests the approved headings when name is included: $named', async ({ named, headings }) => {
+    const fields = [{ key: 'body', value: 'Meet the ferry at dusk.' }]
+    if (named) fields.push({ key: 'name', value: 'Ferry notice' })
+    await start(async () => picture('guest', {
+      ...slot('table', null),
+      content: { content_kind: 'document', type: 'handout', fields, gm_note: 'must never surface' },
+    }))
+    expect([...content().querySelectorAll('h2, h3, h4')].map(
+      heading => [heading.tagName, heading.textContent],
+    )).toEqual(headings)
+    expect(content()).toHaveTextContent('Meet the ferry at dusk.')
+  })
+
   it.each([401, 404])('shows the generic %s state and never displays the body of a refusal', async (code) => {
     const request = vi.fn(async () => Response.json({ secret: 'Refused data' }, { status: code }))
     const identify = vi.fn<typeof fetch>().mockResolvedValueOnce(identityOf('account'))
