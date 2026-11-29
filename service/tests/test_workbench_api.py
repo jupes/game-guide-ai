@@ -1026,6 +1026,7 @@ EXPECTED_WORKBENCH_ROUTES = {
     ("GET", "/campaigns/{campaign_id}/documents/{document_id}/versions"),
     ("GET", "/campaigns/{campaign_id}/documents/{document_id}/versions/{number}"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/restore"),
+    ("POST", "/campaigns/{campaign_id}/documents/{document_id}/bibliography"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/seal"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/archive"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/unarchive"),

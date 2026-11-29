@@ -851,7 +851,12 @@ def test_the_openapi_models_of_this_family_expose_no_secret(client: TestClient) 
     # q156's three character-sheet link paths (also nested under a campaign), and
     # 1kg.7.2's two reveal paths (a picture, Confirm and Stop carry no field text).
     assert family["/campaigns/{campaign_id}/delete"]["post"]["responses"]["204"].get("content") is None
-    assert len(family.keys() - edits.keys()) == 41
+    bibliography = family["/campaigns/{campaign_id}/documents/{document_id}/bibliography"]
+    assert set(bibliography) == {"post"}
+    assert bibliography["post"]["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/Document",
+    }
+    assert len(family.keys() - edits.keys()) == 42
     schemas = document["components"]["schemas"]
     edit_models = {"EditInvocation", "EditChanged", "EditNoChange"}
     answered = {"Campaign", "CampaignPage", "Seat", "SeatPage", "SeatOffer", "SeatOfferPage", "PlayerSeat",

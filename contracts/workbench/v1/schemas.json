@@ -16,6 +16,7 @@
     "FieldPatchRequest",
     "DocumentCreateRequest",
     "RestoreRequest",
+    "BibliographyAttachRequest",
     "DocumentDeleteRequest",
     "CampaignDeleteRequest",
     "EditRequest",
