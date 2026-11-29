@@ -15,7 +15,19 @@ import pytest
 from _pg import connect, needs_db
 from psycopg import sql
 from test_migrations_db import _asset_row, _insert_asset
-from test_reveal_db import _campaign, _clear, _command, _document, _parts, _pg_world, _seat, _serve, _session, _write
+from test_reveal_db import (
+    _campaign,
+    _clear,
+    _command,
+    _document,
+    _edit,
+    _parts,
+    _pg_world,
+    _seat,
+    _serve,
+    _session,
+    _write,
+)
 from test_reveal_db import dsn as dsn
 
 from service import campaign_identity as ident
@@ -496,6 +508,126 @@ def test_two_instances_deliver_reveals_audio_stops_and_end_without_leaking_a_pri
             await b.close()
             await db_a.aclose()
             await db_b.aclose()
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+
+
+@needs_db
+def test_private_slot_changes_leave_unrelated_wire_transcripts_unchanged(dsn: str) -> None:
+    """T-8 across two listeners, with raw wire frames and an entitled control."""
+    world = _pg_world(dsn, fill=True)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (world.owner,))
+    campaign = _campaign(world)
+    session = _session(world, campaign)
+    private_player, other_player, late_player = world.players[:3]
+    private_seat = _seat(world, campaign, "confirmed", private_player)
+    other_seat = _seat(world, campaign, "confirmed", other_player)
+    shared = _document(world, campaign, name="Shared harbour chart")
+    private = _document(world, campaign, name="Private chart first edition")
+    _write(world, campaign, session.id, shared, TableTarget())
+    with world.db.transaction() as unit:
+        screen, _ = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+
+    def watch(
+        *, account_id: int | None = None, participant_id: str | None = None, grant_id: str | None = None,
+    ) -> TableStreamWatch:
+        return TableStreamWatch(
+            campaign, session.id, session.link_generation,
+            account_id=account_id, participant_id=participant_id, grant_id=grant_id,
+        )
+
+    async def scenario() -> None:
+        pools = [Database(dsn, PoolSettings(sync_max=0, async_max=1)) for _ in range(2)]
+        listen = partial(listen_table_wakeups, dsn)
+        a, b = [TableFanout(TableStreamReads(pool), listen, poll_s=0.2, heartbeat_s=0.1) for pool in pools]
+        tasks: list[asyncio.Task[None]] = []
+
+        async def collect(hub: TableFanout, viewer: TableStreamWatch, data: asyncio.Queue[bytes]) -> None:
+            async with aclosing(hub.stream(viewer)) as stream:
+                async for frame in stream:
+                    # Heartbeat comments have no data and their cadence depends on transport timing.
+                    if not frame.startswith(b":"):
+                        data.put_nowait(frame)
+
+        def subscribe(hub: TableFanout, viewer: TableStreamWatch) -> asyncio.Queue[bytes]:
+            queue: asyncio.Queue[bytes] = asyncio.Queue()
+            tasks.append(asyncio.create_task(collect(hub, viewer, queue)))
+            return queue
+
+        async def through(queue: asyncio.Queue[bytes], prefix: bytes, text: bytes = b"") -> list[bytes]:
+            frames = []
+            async with asyncio.timeout(6):
+                while True:
+                    frame = await queue.get()
+                    frames.append(frame)
+                    if frame.startswith(prefix) and text in frame:
+                        return frames
+
+        viewers = (
+            (a, watch(account_id=other_player, participant_id=other_seat)),
+            (b, watch(account_id=world.owner)),
+            (b, watch(grant_id=screen.id)),
+        )
+        try:
+            treatment = [subscribe(hub, viewer) for hub, viewer in viewers]
+            entitled = subscribe(a, watch(account_id=private_player, participant_id=private_seat))
+            opening = await asyncio.gather(*(through(queue, b"event: ready\n") for queue in treatment))
+            await through(entitled, b"event: ready\n")
+            assert a.listening and b.listening
+            assert all(b"Shared harbour chart" in b"".join(frames) for frames in opening)
+
+            _write(world, campaign, session.id, private, _parts(private_seat))
+            shown = await through(entitled, b"event: slot\n", b"Private chart first edition")
+            assert len(shown) == 1 and b'"slot":"mine"' in shown[0]
+            _edit(world, campaign, private, {"name": "Private chart second edition"})
+            with world.db.transaction() as unit:
+                sealed = world.documents.seal(unit, campaign, private)
+                assert sealed is not None and sealed.version.number == 2
+            _write(world, campaign, session.id, private, _parts(private_seat), version=2)
+            updated = await through(entitled, b"event: slot\n", b"Private chart second edition")
+            assert len(updated) == 1 and b'"slot":"mine"' in updated[0]
+            assert _clear(world, session.id, DocumentCopies(private, EndReason.GM_STOP))
+            private_stop = await through(entitled, b"event: slot\n", b'"content":null')
+            assert len(private_stop) == 1 and b'"slot":"mine"' in private_stop[0]
+            with world.db.transaction() as unit:
+                assert world.participants.remove(unit, campaign, private_seat)
+            assert len(await through(entitled, b"event: inactive\n")) == 1
+            _seat(world, campaign, "confirmed", late_player)
+            joined = TableReads(world.db, world.reveals, world.documents).snapshot(
+                campaign, account_id=late_player, now=datetime.now(UTC),
+            )
+            assert set(_slots(joined)) == {"table", "mine"}
+
+            # Fresh controls see the same opening picture after the private activity.
+            controls = [subscribe(hub, viewer) for hub, viewer in viewers]
+            replay = await asyncio.gather(*(through(queue, b"event: ready\n") for queue in controls))
+            assert replay == opening
+
+            # The treatment streams kept recording during the private writes. A
+            # public Stop marks the end of that interval without a timing-based silence check.
+            queues = treatment + controls
+            assert _clear(world, session.id, DocumentCopies(shared, EndReason.GM_STOP))
+            public_stops = await asyncio.gather(*(
+                through(queue, b"event: slot\n", b'"slot":"table"') for queue in queues
+            ))
+            assert public_stops[:3] == public_stops[3:]
+            assert all(len(frames) == 1 and b'"content":null' in frames[0] for frames in public_stops)
+            with world.db.transaction() as unit:
+                assert world.sessions.end(unit, campaign, session.id, owner_id=world.owner)
+            ended = await asyncio.gather(*(through(queue, b"event: inactive\n") for queue in queues))
+            assert ended[:3] == ended[3:] and all(len(frames) == 1 for frames in ended)
+            await asyncio.wait_for(asyncio.gather(*tasks), timeout=6)
+            assert all(queue.empty() for queue in queues)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await a.close()
+            await b.close()
+            for pool in pools:
+                await pool.aclose()
+            world.db.close()
 
     asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
 
