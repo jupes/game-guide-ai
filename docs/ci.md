@@ -71,9 +71,12 @@ Linux runner with temporary PostgreSQL and filesystem fixtures. The probe reads
 the built table shell and its script and stylesheet. It signs in, starts a
 seeded audio cue, mints a real screen grant, reads the live snapshot and verifies
 both a successful audio range and a refused anonymous range. It checks the
-security headers and the cookies that the image actually sends. The job gates
-deploy and needs no provider credentials. The deployed ingress and browser CSP
-events across a full table workflow are separate T-17 checks.
+security headers and the cookies that the image actually sends. Headless
+mobile Chromium then joins as a signed screen, plays the fixture cue after
+sound consent, and observes a replacement reveal and Stop. It captures CSP
+violations from navigation onward and checks that an attempted inline style
+produces the expected event after the normal flow. The job gates deploy and
+needs no provider credentials. Deployed ingress is a separate T-17 check.
 
 To run the same probe on Linux, set `DATABASE_URL` to a disposable local
 PostgreSQL 17 database with a role that can create databases. Docker host
@@ -81,7 +84,8 @@ networking connects the image to that database and to the probe on port 18081.
 
 ```bash
 docker build --platform linux/amd64 -f Dockerfile.cloud -t game-guide-ai:release-policy .
-uv run --frozen --extra dev python tests/run_release_image_security.py --image game-guide-ai:release-policy
+(cd ui && bun install --frozen-lockfile && bunx playwright install --with-deps --only-shell chromium)
+uv run --frozen --extra dev python tests/run_release_image_security.py --image game-guide-ai:release-policy --browser
 ```
 
 ## Static analysis gates

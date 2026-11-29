@@ -471,7 +471,8 @@ def test_python_db_tests_gates_deploy():
 def test_release_image_security_gates_deploy():
     jobs = _jobs()
     release = jobs["release-image-security"]
-    assert "-f Dockerfile.cloud" in release and "tests/run_release_image_security.py --image" in release
+    assert "-f Dockerfile.cloud" in release
+    assert "tests/run_release_image_security.py --image game-guide-ai:release-policy --browser" in release
     needs = re.search(r"^ {4}needs: \[([^\]]*)\]", jobs["deploy"], re.M)
     assert needs and "release-image-security" in [name.strip() for name in needs[1].split(",")]
     assert "needs.release-image-security.result == 'success'" in _deploy_gates()
