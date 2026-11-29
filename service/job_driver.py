@@ -210,7 +210,7 @@ class JobHookMiddleware:
     It forwards every message untouched and only watches for the final body.
     Once the response is complete — and only for a signed-in request outside
     `HOOK_EXCLUDED_PREFIXES` — it takes the hook's turn and runs one due job in
-    the thread pool. Declared outside `capture_chat_metrics`, so job time never
+    the thread pool. Declared outside the chat metrics middleware, so job time never
     enters `service.chat.duration_ms`.
     """
 
