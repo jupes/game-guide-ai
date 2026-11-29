@@ -26,10 +26,11 @@ Without it they skip, and a skip is reported as a skip. From the repo root:
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -44,8 +45,11 @@ from service.campaign_store import (
     MissingParent,
     PostgresCampaignStore,
     fake,
+    pg,
+    shared_rows,
 )
 from service.db import (
+    AdvisoryLock,
     CampaignLockSettings,
     Database,
     InMemoryDatabase,
@@ -54,6 +58,7 @@ from service.db import (
 from service.document_store import (
     SEAL_IDLE_S,
     SEARCH_KEY_MAX,
+    ByteQuota,
     DocumentRecord,
     FieldConflict,
     InMemoryDocumentStore,
@@ -61,9 +66,11 @@ from service.document_store import (
     PostgresDocumentStore,
     SheetAlreadyLinked,
     StaleTypeVersion,
+    StorageQuotaReached,
     UnknownCursor,
     UnknownWriteRevision,
     _library_statement,
+    measured_bytes,
     name_key,
     search_key,
 )
@@ -1449,6 +1456,104 @@ def test_an_equal_content_restore_leaves_the_open_version_open(world: World) -> 
 
     assert unchanged == back
     assert unchanged.version.number == 3 and unchanged.version.sealed_at is None
+
+
+def _seed_bibliography(world: World, record: DocumentRecord, references: list[dict[str, Any]]) -> None:
+    """Model the later release writing citations, before exercising existing writers."""
+    with world.db.transaction() as unit:
+        if world.kind == "postgres":
+            payload = json.dumps(references)
+            pg(unit).conn.execute(
+                "UPDATE campaign.document_versions SET bibliography = %s::jsonb, data_bytes = %s "
+                "WHERE document_id = %s AND number = %s AND sealed_at IS NULL",
+                (payload, measured_bytes(record.data) + len(payload), record.id, record.version.number),
+            )
+        else:
+            versions = shared_rows(world.db, "document_versions")
+            tx = fake(unit)
+            key = f"{record.id}#{record.version.number}"
+            versions.replace(tx, key, replace(versions.visible(tx)[key], bibliography=references))
+
+
+def test_lore_bibliography_survives_writes_and_restores_as_part_of_each_version(world: World) -> None:
+    campaign = _a_campaign(world)
+    now = datetime.now(UTC)
+    content = {"name": "Harbour Notes", "summary": "The bell rings."}
+    refs = [
+        {"n": 2, "book": "Rules reference", "chapter": "Terrain", "section": "Cover", "page": 7},
+        {"n": 4, "book": "Rules reference", "chapter": None, "section": "Café crossing", "page": None},
+    ]
+    with world.db.transaction() as unit:
+        made = world.documents.create(unit, campaign, doc_type=DocumentTypeId.LORE, type_version=1,
+                                      data=content, author=Author.GM, now=now)
+        assert made.bibliography is None
+    _seed_bibliography(world, made, refs)
+    autosaved = _write(world, campaign, made.id, fields={"summary": "The bell rang."}, author=Author.GM,
+                       base_write_revision=1, now=now + timedelta(seconds=1))
+    assert autosaved.bibliography == refs and autosaved.version.number == 1
+    cost = measured_bytes(autosaved.data) + len(json.dumps(refs))
+    with world.db.transaction() as unit:
+        assert world.documents.stored_bytes(unit, world.owner) == measured_bytes(autosaved.data) + cost
+        assert world.documents.seal(unit, campaign, made.id).bibliography == refs
+    assistant = _write(world, campaign, made.id, fields={"summary": content["summary"]}, author=Author.ASSISTANT,
+                       base_write_revision=2, now=now + timedelta(seconds=2))
+    assert assistant.version.is_sealed and assistant.bibliography == refs
+    open_again = _write(world, campaign, made.id, fields={"summary": autosaved.data["summary"]}, author=Author.GM,
+                        base_write_revision=3, now=now + timedelta(seconds=3))
+    assert open_again.bibliography == refs and not open_again.version.is_sealed
+    changed_refs = [{**refs[0], "page": 12}]
+    _seed_bibliography(world, open_again, changed_refs)
+
+    with world.db.transaction() as unit:
+        unit.lock(AdvisoryLock.ACCOUNT_STORAGE, str(world.owner))
+        before = world.documents.stored_bytes(unit, world.owner)
+        assert world.documents.get(unit, campaign, made.id).bibliography == changed_refs
+        assert world.documents.snapshot(unit, campaign, made.id, 1).bibliography == refs
+        with pytest.raises(StorageQuotaReached):
+            world.documents.restore(unit, campaign, made.id, version_number=1,
+                                    quota=ByteQuota(world.owner, before + cost - 1))
+        assert not world.documents.get(unit, campaign, made.id).version.is_sealed
+        restored = world.documents.restore(unit, campaign, made.id, version_number=1,
+                                           quota=ByteQuota(world.owner, before + cost))
+        assert restored.bibliography == refs and restored.version.restored_from == 1
+        assert restored.version.is_sealed and restored.version.changed_fields == ()
+        assert restored.data == open_again.data and restored.field_revisions == open_again.field_revisions
+        assert restored.write_revision == open_again.write_revision + 1
+        assert world.documents.stored_bytes(unit, world.owner) == before + cost
+        assert world.documents.restore(unit, campaign, made.id, version_number=1,
+                                       quota=ByteQuota(world.owner, before + cost)) == restored
+
+    with pytest.raises(RuntimeError, match="roll back"), world.db.transaction() as unit:
+        assert world.documents.delete(unit, campaign, made.id)
+        assert world.documents.stored_bytes(unit, world.owner) == 0
+        raise RuntimeError("roll back")
+    with world.db.transaction() as unit:
+        assert world.documents.snapshot(unit, campaign, made.id, 1).bibliography == refs
+        assert world.documents.delete(unit, campaign, made.id)
+    with world.db.transaction() as unit:
+        if world.kind == "postgres":
+            assert pg(unit).conn.execute(
+                "SELECT 1 FROM campaign.document_versions WHERE document_id = %s", (made.id,),
+            ).fetchone() is None
+        else:
+            assert not shared_rows(world.db, "document_versions").visible(fake(unit))
+
+
+def test_restoring_legacy_lore_removes_current_bibliography_without_rewriting_history(world: World) -> None:
+    campaign = _a_campaign(world)
+    now = datetime.now(UTC)
+    with world.db.transaction() as unit:
+        legacy = world.documents.create(unit, campaign, doc_type=DocumentTypeId.LORE, type_version=1,
+                                        data={"name": "Old map"}, author=Author.GM, now=now)
+        world.documents.seal(unit, campaign, legacy.id, now=now)
+    edited = _write(world, campaign, legacy.id, fields={"summary": "A new summary."}, author=Author.GM,
+                    base_write_revision=1, now=now + timedelta(seconds=1))
+    refs = [{"n": 2, "book": "Rules reference", "chapter": None, "section": None, "page": 10}]
+    _seed_bibliography(world, edited, refs)
+    restored = _restore(world, campaign, legacy.id, version_number=1, now=now + timedelta(seconds=2))
+    assert restored.bibliography is None and restored.data == legacy.data
+    with world.db.transaction() as unit:
+        assert world.documents.snapshot(unit, campaign, legacy.id, 2).bibliography == refs
 
 
 def test_restoring_a_version_that_is_not_there_is_refused_and_writes_nothing(

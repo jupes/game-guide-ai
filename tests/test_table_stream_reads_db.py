@@ -33,8 +33,10 @@ from service.table_reads import TableReads, TableStreamReads, TableStreamSignal,
 from service.table_stream_events import CAMPAIGN_WAKEUP_CHANNEL, CREDENTIAL_WAKEUP_CHANNEL, SESSION_WAKEUP_CHANNEL
 from service.table_streams import TableStreams
 from service.workbench_contracts import (
+    Author,
     CuePlayRequest,
     CueStopRequest,
+    DocumentTypeId,
     TableAudioEvent,
     TablePresenceOpen,
     TablePresenceReport,
@@ -81,9 +83,22 @@ def test_one_batch_matches_the_snapshot_gate_and_private_changes_are_invisible_t
         replace(viewer(world.owner), generation=session.link_generation + 1),
         viewer(world.owner),
     ]
-    shared = _document(world, campaign)
+    with world.db.transaction() as unit:
+        lore = world.documents.create(
+            unit, campaign, doc_type=DocumentTypeId.LORE, type_version=1,
+            data={"name": "Bell Tower Almanac"}, author=Author.GM,
+        )
+        pg(unit).conn.execute(
+            "UPDATE campaign.document_versions SET bibliography = %s::jsonb "
+            "WHERE document_id = %s AND number = %s",
+            (json.dumps([{"n": 2, "book": "Private bibliography canary", "chapter": None,
+                          "section": None, "page": 8}]), lore.id, lore.version.number),
+        )
+        assert world.documents.get(unit, campaign, lore.id).bibliography[0]["book"] == "Private bibliography canary"
+        world.documents.seal(unit, campaign, lore.id)
+    shared = lore.id
     private = _document(world, campaign)
-    _write(world, campaign, session.id, shared, TableTarget())
+    _write(world, campaign, session.id, shared, TableTarget(), mask=("name",))
 
     async def scenario() -> None:
         db = Database(dsn, PoolSettings(sync_max=0, async_max=2))
@@ -102,6 +117,9 @@ def test_one_batch_matches_the_snapshot_gate_and_private_changes_are_invisible_t
             assert after[index] == old.snapshot(
                 campaign, now=moment, account_id=watch.account_id, grant_id=watch.grant_id
             )
+            serialized = after[index].model_dump_json()
+            assert "Bell Tower Almanac" in serialized
+            assert "Private bibliography canary" not in serialized and "bibliography" not in serialized
         assert before[1] == after[1] == after[10]
         assert before[3] == after[3]
         assert before[4].model_dump_json() == after[4].model_dump_json()

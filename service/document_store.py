@@ -73,7 +73,7 @@ import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, LiteralString, Protocol
 
 import psycopg
 
@@ -275,6 +275,11 @@ def measured_bytes(content: Mapping[str, Any]) -> int:
     return len(json.dumps(content).encode("utf-8"))
 
 
+def _bibliography_json(bibliography: list[dict[str, Any]] | None) -> str | None:
+    """The version column's JSON. The default ASCII escapes make length equal byte cost."""
+    return None if bibliography is None else json.dumps(bibliography)
+
+
 @dataclass(frozen=True)
 class ByteQuota:
     """The account's stored-byte ceiling, carried into a mutator so its
@@ -431,6 +436,7 @@ class VersionSnapshot:
     type: str
     type_version: int
     data: dict[str, Any] = field(repr=False)
+    bibliography: list[dict[str, Any]] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -457,6 +463,7 @@ class DocumentRecord:
     created_at: datetime
     updated_at: datetime
     version: VersionRecord
+    bibliography: list[dict[str, Any]] | None = field(default=None, repr=False)
 
     @property
     def is_archived(self) -> bool:
@@ -1129,22 +1136,20 @@ class DocumentStore(Protocol):
 
 
 _D_COLUMNS = (
-    "id, campaign_id, type, type_version, data, write_revision, field_revisions, "
-    "name_key, search_key, linked_participant_id, created_command_id, "
-    "created_at, updated_at, archived_at"
+    "d.id, d.campaign_id, d.type, d.type_version, d.data, d.write_revision, d.field_revisions, "
+    "d.name_key, d.search_key, d.linked_participant_id, d.created_command_id, "
+    "d.created_at, d.updated_at, d.archived_at"
 )
-#: The same list without `linked_participant_id`, which `create` never sets:
-#: the character-sheet link is made by its own primitive (1kg.5.1 slice B).
-#: `data_bytes` (migration 0021) is last so every statement that names this
-#: constant keeps its existing column positions.
+#: Create leaves the character-sheet link unset. Its own primitive sets it.
 _D_INSERT = (
     "id, campaign_id, type, type_version, data, write_revision, field_revisions, "
     "name_key, search_key, created_command_id, created_at, updated_at, archived_at, data_bytes"
 )
-_V_COLUMNS = (
+_V_METADATA = (
     "v.document_id, v.number, v.author, v.summary, v.changed_fields, v.restored_from, "
-    "v.created_at, v.updated_at, v.sealed_at, v.data"
+    "v.created_at, v.updated_at, v.sealed_at"
 )
+_V_COLUMNS = f"{_V_METADATA}, v.data"
 
 
 def _version(row: tuple) -> VersionRecord:
@@ -1161,7 +1166,7 @@ def _version(row: tuple) -> VersionRecord:
     )
 
 
-def _document(row: tuple, current: VersionRecord) -> DocumentRecord:
+def _document(row: tuple, current: VersionRecord, bibliography: list[dict[str, Any]] | None) -> DocumentRecord:
     return DocumentRecord(
         id=row[0],
         campaign_id=row[1],
@@ -1175,6 +1180,7 @@ def _document(row: tuple, current: VersionRecord) -> DocumentRecord:
         created_at=row[11],
         updated_at=row[12],
         version=current,
+        bibliography=bibliography,
     )
 
 
@@ -1194,24 +1200,26 @@ class PostgresDocumentStore:
     def get(
         self, unit: UnitOfWork, campaign_id: str, document_id: str
     ) -> DocumentRecord | None:
-        row = pg(unit).conn.execute(
-            f"SELECT {_D_COLUMNS} FROM campaign.documents WHERE id = %s AND campaign_id = %s",
-            (document_id, campaign_id),
-        ).fetchone()
-        return None if row is None else self._with_current(unit, campaign_id, row)
+        return self._with_current(unit, campaign_id, "d.id = %s", document_id)
 
-    def _with_current(self, unit: UnitOfWork, campaign_id: str, row: tuple) -> DocumentRecord:
-        """The document row plus its current version, which is `MAX(number)`."""
-        current = pg(unit).conn.execute(
-            f"SELECT {_V_COLUMNS} FROM campaign.document_versions v "
-            f"JOIN campaign.documents d ON d.id = v.document_id "
-            f"WHERE v.document_id = %s AND d.campaign_id = %s "
-            f"ORDER BY v.number DESC LIMIT 1",
-            (row[0], campaign_id),
+    def _with_current(
+        self, unit: UnitOfWork, campaign_id: str, predicate: LiteralString, value: str
+    ) -> DocumentRecord | None:
+        """Read fields and latest bibliography in one READ COMMITTED snapshot.
+
+        The predicate is fixed SQL from a store call site. All values are bound.
+        """
+        row = pg(unit).conn.execute(
+            f"SELECT {_D_COLUMNS}, {_V_METADATA}, v.bibliography FROM campaign.documents d "
+            "CROSS JOIN LATERAL (SELECT * FROM campaign.document_versions "
+            "WHERE document_id = d.id ORDER BY number DESC LIMIT 1) v "
+            f"WHERE d.campaign_id = %s AND {predicate}",
+            (campaign_id, value),
         ).fetchone()
-        if current is None:  # pragma: no cover - the insert pair is one transaction
-            raise MissingParent("that document has no version")
-        return _document(row, _version(current))
+        if row is None:
+            return None
+        document_columns, version_columns, bibliography = row[:14], row[14:-1], row[-1]
+        return _document(document_columns, _version(version_columns), bibliography)
 
     def _open_version(
         self, unit: UnitOfWork, campaign_id: str, document_id: str
@@ -1266,7 +1274,7 @@ class PostgresDocumentStore:
         ):
             raise UnknownCursor("history")
         rows = pg(unit).conn.execute(
-            f"SELECT {_V_COLUMNS} FROM campaign.document_versions v "
+            f"SELECT {_V_METADATA} FROM campaign.document_versions v "
             f"JOIN campaign.documents d ON d.id = v.document_id "
             f"WHERE v.document_id = %s AND d.campaign_id = %s AND (%s::int IS NULL OR v.number < %s) "
             f"ORDER BY v.number DESC LIMIT %s",
@@ -1278,14 +1286,14 @@ class PostgresDocumentStore:
         self, unit: UnitOfWork, campaign_id: str, document_id: str, version_number: int
     ) -> VersionSnapshot | None:
         row = pg(unit).conn.execute(
-            f"SELECT {_V_COLUMNS}, d.type, d.type_version FROM campaign.document_versions v "
+            f"SELECT {_V_COLUMNS}, d.type, d.type_version, v.bibliography FROM campaign.document_versions v "
             f"JOIN campaign.documents d ON d.id = v.document_id "
             f"WHERE v.document_id = %s AND d.campaign_id = %s AND v.number = %s",
             (document_id, campaign_id, version_number),
         ).fetchone()
         if row is None:
             return None
-        return VersionSnapshot(_version(row), row[10], int(row[11]), row[9])
+        return VersionSnapshot(_version(row), row[10], int(row[11]), row[9], row[12])
 
     def list_documents(
         self,
@@ -1356,11 +1364,10 @@ class PostgresDocumentStore:
         # comparison after it: a row the WHERE does not match is not locked at
         # all, which is the whole difference.
         row = transaction.conn.execute(
-            f"SELECT {_D_COLUMNS} FROM campaign.documents "
-            f"WHERE id = %s AND campaign_id = %s FOR NO KEY UPDATE",
+            "SELECT id FROM campaign.documents WHERE id = %s AND campaign_id = %s FOR NO KEY UPDATE",
             (document_id, campaign_id),
         ).fetchone()
-        return None if row is None else self._with_current(unit, campaign_id, row)
+        return None if row is None else self.get(unit, campaign_id, document_id)
 
     def create(
         self,
@@ -1404,7 +1411,7 @@ class PostgresDocumentStore:
             f"SELECT %s, %s, %s, %s, %s::jsonb, 1, %s::jsonb, %s, %s, %s, %s, %s, NULL, %s "
             f"WHERE EXISTS (SELECT 1 FROM campaign.campaigns WHERE id = %s) "
             f"ON CONFLICT (campaign_id, created_command_id) WHERE created_command_id IS NOT NULL "
-            f"DO NOTHING RETURNING {_D_COLUMNS}",
+            "DO NOTHING RETURNING id",
             (
                 ident.new_id(ident.DOCUMENT),
                 campaign_id,
@@ -1442,7 +1449,10 @@ class PostgresDocumentStore:
                 campaign_id,
             ),
         )
-        return self._with_current(unit, campaign_id, row)
+        found = self.get(unit, campaign_id, row[0])
+        if found is None:  # pragma: no cover - both inserts are in this transaction
+            raise MissingParent("that document has no version")
+        return found
 
     def _replay_or_refuse(
         self, unit: UnitOfWork, campaign_id: str, command_id: str | None
@@ -1458,11 +1468,7 @@ class PostgresDocumentStore:
         raise MissingParent("no such campaign")
 
     def created_by_command(self, unit: UnitOfWork, campaign_id: str, command_id: str) -> DocumentRecord | None:
-        row = pg(unit).conn.execute(
-            f"SELECT {_D_COLUMNS} FROM campaign.documents WHERE campaign_id = %s AND created_command_id = %s",
-            (campaign_id, command_id),
-        ).fetchone()
-        return None if row is None else self._with_current(unit, campaign_id, row)
+        return self._with_current(unit, campaign_id, "d.created_command_id = %s", command_id)
 
     def write_fields(
         self,
@@ -1492,8 +1498,10 @@ class PostgresDocumentStore:
         open_row = self._open_version(unit, campaign_id, document_id)
         seals_first = open_row is not None and _seals_first(_version(open_row), writer, moment)
         new_doc_bytes = measured_bytes(merged)
+        bibliography = _bibliography_json(record.bibliography)
+        new_version_bytes = new_doc_bytes + len(bibliography or "")
         if quota is not None:
-            version_growth = new_doc_bytes if (open_row is None or seals_first) else (
+            version_growth = new_version_bytes if (open_row is None or seals_first) else (
                 new_doc_bytes - measured_bytes(open_row[9])
             )
             growth = (new_doc_bytes - measured_bytes(record.data)) + version_growth
@@ -1524,8 +1532,8 @@ class PostgresDocumentStore:
             pg(unit).conn.execute(
                 "INSERT INTO campaign.document_versions "
                 "(document_id, number, author, summary, changed_fields, restored_from, data, "
-                "created_at, updated_at, sealed_at, data_bytes) "
-                "SELECT d.id, %s, %s, %s, %s::jsonb, NULL, %s::jsonb, %s, %s, %s, %s "
+                "created_at, updated_at, sealed_at, data_bytes, bibliography) "
+                "SELECT d.id, %s, %s, %s, %s::jsonb, NULL, %s::jsonb, %s, %s, %s, %s, %s::jsonb "
                 "FROM campaign.documents d WHERE d.id = %s AND d.campaign_id = %s",
                 (
                     number,
@@ -1536,7 +1544,8 @@ class PostgresDocumentStore:
                     moment,
                     moment,
                     None if writer is Author.GM else moment,
-                    new_doc_bytes,
+                    new_version_bytes,
+                    bibliography,
                     document_id,
                     campaign_id,
                 ),
@@ -1553,7 +1562,7 @@ class PostgresDocumentStore:
                     json.dumps(list(changed)),
                     summary or record.version.summary,
                     moment,
-                    new_doc_bytes,
+                    new_version_bytes,
                     document_id,
                     campaign_id,
                 ),
@@ -1605,13 +1614,15 @@ class PostgresDocumentStore:
         plan = _restoring(record, kind, chosen, now)
         if plan is None:
             return record
-        content, changed, moment, revision = plan
+        content, changed, moment, revision, sources = plan
         content_bytes = measured_bytes(content)
+        bibliography = _bibliography_json(sources)
+        version_bytes = content_bytes + len(bibliography or "")
         if quota is not None:
             # A restore always seals the open version and appends a new one:
             # the document is rewritten to `content`, and the new version
             # carries `content` too.
-            growth = 2 * content_bytes - measured_bytes(record.data)
+            growth = content_bytes - measured_bytes(record.data) + version_bytes
             if growth > 0 and self.stored_bytes(unit, quota.owner_id) + growth > quota.max_bytes:
                 raise StorageQuotaReached()
         number = next_version_number(record.version, True)
@@ -1619,8 +1630,8 @@ class PostgresDocumentStore:
         pg(unit).conn.execute(
             "INSERT INTO campaign.document_versions "
             "(document_id, number, author, summary, changed_fields, restored_from, data, "
-            "created_at, updated_at, sealed_at, data_bytes) "
-            "SELECT d.id, %s, %s, '', %s::jsonb, %s, %s::jsonb, %s, %s, %s, %s "
+            "created_at, updated_at, sealed_at, data_bytes, bibliography) "
+            "SELECT d.id, %s, %s, '', %s::jsonb, %s, %s::jsonb, %s, %s, %s, %s, %s::jsonb "
             "FROM campaign.documents d WHERE d.id = %s AND d.campaign_id = %s",
             (
                 number,
@@ -1631,7 +1642,8 @@ class PostgresDocumentStore:
                 moment,
                 moment,
                 moment,
-                content_bytes,
+                version_bytes,
+                bibliography,
                 document_id,
                 campaign_id,
             ),
@@ -1746,15 +1758,14 @@ class PostgresDocumentStore:
     def sheet_for_participant(
         self, unit: UnitOfWork, campaign_id: str, participant_id: str
     ) -> DocumentRecord | None:
-        row = pg(unit).conn.execute(
-            f"SELECT {_D_COLUMNS} FROM campaign.documents d "
-            f"WHERE d.campaign_id = %s AND d.linked_participant_id = %s "
-            f"AND EXISTS (SELECT 1 FROM campaign.participants p "
-            f"WHERE p.id = d.linked_participant_id AND p.campaign_id = d.campaign_id "
-            f"AND p.removed_at IS NULL)",
-            (campaign_id, participant_id),
-        ).fetchone()
-        return None if row is None else self._with_current(unit, campaign_id, row)
+        return self._with_current(
+            unit, campaign_id,
+            "d.linked_participant_id = %s "
+            "AND EXISTS (SELECT 1 FROM campaign.participants p "
+            "WHERE p.id = d.linked_participant_id AND p.campaign_id = d.campaign_id "
+            "AND p.removed_at IS NULL)",
+            participant_id,
+        )
 
 
 # ── The rules both worlds obey, spelled once ─────────────────────────────────
@@ -1858,7 +1869,7 @@ def _restoring(
     kind: DocumentTypeId,
     chosen: VersionSnapshot | None,
     now: datetime | None,
-) -> tuple[dict[str, Any], tuple[str, ...], datetime, int] | None:
+) -> tuple[dict[str, Any], tuple[str, ...], datetime, int, list[dict[str, Any]] | None] | None:
     """Everything `restore` decides between reading the chosen version and
     writing a row, spelled once for both worlds: the refusal of a missing
     version, B-5's equal-content no-op (`None`), the whole-document validation,
@@ -1866,7 +1877,7 @@ def _restoring(
     if chosen is None:
         raise MissingParent("no such version of that document")
     content = dict(chosen.data)
-    if content == record.data:
+    if content == record.data and chosen.bibliography == record.bibliography:
         return None
     _validated(kind, record.type_version, content)
     name_key(str(content.get("name", "")))
@@ -1875,6 +1886,7 @@ def _restoring(
         _changed(record.data, content),
         now_or(now),
         next_write_revision(record.write_revision),
+        chosen.bibliography,
     )
 
 
@@ -1901,9 +1913,7 @@ class _DocumentRow:
     created_at: datetime
     updated_at: datetime
     archived_at: datetime | None
-    #: A deleted document (B-10). `Staging` offers no removal, so the twin's
-    #: delete replaces the row with a tombstone that keeps only its id and its
-    #: campaign, and `_live` is the one reader that hides it.
+    #: A deleted document (B-10). The tombstone keeps only its id and campaign.
     gone: bool = False
 
 
@@ -1913,9 +1923,7 @@ _GONE_AT = datetime.fromtimestamp(0, UTC)
 
 def _tombstone(row: _DocumentRow) -> _DocumentRow:
     """What a deleted document leaves in the twin: its id and its campaign, and
-    no field text, folded key, link or command id of any kind. Its version rows
-    stay behind unreachable, because every path to one reads the document
-    through `_live` first."""
+    no field text, folded key, link or command id of any kind."""
     return _DocumentRow(
         id=row.id,
         campaign_id=row.campaign_id,
@@ -1960,6 +1968,7 @@ def _comes_after(row: _DocumentRow, anchor: _DocumentRow, order: LibrarySort) ->
 class _VersionRow:
     version: VersionRecord
     data: dict[str, Any] = field(repr=False)
+    bibliography: list[dict[str, Any]] | None = field(default=None, repr=False)
 
 
 def _version_key(document_id: str, number: int) -> str:
@@ -2034,6 +2043,7 @@ class InMemoryDocumentStore:
             created_at=row.created_at,
             updated_at=row.updated_at,
             version=history[-1].version,
+            bibliography=history[-1].bibliography,
         )
 
     def _open_version(self, twin: InMemoryTransaction, document_id: str) -> _VersionRow | None:
@@ -2074,7 +2084,7 @@ class InMemoryDocumentStore:
             return None
         for found in self._versions_of(twin, document_id):
             if found.version.number == version_number:
-                return VersionSnapshot(found.version, row.type, row.type_version, found.data)
+                return VersionSnapshot(found.version, row.type, row.type_version, found.data, found.bibliography)
         return None
 
     def list_documents(
@@ -2120,7 +2130,8 @@ class InMemoryDocumentStore:
         live = {doc_id: row for doc_id, row in self._live(twin).items() if row.campaign_id in owned}
         total = sum(measured_bytes(row.data) for row in live.values())
         total += sum(
-            measured_bytes(v.data) for v in self._versions.visible(twin).values()
+            measured_bytes(v.data) + len(_bibliography_json(v.bibliography) or "")
+            for v in self._versions.visible(twin).values()
             if v.version.document_id in live
         )
         return total
@@ -2222,6 +2233,7 @@ class InMemoryDocumentStore:
         data: dict[str, Any],
         moment: datetime,
         restored_from: int | None = None,
+        bibliography: list[dict[str, Any]] | None = None,
     ) -> None:
         """Append a version. Only a GM's ordinary write opens one: an
         assistant's version, and a restore's, are sealed as they are written."""
@@ -2236,7 +2248,7 @@ class InMemoryDocumentStore:
             created_at=moment,
             updated_at=moment,
         )
-        self._versions.add(twin, _version_key(document_id, number), _VersionRow(version, data))
+        self._versions.add(twin, _version_key(document_id, number), _VersionRow(version, data, bibliography))
 
     def write_fields(
         self,
@@ -2268,9 +2280,10 @@ class InMemoryDocumentStore:
         new_doc_bytes = measured_bytes(merged)
         if quota is not None:
             _require_account_lock(twin, quota)
-            version_growth = new_doc_bytes if (open_row is None or seals_first) else (
-                new_doc_bytes - measured_bytes(open_row.data)
-            )
+            if open_row is None or seals_first:
+                version_growth = new_doc_bytes + len(_bibliography_json(record.bibliography) or "")
+            else:
+                version_growth = new_doc_bytes - measured_bytes(open_row.data)
             growth = (new_doc_bytes - measured_bytes(record.data)) + version_growth
             if growth > 0 and self.stored_bytes(unit, quota.owner_id) + growth > quota.max_bytes:
                 raise StorageQuotaReached()
@@ -2312,6 +2325,7 @@ class InMemoryDocumentStore:
                 changed=changed,
                 data=merged,
                 moment=moment,
+                bibliography=record.bibliography,
             )
         else:
             was = open_row.version
@@ -2331,6 +2345,7 @@ class InMemoryDocumentStore:
                         updated_at=moment,
                     ),
                     merged,
+                    open_row.bibliography,
                 ),
             )
         return self._with_current(twin, self._live(twin)[document_id])
@@ -2348,20 +2363,7 @@ class InMemoryDocumentStore:
         self._versions.replace(
             twin,
             _version_key(document_id, was.number),
-            _VersionRow(
-                VersionRecord(
-                    document_id=was.document_id,
-                    number=was.number,
-                    author=was.author,
-                    summary=was.summary,
-                    changed_fields=was.changed_fields,
-                    restored_from=was.restored_from,
-                    sealed_at=moment,
-                    created_at=was.created_at,
-                    updated_at=was.updated_at,
-                ),
-                open_row.data,
-            ),
+            replace(open_row, version=replace(was, sealed_at=moment)),
         )
 
     def seal(
@@ -2413,11 +2415,13 @@ class InMemoryDocumentStore:
         plan = _restoring(record, kind, chosen, now)
         if plan is None:
             return record
-        content, changed, moment, revision = plan
+        content, changed, moment, revision, bibliography = plan
         if quota is not None:
             _require_account_lock(twin, quota)
             # A restore always seals the open version and appends a new one.
-            growth = 2 * measured_bytes(content) - measured_bytes(record.data)
+            growth = 2 * measured_bytes(content) - measured_bytes(record.data) + len(
+                _bibliography_json(bibliography) or ""
+            )
             if growth > 0 and self.stored_bytes(unit, quota.owner_id) + growth > quota.max_bytes:
                 raise StorageQuotaReached()
         number = next_version_number(record.version, True)
@@ -2433,6 +2437,7 @@ class InMemoryDocumentStore:
             data=content,
             moment=moment,
             restored_from=version_number,
+            bibliography=bibliography,
         )
         row = self._live(twin)[document_id]
         self._documents.replace(
@@ -2455,6 +2460,8 @@ class InMemoryDocumentStore:
             return False
         twin = fake(unit)
         self._documents.replace(twin, document_id, _tombstone(self._live(twin)[document_id]))
+        for row in self._versions_of(twin, document_id):
+            self._versions.remove(twin, _version_key(document_id, row.version.number))
         return True
 
     def _seat_is_live(
