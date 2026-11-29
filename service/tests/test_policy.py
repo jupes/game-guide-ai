@@ -512,13 +512,13 @@ _REFERENCED_ONLY_IN: Final = {
     "_MINTING": {"service/policy.py"},
 }
 _FACTS: Final = ("TableFacts", "GmFacts", "SessionFacts", "SeatFacts", "GrantFacts")
+_SEALED_PRINCIPALS: Final = frozenset({"TablePrincipal", "GmPrincipal"})
 #: Calling (constructing) these outside their modules is a violation.
 _CALLED_ONLY_IN: Final = {
     **{name: {"service/principals.py"} for name in _FACTS},
     "PolicyFacts": {"service/policy_facts.py", "service/policy.py"},
     "DocumentFacts": {"service/policy_facts.py", "service/policy.py"},
-    "TablePrincipal": {"service/policy.py"},
-    "GmPrincipal": {"service/policy.py"},
+    **{name: {"service/policy.py"} for name in _SEALED_PRINCIPALS},
     "decode_session": {"service/app.py"},
     "SessionData": {"service/session.py", "service/app.py"},
     "LiveScreen": {"service/table_session_store.py"},
@@ -536,31 +536,53 @@ def minting_violations(path: str, source: str) -> list[str]:
     """What a production module at `path` does that only the allowlisted modules may do.
 
     Outside `service/policy.py`, beyond the pinned names: any `_`-prefixed name of the policy module
-    (H-1: the seal, and any helper that builds or decides, present or future), reflection on the
-    module or on a name imported from it, an assignment into either, `object.__setattr__`, and any
-    `replace(` at all in a module that imports the policy module (M-1: facts a consumer holds are
-    widened by a `replace` whatever it imported to read them)."""
+    reflection on the module or on a name imported from it, an assignment into either,
+    low-level mutation or allocation of a sealed principal, and any `replace(` in a module
+    that imports the policy module."""
     tree, found = ast.parse(source), list[str]()
+    nodes = tuple(ast.walk(tree))
     local: dict[str, str] = {}
     replacers, copy_modules = set[str](), set[str]()
     policy_modules, from_policy = set[str](), set[str]()  # what names the policy module; names bound from it
-    for node in ast.walk(tree):
+    service_packages, builtin_modules, operator_modules = set[str](), set[str](), set[str]()
+    reflectors = {name: name for name in _REFLECTION}
+    object_names = {"object"}
+    for node in nodes:
         if isinstance(node, ast.ImportFrom):
             of_policy = node.module == "service.policy" or (node.level > 0 and node.module == "policy")
             of_package = node.module == "service" or (node.level > 0 and node.module is None)
             for a in node.names:
-                local[a.asname or a.name] = a.name
+                binding = a.asname or a.name
+                local[binding] = a.name
                 if node.module in ("dataclasses", "copy") and a.name == "replace":
-                    replacers.add(a.asname or a.name)
+                    replacers.add(binding)
+                if node.module == "builtins" and a.name in _REFLECTION:
+                    reflectors[binding] = a.name
+                if node.module == "builtins" and a.name == "object":
+                    object_names.add(binding)
+                if node.module == "operator" and a.name == "attrgetter":
+                    reflectors[binding] = a.name
                 if of_package and a.name == "policy":
-                    policy_modules.add(a.asname or a.name)
+                    policy_modules.add(binding)
                 if of_policy:
-                    from_policy.add(a.asname or a.name)
+                    from_policy.add(binding)
                     if a.name.startswith("_") and path != _POLICY:
                         found.append(f"{path}: {a.name} is private to {_POLICY}")
         elif isinstance(node, ast.Import):
             copy_modules |= {a.asname or a.name for a in node.names if a.name in ("dataclasses", "copy")}
             policy_modules |= {a.asname or a.name for a in node.names if a.name == "service.policy"}
+            builtin_modules |= {a.asname or a.name for a in node.names if a.name == "builtins"}
+            operator_modules |= {a.asname or a.name for a in node.names if a.name == "operator"}
+            service_packages |= {a.asname or a.name for a in node.names if a.name == "service"}
+            if any(a.name.startswith("service.") and a.asname is None for a in node.names):
+                service_packages.add("service")
+    policy_modules |= {
+        f"{node.value.id}.policy"
+        for node in nodes
+        if isinstance(node, ast.Attribute) and node.attr == "policy"
+        and isinstance(node.value, ast.Name) and node.value.id in service_packages
+    }
+    object_names |= {f"{module}.object" for module in builtin_modules}
     imported = set(local.values())
     reaches = policy_modules | from_policy
     imports_policy = bool(reaches) and path != _POLICY
@@ -574,7 +596,17 @@ def minting_violations(path: str, source: str) -> list[str]:
         text = ast.unparse(node)
         return any(text == m or text.startswith(m + ".") for m in reaches)
 
-    for node in ast.walk(tree):
+    def reflection_of(function: ast.expr) -> str | None:
+        if isinstance(function, ast.Name):
+            return reflectors.get(function.id)
+        if isinstance(function, ast.Attribute) and isinstance(function.value, ast.Name):
+            if function.value.id in builtin_modules and function.attr in _REFLECTION:
+                return function.attr
+            if function.value.id in operator_modules and function.attr == "attrgetter":
+                return function.attr
+        return None
+
+    for node in nodes:
         named = [a.name for a in node.names] if isinstance(node, ast.ImportFrom) else [name_of(node)]
         found += [f"{path}: {n}" for n in named if n in _REFERENCED_ONLY_IN and path not in _REFERENCED_ONLY_IN[n]]
         if isinstance(node, ast.Attribute) and imports_policy and into_policy(node.value):
@@ -587,11 +619,24 @@ def minting_violations(path: str, source: str) -> list[str]:
         callee = name_of(node.func)
         if callee in _CALLED_ONLY_IN and path not in _CALLED_ONLY_IN[callee]:
             found.append(f"{path}: {callee}(")
-        if imports_policy and isinstance(node.func, ast.Name) and node.func.id in _REFLECTION:
-            if node.args and into_policy(node.args[0]):
-                found.append(f"{path}: {node.func.id}( on {_POLICY}")
-        if imports_policy and ast.unparse(node.func) in ("object.__setattr__", "object.__delattr__"):
-            found.append(f"{path}: {ast.unparse(node.func)}(")
+        if imports_policy:
+            reflection = reflection_of(node.func)
+            if reflection in _REFLECTION and node.args and into_policy(node.args[0]):
+                found.append(f"{path}: {reflection}( on {_POLICY}")
+            # A getter can be saved and called later. Allow ordinary literal public
+            # selectors and flag selectors that can reach private or pinned names.
+            if reflection == "attrgetter" and any(
+                not isinstance(arg, ast.Constant) or not isinstance(arg.value, str)
+                or any(part.startswith("_") or part in _PINNED for part in arg.value.split("."))
+                for arg in node.args
+            ):
+                found.append(f"{path}: attrgetter( can reflect on {_POLICY}")
+            if isinstance(node.func, ast.Attribute) and ast.unparse(node.func.value) in object_names:
+                if node.func.attr in {"__setattr__", "__delattr__"}:
+                    found.append(f"{path}: {ast.unparse(node.func)}(")
+                if (node.func.attr == "__new__" and node.args
+                        and name_of(node.args[0]) in _SEALED_PRINCIPALS and into_policy(node.args[0])):
+                    found.append(f"{path}: {ast.unparse(node.func)}( of a sealed principal")
         via_module = isinstance(node.func, ast.Attribute) and ast.unparse(node.func.value) in copy_modules
         direct = isinstance(node.func, ast.Name) and node.func.id in replacers
         if (direct or (callee == "replace" and via_module)) and (
@@ -669,14 +714,46 @@ def test_the_minting_scan_flags_each_planted_violation(planted: str) -> None:
     assert minting_violations("service/principals.py", allowed) == []
 
 
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("import service\nservice.policy._sealed = seal", "_sealed"),
+        ("import service as svc\nsvc.policy._sealed = seal", "_sealed"),
+        ("import service.app\nservice.policy._sealed = seal", "_sealed"),
+        ("import service\nfrom copy import replace\nservice.policy.TablePrincipal\nreplace(value)", "replace("),
+        ("import builtins as b\nfrom service import policy\nb.getattr(policy, key)", "getattr("),
+        ("from builtins import getattr as read\nfrom service import policy\nread(policy, key)", "getattr("),
+        ("import operator as op\nfrom service import policy\nop.attrgetter('_sealed')", "attrgetter("),
+        ("from operator import attrgetter as getter\nfrom service import policy\ngetter(key)", "attrgetter("),
+        ("import operator\nimport service\nservice.policy\noperator.attrgetter('policy.decide_gm')", "attrgetter("),
+        ("from .policy import TablePrincipal\nobject.__new__(TablePrincipal)", "sealed principal"),
+        (
+            "from .policy import GmPrincipal as P\nfrom builtins import object as Obj\nObj.__new__(P)",
+            "sealed principal",
+        ),
+        ("import builtins\nimport service\nbuiltins.object.__new__(service.policy.GmPrincipal)", "sealed principal"),
+    ],
+)
+def test_the_minting_scan_flags_package_access_and_reflection(source: str, message: str) -> None:
+    violations = minting_violations("service/workbench_planted_api.py", source)
+    assert any(message in violation for violation in violations), violations
+
+
 def test_a_consumer_of_the_public_decisions_is_not_flagged() -> None:
     """The scan refuses reach into the module, not use of it: public calls and enum reads pass."""
     consumer = (
         "from dataclasses import dataclass\nfrom service import policy\nfrom .policy import TableKind, entitled\n"
         "entitled(p, None)\npolicy.eligible_for_audience(f, d, k, None).allowed\nTableKind.SCREEN.value\n"
         "policy.ineligible_keys(f, d, m, (None,))\n"
+        "import service as svc\nsvc.policy.eligible_for_audience(f, d, k, None).allowed\n"
+        "import operator\noperator.attrgetter('name')(unrelated)\n"
     )
     assert minting_violations("service/workbench_consumer.py", consumer) == []
+
+
+def test_an_unrelated_service_import_is_not_a_policy_import() -> None:
+    consumer = "import service\nfrom dataclasses import replace\nreplace(unrelated)"
+    assert minting_violations("service/unrelated.py", consumer) == []
 
 
 def _private_names_of_policy() -> set[str]:
@@ -700,6 +777,7 @@ _REACH: Final = (
     "from . import policy as p\np.{name}()",
     "import service.policy as sp\nsp.{name}",
     "import service.policy\nservice.policy.{name}",
+    "import service as sp\nsp.policy.{name}",
     "from service import policy\ngetattr(policy, '{name}')",
 )
 
