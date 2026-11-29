@@ -1022,6 +1022,15 @@ export const RestoreRequestSchema = refusingProtoKeys(
 )
 export type RestoreRequest = z.infer<typeof RestoreRequestSchema>
 
+export const BibliographyAttachRequestSchema = refusingProtoKeys(
+  z.strictObject({
+    schema_version: z.literal(CONTRACT_VERSION),
+    conversation_id: OpaqueIdSchema,
+    entry_id: OpaqueIdSchema,
+    base_write_revision: WriteRevisionSchema,
+  }),
+)
+
 // ── AI edits ─────────────────────────────────────────────────────────────────
 
 const documentScopeShape = { kind: z.literal('document') }
@@ -2929,6 +2938,7 @@ export const CONTRACT_SCHEMAS: Record<string, ZodType> = {
   FieldPatchRequest: FieldPatchRequestSchema,
   DocumentCreateRequest: DocumentCreateRequestSchema,
   RestoreRequest: RestoreRequestSchema,
+  BibliographyAttachRequest: BibliographyAttachRequestSchema,
   DocumentDeleteRequest: DocumentDeleteRequestSchema,
   CampaignDeleteRequest: CampaignDeleteRequestSchema,
   EditRequest: EditRequestSchema,

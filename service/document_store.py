@@ -76,6 +76,7 @@ from datetime import UTC, datetime
 from typing import Any, LiteralString, Protocol
 
 import psycopg
+from pydantic import TypeAdapter
 
 from . import campaign_identity as ident
 from .asset_attachment_intents import claim_twin_attachment
@@ -99,6 +100,7 @@ from .workbench_contracts import (
     VERSION_NUMBER_MAX,
     WRITE_REVISION_MAX,
     Author,
+    Bibliography,
     DocumentTypeId,
     LibrarySort,
     check_fields,
@@ -181,6 +183,10 @@ class StaleTypeVersion(CampaignStoreError):
         super().__init__(
             f"{doc_type} documents are stored at type version {stored}; this build writes {current}"
         )
+
+
+class BibliographyConflict(CampaignStoreError):
+    """An attribution change was based on an older Lore revision."""
 
 
 class UnknownWriteRevision(CampaignStoreError):
@@ -278,6 +284,9 @@ def measured_bytes(content: Mapping[str, Any]) -> int:
 def _bibliography_json(bibliography: list[dict[str, Any]] | None) -> str | None:
     """The version column's JSON. The default ASCII escapes make length equal byte cost."""
     return None if bibliography is None else json.dumps(bibliography)
+
+
+_BIBLIOGRAPHY = TypeAdapter(Bibliography)
 
 
 @dataclass(frozen=True)
@@ -851,6 +860,7 @@ class DocumentStore(Protocol):
         summary: str = "",
         now: datetime | None = None,
         quota: ByteQuota | None = None,
+        bibliography: list[dict[str, Any]] | None = None,
     ) -> DocumentRecord:
         """Merge `fields` over the document's current `data` under the lock,
         re-validate the merged document, advance the write revision, and write
@@ -872,6 +882,9 @@ class DocumentStore(Protocol):
         literally — and `changed_fields` simply does not grow. CANVAS-25's "a
         no-op patch creates no version" is an AI-edit-lane rule and is
         `1kg.5.5`'s.
+
+        An explicit bibliography replaces Lore attribution at the exact base
+        revision. An identical retry leaves the version and revision alone.
 
         **An archived document is still writable** (lead ruling 5.1#1): LIB-16
         keeps it open under a Restore banner and never calls it read-only. The
@@ -1482,12 +1495,13 @@ class PostgresDocumentStore:
         summary: str = "",
         now: datetime | None = None,
         quota: ByteQuota | None = None,
+        bibliography: list[dict[str, Any]] | None = None,
     ) -> DocumentRecord:
         check_summary(summary)
         record = self.hold(unit, campaign_id, document_id)
         if record is None:
             raise MissingParent("no such document in that campaign")
-        writer, merged, plan = _planned(record, fields, author, base_write_revision, now)
+        writer, merged, plan = _planned(record, fields, author, base_write_revision, now, bibliography)
         if plan is None:
             return record
         moment, revision = plan
@@ -1498,11 +1512,12 @@ class PostgresDocumentStore:
         open_row = self._open_version(unit, campaign_id, document_id)
         seals_first = open_row is not None and _seals_first(_version(open_row), writer, moment)
         new_doc_bytes = measured_bytes(merged)
-        bibliography = _bibliography_json(record.bibliography)
-        new_version_bytes = new_doc_bytes + len(bibliography or "")
+        old_references = _bibliography_json(record.bibliography)
+        references = old_references if bibliography is None else _bibliography_json(bibliography)
+        new_version_bytes = new_doc_bytes + len(references or "")
         if quota is not None:
             version_growth = new_version_bytes if (open_row is None or seals_first) else (
-                new_doc_bytes - measured_bytes(open_row[9])
+                new_version_bytes - measured_bytes(open_row[9]) - len(old_references or "")
             )
             growth = (new_doc_bytes - measured_bytes(record.data)) + version_growth
             if growth > 0 and self.stored_bytes(unit, quota.owner_id) + growth > quota.max_bytes:
@@ -1545,7 +1560,7 @@ class PostgresDocumentStore:
                     moment,
                     None if writer is Author.GM else moment,
                     new_version_bytes,
-                    bibliography,
+                    references,
                     document_id,
                     campaign_id,
                 ),
@@ -1553,7 +1568,7 @@ class PostgresDocumentStore:
         else:
             pg(unit).conn.execute(
                 "UPDATE campaign.document_versions v SET data = %s::jsonb, "
-                "changed_fields = %s::jsonb, summary = %s, updated_at = %s, data_bytes = %s "
+                "changed_fields = %s::jsonb, summary = %s, updated_at = %s, data_bytes = %s, bibliography = %s::jsonb "
                 "FROM campaign.documents d "
                 "WHERE v.document_id = d.id AND d.id = %s AND d.campaign_id = %s "
                 "AND v.sealed_at IS NULL",
@@ -1563,6 +1578,7 @@ class PostgresDocumentStore:
                     summary or record.version.summary,
                     moment,
                     new_version_bytes,
+                    references,
                     document_id,
                     campaign_id,
                 ),
@@ -1810,11 +1826,21 @@ def _planned(
     author: Author | str,
     base_write_revision: int | None,
     now: datetime | None,
+    bibliography: list[dict[str, Any]] | None = None,
 ) -> tuple[Author, dict[str, Any], tuple[datetime, int] | None]:
     """Everything `write_fields` decides before either world writes a row: the
     refusals, the merge, and the new revision — or `None` for the no-op."""
     writer = check_author(author)
-    if not fields:
+    changes_bibliography = bibliography is not None and bibliography != record.bibliography
+    if bibliography is not None:
+        if record.type != DocumentTypeId.LORE.value or writer is not Author.GM or base_write_revision is None:
+            raise ValueError("bibliography requires a GM write to Lore at the current revision")
+        _BIBLIOGRAPHY.validate_python(bibliography)
+        if base_write_revision > record.write_revision:
+            raise UnknownWriteRevision(base_write_revision, record.write_revision)
+        if changes_bibliography and base_write_revision < record.write_revision:
+            raise BibliographyConflict()
+    if not fields and not changes_bibliography:
         return writer, record.data, None
     kind = check_type(record.type)
     _require_current_type_version(kind, record.type_version)
@@ -2262,13 +2288,14 @@ class InMemoryDocumentStore:
         summary: str = "",
         now: datetime | None = None,
         quota: ByteQuota | None = None,
+        bibliography: list[dict[str, Any]] | None = None,
     ) -> DocumentRecord:
         check_summary(summary)
         twin = fake(unit)
         record = self.hold(unit, campaign_id, document_id)
         if record is None:
             raise MissingParent("no such document in that campaign")
-        writer, merged, plan = _planned(record, fields, author, base_write_revision, now)
+        writer, merged, plan = _planned(record, fields, author, base_write_revision, now, bibliography)
         if plan is None:
             return record
         moment, revision = plan
@@ -2278,12 +2305,16 @@ class InMemoryDocumentStore:
         open_row = self._open_version(twin, document_id)
         seals_first = open_row is not None and _seals_first(open_row.version, writer, moment)
         new_doc_bytes = measured_bytes(merged)
+        references = record.bibliography if bibliography is None else bibliography
         if quota is not None:
             _require_account_lock(twin, quota)
+            new_version_bytes = new_doc_bytes + len(_bibliography_json(references) or "")
             if open_row is None or seals_first:
-                version_growth = new_doc_bytes + len(_bibliography_json(record.bibliography) or "")
+                version_growth = new_version_bytes
             else:
-                version_growth = new_doc_bytes - measured_bytes(open_row.data)
+                version_growth = new_version_bytes - measured_bytes(open_row.data) - len(
+                    _bibliography_json(open_row.bibliography) or ""
+                )
             growth = (new_doc_bytes - measured_bytes(record.data)) + version_growth
             if growth > 0 and self.stored_bytes(unit, quota.owner_id) + growth > quota.max_bytes:
                 raise StorageQuotaReached()
@@ -2325,7 +2356,7 @@ class InMemoryDocumentStore:
                 changed=changed,
                 data=merged,
                 moment=moment,
-                bibliography=record.bibliography,
+                bibliography=references,
             )
         else:
             was = open_row.version
@@ -2345,7 +2376,7 @@ class InMemoryDocumentStore:
                         updated_at=moment,
                     ),
                     merged,
-                    open_row.bibliography,
+                    references,
                 ),
             )
         return self._with_current(twin, self._live(twin)[document_id])

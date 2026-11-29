@@ -1596,6 +1596,15 @@ class RestoreRequest(_Contract):
     version_number: VersionNumber
 
 
+class BibliographyAttachRequest(_Contract):
+    """The client supplies a saved card reference and the Lore revision it saw."""
+
+    schema_version: SchemaVersion
+    conversation_id: OpaqueId
+    entry_id: OpaqueId
+    base_write_revision: WriteRevision
+
+
 # ── AI edits ─────────────────────────────────────────────────────────────────
 
 
@@ -4159,6 +4168,7 @@ CONTRACT_SCHEMAS: dict[str, TypeAdapter[Any]] = {
     "FieldPatchRequest": TypeAdapter(FieldPatchRequest),
     "DocumentCreateRequest": TypeAdapter(DocumentCreateRequest),
     "RestoreRequest": TypeAdapter(RestoreRequest),
+    "BibliographyAttachRequest": TypeAdapter(BibliographyAttachRequest),
     "DocumentDeleteRequest": TypeAdapter(DocumentDeleteRequest),
     "CampaignDeleteRequest": TypeAdapter(CampaignDeleteRequest),
     "EditRequest": TypeAdapter(EditRequest),

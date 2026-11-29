@@ -29,6 +29,7 @@ import { notifyUnauthorized } from '../api'
 import { isOpaqueId } from '../shell/workspaceFragment'
 import { HISTORY_PAGE_SIZE } from './canvasStatus'
 import {
+  BibliographyAttachRequestSchema,
   CharacterSheetLinkSchema,
   CONTRACT_VERSION,
   DOC_TYPE_VERSION,
@@ -220,6 +221,36 @@ export async function saveDocumentField(
     return result
   }
   return { kind: 'failed', retryable: result.kind === 'failed' || result.kind === 'ok' }
+}
+
+export async function attachRulesBibliography(
+  document: Document,
+  conversationId: string,
+  entryId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CreateResult | { kind: 'conflict' }> {
+  const { campaign_id: campaignId, document_id: documentId } = document
+  const request = BibliographyAttachRequestSchema.safeParse({
+    schema_version: CONTRACT_VERSION,
+    conversation_id: conversationId,
+    entry_id: entryId,
+    base_write_revision: document.write_revision,
+  })
+  if (!request.success) return { kind: 'invalid' }
+  const response = await send(fetchImpl, `${documentPath(campaignId, documentId)}/bibliography`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request.data),
+  })
+  if (response?.status === CONFLICT && await errorCode(response.clone()) === 'conflict') {
+    return { kind: 'conflict' }
+  }
+  const result = await readCreatedDocument(response, campaignId, 'lore')
+  if (result.kind === 'ok' && (result.document.document_id !== documentId ||
+    result.document.write_revision < document.write_revision || !result.document.bibliography?.length)) {
+    return { kind: 'failed' }
+  }
+  return result
 }
 
 export async function restoreDocumentVersion(

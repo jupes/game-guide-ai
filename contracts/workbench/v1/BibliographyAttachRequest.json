@@ -1,0 +1,29 @@
+{
+  "schema": "BibliographyAttachRequest",
+  "direction": "request",
+  "note": "Attaches the saved Rules card's bibliographic attribution to a Lore document.",
+  "valid": [
+    {
+      "name": "saved Rules entry at the open Lore revision",
+      "value": {
+        "schema_version": 1,
+        "conversation_id": "cnv_9k2f7a1c",
+        "entry_id": "ent_9k2f7a1c_abcde0123456789",
+        "base_write_revision": 2
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "client-authored citation list",
+      "why": "the server resolves citations from the stored card",
+      "value": {
+        "schema_version": 1,
+        "conversation_id": "cnv_9k2f7a1c",
+        "entry_id": "ent_9k2f7a1c_abcde0123456789",
+        "base_write_revision": 2,
+        "bibliography": []
+      }
+    }
+  ]
+}

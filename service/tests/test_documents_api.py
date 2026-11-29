@@ -376,6 +376,21 @@ def test_malformed_json_is_the_workbench_422_and_echoes_nothing(client: TestClie
         assert CANARY not in answer.text
 
 
+def test_citation_attachment_uses_gm_origin_and_body_guards(client: TestClient, world: _World) -> None:
+    campaign = world.campaign()
+    path = _doc(campaign, world.document(campaign), "/bibliography")
+    body = {"schema_version": 1, "conversation_id": "cnv_rules_test", "entry_id": new_entry_id(),
+            "base_write_revision": 1}
+    _signed_out()
+    assert client.post(path, json=body).json() == UNAUTHENTICATED
+    _as(PLAYER, "player")
+    assert client.post(path, json=body).status_code == 403
+    _as(GM_A)
+    assert client.post(path, json=body, headers={"origin": "https://elsewhere.example"}).status_code == 403
+    refused = client.post(path, json={**body, "bibliography": [CANARY]})
+    assert refused.status_code == 422 and CANARY not in refused.text
+
+
 # ── A-2 to A-4: create ───────────────────────────────────────────────────────
 
 
@@ -1058,6 +1073,7 @@ def test_the_openapi_of_the_document_routes_names_no_owner() -> None:
         document + "/versions": {"get"},
         document + "/versions/{number}": {"get"},
         document + "/restore": {"post"},
+        document + "/bibliography": {"post"},
         document + "/seal": {"post"},
         document + "/archive": {"post"},
         document + "/unarchive": {"post"},

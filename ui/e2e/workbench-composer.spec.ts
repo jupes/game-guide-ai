@@ -1,11 +1,12 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
-import { DocumentHistoryPageSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type FieldPatchRequest, type TableSession, type ToolInvocationRequest } from '../src/gm/contracts'
+import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type FieldPatchRequest, type TableSession, type ToolInvocationRequest } from '../src/gm/contracts'
 import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
 
 const THREAD = 'cnv_e2eWorkbenchThread00000001'
 const ENTRY = 'entry_e2eWorkbenchTool00000001'
+const RULES_ENTRY = 'ent_e2eRulesBibliography00001'
 const WORKSPACE = `/workspace#campaign=${CAMPAIGN_ID}&conversation=${THREAD}`
 const thread = {
   schema_version: 1, conversation_id: THREAD, campaign_id: CAMPAIGN_ID, started_mode: 'gm',
@@ -139,7 +140,7 @@ async function prepRulesCard(page: Page): Promise<void> {
   })
   await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
     schema_version: 1, conversation_id: THREAD, next_cursor: null,
-    items: [{ schema_version: 1, entry_kind: 'tool', entry_id: ENTRY, created_at: invocation.created_at,
+    items: [{ schema_version: 1, entry_kind: 'tool', entry_id: RULES_ENTRY, created_at: invocation.created_at,
       brief: 'Look up cover', invocation }],
   } }))
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
@@ -214,6 +215,55 @@ test('a hydrated Rules card copies its text and offers a fallback after a clipbo
   await expect(page.locator('.assistant-lane').getByRole('status')).toHaveText('Select the card text and copy it.')
   expect(await selection.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd]))
     .toEqual([0, copies[0].length])
+})
+
+test('a phone attaches Rules citations to the open Lore document and keeps the saved draft', async ({ page }) => {
+  await prepRulesCard(page)
+  let lore = DocumentSchema.parse({
+    ...DOCUMENT, type: 'lore', data: { name: 'Tower notes', summary: 'Old notes.' },
+  })
+  const { citations } = TOOL_CARD_FIXTURES.rules.rules
+  const documentPath = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
+  const writes: string[] = []
+  await page.route((url) => url.pathname === documentPath, (route) => {
+    if (route.request().method() === 'PATCH') {
+      const patch = route.request().postDataJSON() as FieldPatchRequest
+      lore = { ...lore, data: { ...lore.data, ...patch.fields }, write_revision: lore.write_revision + 1 }
+      writes.push('draft')
+    }
+    return route.fulfill({ json: lore })
+  })
+  await page.route((url) => url.pathname === `${documentPath}/bibliography`, (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      schema_version: 1, conversation_id: THREAD, entry_id: RULES_ENTRY, base_write_revision: 5,
+    })
+    lore = { ...lore, write_revision: 6, bibliography: citations.map(({ n, source }) => ({
+      n, book: source.book, chapter: source.chapter, section: source.section, page: source.page,
+    })) }
+    writes.push('citations')
+    return route.fulfill({ json: lore })
+  })
+  await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
+  const canvas = page.getByRole('region', { name: 'Tower notes' })
+  await canvas.getByRole('button', { name: 'Edit Summary' }).tap()
+  await canvas.getByRole('textbox', { name: 'Summary', exact: true }).fill('The draft is saved.')
+  await page.getByRole('button', { name: 'Chat', exact: true }).tap()
+  await expect(page.getByText('To Tower notes', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Attach citations', exact: true }).tap()
+  await expect(page.getByText('Citations attached to Lore.', { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Replace citations' })).toBeVisible()
+  expect(writes).toEqual(['draft', 'citations'])
+  await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
+  await expect(canvas.getByText('The draft is saved.')).toBeVisible()
+  const footer = canvas.locator('.gm-document__sources')
+  await footer.getByText('2 sources', { exact: true }).tap()
+  await expect(footer.locator('li')).toHaveText([
+    '[2] Combat — Core Rules, p.34', '[4] Combat — Core Rules, p.37',
+  ])
+  await expect(footer.locator('blockquote, a')).toHaveCount(0)
+  await page.reload()
+  await canvas.locator('.gm-document__sources summary').tap()
+  await expect(footer.locator('li')).toHaveCount(2)
 })
 
 test('a hydrated monster card saves without replacing the canvas and opens on a second press', async ({ page }) => {

@@ -522,6 +522,7 @@ function ChatPaneBody({
     return {
       availability,
       campaignId,
+      conversationId,
       bestiary: { conversationId, onSaved: bumpDocumentsVersion },
       onArmSuggestion: armSuggestion,
       onRetry: () => act('try-again'),

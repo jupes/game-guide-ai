@@ -98,6 +98,7 @@ export interface CanvasActions {
    * Never rejects. */
   refreshDocument(documentId: string): Promise<void>
   acceptDocument(document: Document): void
+  readOpenDocument(): Document | null
   flushBeforeLeaving(): Promise<boolean>
   switchWithCanvas(proceed: () => void): void
   /** Speaks an outcome in the one canvas-level status node (`WorkbenchAnnouncer`). */
@@ -585,6 +586,7 @@ const INERT_ACTIONS: CanvasActions = {
   retry: () => {},
   refreshDocument: () => Promise.resolve(),
   acceptDocument: () => {},
+  readOpenDocument: () => null,
   flushBeforeLeaving: () => Promise.resolve(true),
   switchWithCanvas: (proceed) => proceed(),
   announce: () => {},
@@ -674,6 +676,10 @@ function CanvasProviderRoot({ children, fetchImpl }: CanvasProviderProps): React
       retry: store.retry,
       refreshDocument: store.refreshDocument,
       acceptDocument: (document) => store.acceptDocument(scopeKey, document),
+      readOpenDocument: () => {
+        const { doc } = store.snapshotFor(scopeKey)
+        return doc.kind === 'open' ? doc.document : null
+      },
       flushBeforeLeaving: store.guard,
       switchWithCanvas: store.switchWithCanvas,
       announce: store.announce,
