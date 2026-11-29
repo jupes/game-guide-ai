@@ -22,7 +22,7 @@ export interface GmStreamObserver {
 }
 
 export type GmStreamEnd =
-  | { kind: 'retry' | 'reconnect' | 'gone' | 'signed-out' | 'unsupported' }
+  | { kind: 'retry' | 'disconnected' | 'reconnect' | 'gone' | 'signed-out' | 'unsupported' }
   | { kind: 'limited' | 'full'; retryAt: number }
 
 export async function gmReadRefusal(reply: Response): Promise<GmStreamEnd | null> {
@@ -179,6 +179,7 @@ export async function streamGmState(campaign: string, request: typeof fetch, sig
   let frameDeadline: ReturnType<typeof setTimeout> | undefined = setTimeout(expired, CUE_STATE_SILENCE_MS)
   let idle: ReturnType<typeof setTimeout> | undefined
   let end: GmStreamEnd = { kind: 'retry' }
+  let live: LivePicture | null = null
   try {
     const sentAt = Date.now()
     const reply = await request(`/campaigns/${encodeURIComponent(campaign)}/stream`, {
@@ -192,8 +193,7 @@ export async function streamGmState(campaign: string, request: typeof fetch, sig
     if (!reply.body || !reply.headers.get('Content-Type')?.startsWith('text/event-stream')) return { kind: 'unsupported' }
     const offset = Date.parse(reply.headers.get('Date') ?? '') + 500 - (sentAt + Date.now()) / 2
     const opening: GmEvent[] = []
-    let live: LivePicture | null = null
-    await readEventStream(reply.body, timed, () => {
+    const read = await readEventStream(reply.body, timed, () => {
       clearTimeout(idle)
       idle = setTimeout(expired, CUE_STATE_SILENCE_MS)
     }, (name, data) => {
@@ -223,8 +223,9 @@ export async function streamGmState(campaign: string, request: typeof fetch, sig
       }
       return true
     })
-    return end
-  } catch {
+    return read === 'eof' && live ? { kind: 'disconnected' } : end
+  } catch (error) {
+    if (!timed.aborted && error instanceof TypeError) return { kind: 'disconnected' }
     return { kind: 'retry' }
   } finally {
     clearTimeout(frameDeadline)

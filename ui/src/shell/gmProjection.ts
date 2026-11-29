@@ -15,6 +15,7 @@ export interface ProjectionAudio {
 }
 
 const POLL_MS = 5000
+const STREAM_DISCONNECT_GRACE_MS = 100
 const MAX_TIMER_MS = 2_147_483_647
 type JsonResult = GmStreamEnd | { kind: 'ok'; value: unknown; offset?: number }
 
@@ -38,6 +39,7 @@ export function startGmProjection(campaign: string, session: string, request: ty
   const base = `/campaigns/${encodeURIComponent(campaign)}`
   const presenceHeaders = audio ? { 'X-Table-Audio-Presence': '1' } : undefined
   let running = true
+  let pageSuspended = false
   let reading: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let revealExpiry: ReturnType<typeof setTimeout> | undefined
@@ -49,6 +51,7 @@ export function startGmProjection(campaign: string, session: string, request: ty
   let sessionChanged = false
   let generation: number | undefined
   const unwatch = sink?.watch()
+  const canRead = () => running && !pageSuspended && !document.hidden && navigator.onLine
 
   // Loss of this campaign's only source also covers a Rotate a sheet may already
   // have observed. An obsolete HTTP failure still uses its original ticket.
@@ -81,7 +84,7 @@ export function startGmProjection(campaign: string, session: string, request: ty
   }
   const schedule = (ms: number) => {
     clearTimeout(timer)
-    if (running && !document.hidden && navigator.onLine) {
+    if (canRead()) {
       timer = setTimeout(() => void read(), Math.min(MAX_TIMER_MS, Math.max(0, ms)))
     }
   }
@@ -118,7 +121,7 @@ export function startGmProjection(campaign: string, session: string, request: ty
     return !audio || audio.apply(picture, previous, order, offset)
   }
   async function read(): Promise<void> {
-    if (!running || document.hidden || !navigator.onLine) return
+    if (!canRead()) return
     if (Date.now() < budget.retryAt) { schedule(budget.retryAt - Date.now()); return }
     const current = new AbortController()
     reading = current
@@ -138,7 +141,7 @@ export function startGmProjection(campaign: string, session: string, request: ty
           return accepted
         },
       }, audio !== null)
-      if (signal.aborted || sessionChanged) return
+      if (signal.aborted || sessionChanged || !canRead()) return
       if (refusal(result)) return
       if (result.kind === 'reconnect') { unknown(); schedule(0); return }
       if (!revealExpiry) {
@@ -149,6 +152,12 @@ export function startGmProjection(campaign: string, session: string, request: ty
       const wait = Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5))
       if (result.kind === 'full') capacityAt = result.retryAt
       probeAt = Math.max(capacityAt, Date.now() + Math.ceil(wait * (0.75 + Math.random() * 0.5)))
+      // WebKit can end a live stream just before notifying the outgoing page
+      // that it is hiding. Give pagehide a chance to cancel the fallback read.
+      if (result.kind === 'disconnected') {
+        schedule(STREAM_DISCONNECT_GRACE_MS)
+        return
+      }
     }
 
     if (Date.now() >= aggregateAt) {
@@ -204,7 +213,7 @@ export function startGmProjection(campaign: string, session: string, request: ty
     if (!signal.aborted && !sessionChanged) schedule(Math.min(POLL_MS, Math.max(0, probeAt - Date.now())))
   }
   function refresh(): void {
-    if (!running || sessionChanged) return
+    if (!running || pageSuspended || sessionChanged) return
     reading?.abort()
     clearTimeout(timer)
     unknown()
@@ -212,10 +221,24 @@ export function startGmProjection(campaign: string, session: string, request: ty
     failures = 0
     void read()
   }
+  function suspendPage(): void {
+    if (pageSuspended) return
+    pageSuspended = true
+    reading?.abort()
+    clearTimeout(timer)
+    if (!sessionChanged) unknown()
+  }
+  function resumePage(): void {
+    if (!pageSuspended) return
+    pageSuspended = false
+    refresh()
+  }
   document.addEventListener('visibilitychange', refresh)
   window.addEventListener('online', refresh)
   window.addEventListener('offline', refresh)
-  if (document.hidden || !navigator.onLine) unknown()
+  window.addEventListener('pagehide', suspendPage)
+  window.addEventListener('pageshow', resumePage)
+  if (!canRead()) unknown()
   else void read()
   return {
     refresh,
@@ -228,6 +251,8 @@ export function startGmProjection(campaign: string, session: string, request: ty
       document.removeEventListener('visibilitychange', refresh)
       window.removeEventListener('online', refresh)
       window.removeEventListener('offline', refresh)
+      window.removeEventListener('pagehide', suspendPage)
+      window.removeEventListener('pageshow', resumePage)
     },
   }
 }

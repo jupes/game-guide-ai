@@ -6,6 +6,26 @@ function fixture(name: string): string {
   return value
 }
 
+test('reloading an active GM workspace opens a fresh stream without a page error', async ({ page }) => {
+  const origin = fixture('PLAYER_URL'), campaign = fixture('MEDIA_CAMPAIGN')
+  const thread = fixture('HISTORY_THREAD'), documentId = fixture('MEDIA_PUBLIC_DOCUMENT')
+  await page.context().addCookies([{ name: 'gga_session', value: fixture('MEDIA_OWNER_COOKIE'), url: origin + '/' }])
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const opening = () => page.waitForResponse(response =>
+    response.url() === `${origin}/campaigns/${campaign}/stream` && response.ok())
+  const firstStream = opening()
+  await page.goto(`${origin}/workspace#campaign=${campaign}&conversation=${thread}&document=${documentId}`)
+  await firstStream
+  const document = page.getByRole('heading', { name: 'Vashti', exact: true })
+  await expect(document).toBeVisible()
+  const nextStream = opening()
+  await page.reload()
+  await nextStream
+  await expect(document).toBeVisible()
+  expect(errors).toEqual([])
+})
+
 for (const pane of ['Chat', 'Canvas'] as const) {
   test(`a reader keeps the same turn when earlier history finishes in ${pane}`, async ({ page }) => {
     const origin = fixture('PLAYER_URL'), campaign = fixture('MEDIA_CAMPAIGN')
