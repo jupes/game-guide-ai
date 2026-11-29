@@ -278,6 +278,12 @@ from its GM workspace. A seated player's phone and the shared screen on the
 other service must clear their projections. The GM retries on that service,
 then verifies that the campaign and its thread stay unavailable after reload.
 
+The signed print matrix covers all eight Workbench document types at 320 px
+in Chromium and WebKit. The GM previews and opens **What the table sees**
+on one service while a signed player views the pin on the other. The three
+views show the same selected fields. The test checks the raw copy response and
+the rendered surfaces for unshared fields, later edits and internal IDs.
+
 With a document open and a reveal live, both phone profiles exercise the GM
 conversation at 667 × 375 and 844 × 390. The GM scrolls back to a map, opens
 its document action, keeps a draft through Chat and Canvas, and stops sharing.

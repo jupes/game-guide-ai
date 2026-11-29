@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import secrets
 import shutil
@@ -20,7 +21,7 @@ from urllib.request import urlopen
 from _pg import DSN, connect, throwaway_database
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
-from test_reveal_db import _campaign, _doc_of, _document, _edit, _parts, _pg_world, _seat, _session, _write
+from test_reveal_db import World, _campaign, _doc_of, _document, _edit, _parts, _pg_world, _seat, _session, _write
 from test_table_stream_reads_db import _ready_ambience
 
 from service import migrations
@@ -93,6 +94,65 @@ def _service(env: dict[str, str], address: Path) -> Iterator[str]:
                     process.kill()
 
 
+def _print_fixtures(world: World, dsn: str, player: int, secret: str) -> str:
+    # Each case needs its own GM because one GM can have only one live table.
+    examples = {
+        DocumentTypeId.NPC: ("Sella the Ferryman", "voice", "Voice", "Speaks softly over the waves"),
+        DocumentTypeId.STATBLOCK: ("Harbour Drake", "actions", "Actions", [
+            {"name": "Wing buffet", "text": "The drake blows loose leaves into the air"},
+        ]),
+        DocumentTypeId.HANDOUT: ("Greywatch ferry notice", "body", "Text",
+                                 "The ferry leaves the west landing at dusk. Bring a lantern."),
+        DocumentTypeId.SESSION_NOTES: ("Crossing at Dusk", "loose_threads", "Loose threads",
+                                       ["Ask the keeper about the lantern signal", "Watch the eastern shore"]),
+        DocumentTypeId.QUEST_LOG: ("Harbour Errands", "open_threads", "Open threads", [
+            {"name": "Find the keeper", "text": "Meet at the stone arch before sundown"},
+        ]),
+        DocumentTypeId.CHARACTER_SHEET: ("Iona Vale", "features", "Features", [
+            {"name": "Steady hand", "text": "Can mend a torn sail in a stiff wind"},
+        ]),
+        DocumentTypeId.LORE: ("Greywatch Beacon", "summary", "Summary",
+                              "Three lanterns mark the route between the islands"),
+        DocumentTypeId.ENCOUNTER: ("Causeway at High Tide", "terrain", "Terrain & hazards",
+                                   "Sea spray makes the narrow stones slippery"),
+    }
+    cases = {}
+    for doc_type, (title, field, label, value) in examples.items():
+        with connect(dsn) as connection:
+            owner = connection.execute(
+                "INSERT INTO auth.users (email, password_hash, role) VALUES (%s, 'x', 'dm') RETURNING id",
+                (f"print-{doc_type.value}@example.invalid",),
+            ).fetchone()[0]
+        with world.db.transaction() as unit:
+            campaign = world.campaigns.create(unit, owner_id=owner, name=title).id
+        session = _session(world, campaign, owner=owner)
+        _seat(world, campaign, "confirmed", player)
+        masked = f"Unshared briefing for {title}"
+        required = {"ac": 13, "hp": 54} if doc_type == DocumentTypeId.STATBLOCK else {}
+        document = _doc_of(world, campaign, doc_type, {**required, "name": title, field: value, "qualifier": masked})
+        shown = _write(world, campaign, session.id, document, TableTarget(), mask=("name", field))
+
+        private_title = f"Sealed orders for {title}"
+        private_text = f"Unpublished rewrite for {title}"
+        edited_value: str | list[str] | list[dict[str, str]] = private_text
+        if isinstance(value, str):
+            visible = [value]
+        elif isinstance(value[0], str):
+            visible = value
+            edited_value = [private_text]
+        else:
+            visible = [fragment for item in value for fragment in (item["name"], item["text"])]
+            edited_value = [{"name": "Sealed instruction", "text": private_text}]
+        _edit(world, campaign, document, {"name": private_title, field: edited_value})
+        cases[doc_type.value] = {
+            "campaign": campaign, "document": document, "session": session.id, "disclosure": shown.disclosure.id,
+            "ownerCookie": encode_session(SessionData(owner, "dm"), secret),
+            "title": title, "fieldLabel": label, "visible": visible,
+            "privateTitle": private_title, "privateText": private_text, "maskedText": masked,
+        }
+    return json.dumps(cases)
+
+
 def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
     migrations.migrate(dsn)
     world = _pg_world(dsn, fill=True)
@@ -127,12 +187,11 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
             disposable_session.id,
             owner_id=world.other_owner,
         )
-    print_owner = world.players[4]
     test_password = secrets.token_urlsafe(24)
     with connect(dsn) as connection:
         connection.execute(
-            "UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s, %s)",
-            (world.owner, world.other_owner, print_owner),
+            "UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s)",
+            (world.owner, world.other_owner),
         )
         connection.execute(
             "UPDATE auth.users SET password_hash = %s WHERE id = %s",
@@ -191,22 +250,6 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
     _, peer_bells = _ready_ambience(dsn, peer_campaign, peer_owner, asset_number=3, title="Lantern bells")
     _, peer_other_bells = _ready_ambience(dsn, peer_campaign, peer_owner, asset_number=4, title="Lantern bells")
 
-    # Printing compares a live handout on two services without changing the other fixtures' tables.
-    with world.db.transaction() as unit:
-        print_campaign = world.campaigns.create(unit, owner_id=print_owner, name="Greywatch Ferries").id
-    print_session = _session(world, print_campaign, owner=print_owner)
-    _seat(world, print_campaign, "confirmed", player)
-    print_document = _doc_of(world, print_campaign, DocumentTypeId.HANDOUT, {
-        "name": "Greywatch ferry notice",
-        "body": "The ferry leaves the west landing at dusk. Bring a lantern.",
-    })
-    _write(world, print_campaign, print_session.id, print_document, TableTarget(), mask=("name", "body"))
-    _edit(world, print_campaign, print_document, {
-        "name": "Greywatch sealed orders",
-        "body": "Hide the patrol ledger under the old bridge.",
-        "tags": ["PRIVATE-PRINT-CANARY"],
-    })
-
     secret = secrets.token_urlsafe(48)
     return os.environ | {
         "DATABASE_URL": dsn,
@@ -222,9 +265,7 @@ def _fixture(dsn: str, media_dir: Path) -> dict[str, str]:
         "RAG_TRACING": "0",
         "OPENAI_API_KEY": "local-table-browser-profile",
         "TABLE_BROWSER_CAMPAIGN": campaign,
-        "TABLE_BROWSER_PRINT_CAMPAIGN": print_campaign,
-        "TABLE_BROWSER_PRINT_DOCUMENT": print_document,
-        "TABLE_BROWSER_PRINT_OWNER_COOKIE": encode_session(SessionData(print_owner, "dm"), secret),
+        "TABLE_BROWSER_PRINT_CASES": _print_fixtures(world, dsn, player, secret),
         "TABLE_BROWSER_SESSION": session.id,
         "TABLE_BROWSER_PUBLIC_DOCUMENT": shared,
         "TABLE_BROWSER_MEDIA_CAMPAIGN": media_campaign,
