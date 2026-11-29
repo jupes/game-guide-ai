@@ -171,9 +171,16 @@ test('a phone restores a saved assistant edit and opens its document only on req
   })
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
     (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  const longTitle = 'Stonehall'.repeat(12)
+  const unresolved: typeof stored = {
+    ...stored,
+    entry_id: 'ent_e2ePendingEdit000000001',
+    document: { ...stored.document, title: longTitle },
+    invocation: { ...stored.invocation, invocation_id: 'inv_e2ePendingEdit000000001', status: 'working', result: null },
+  }
   await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
     schema_version: 1, conversation_id: THREAD, next_cursor: null,
-    items: [stored],
+    items: [stored, unresolved],
   } }))
   await page.goto(WORKSPACE)
   const badge = page.getByText('EDIT · v3')
@@ -186,6 +193,9 @@ test('a phone restores a saved assistant edit and opens its document only on req
   const link = page.getByRole('button', { name: /Open in canvas/ })
   const size = await link.boundingBox()
   expect(size?.height).toBeGreaterThanOrEqual(44)
+  const pendingEdit = page.locator('.assistant-lane[data-state="checking"]').filter({ hasText: longTitle })
+  await expect(pendingEdit.getByText('No final result has been saved yet.')).toBeVisible()
+  expect(await pendingEdit.evaluate((lane) => lane.scrollWidth <= lane.clientWidth)).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await link.focus()
   await expect(link).toBeFocused()

@@ -377,7 +377,7 @@ function EditOutcome({ turn, onOpenDocument }: {
             ? <p className="assistant-lane__placeholder">{LANE_COPY.newerVersion}</p>
             : onOpenDocument
               ? <AssistantDocumentLink link={document} onOpen={onOpenDocument} />
-              : <p className="assistant-lane__note">{document.title}</p>}
+              : <p className="assistant-lane__note gm-thread__edit-title">{document.title}</p>}
         </div>
       </LaneFrame>
     )
@@ -385,7 +385,7 @@ function EditOutcome({ turn, onOpenDocument }: {
   const { state, message } = savedEditStatus(invocation)
   return (
     <LaneFrame state={state} badge="EDIT">
-      <p className="assistant-lane__note">{document.title}</p>
+      <p className="assistant-lane__note gm-thread__edit-title">{document.title}</p>
       {invocation.status === 'done' && invocation.cancel_requested
         && <p className="assistant-lane__note">{LANE_COPY.lateFinish}</p>}
       <p className="assistant-lane__progress assistant-lane__status-text">{message}</p>
