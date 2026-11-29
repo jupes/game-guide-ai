@@ -920,7 +920,17 @@ by the account session, or answers 401, and the response deletes the cookie (SEC
 | Audio: tap to allow, mute, presence heartbeat | yes | yes | inactive | 401 | yes |
 | Make this browser a table screen (SEC-48) | yes, while a session is live | inactive | inactive | 401 | no such route |
 | Leave (SEC-49) | closes this tab's streams and deletes any stale screen-grant cookie; there is nothing to revoke, and the account stays signed in | the same | the same | deletes any stale screen-grant cookie; nothing else | revokes the grant, deletes its cookie and answers `Clear-Site-Data` |
+| Read the current table identity | account kind only | account kind only | account kind only | 401 | screen kind only |
+| Sign out of the account from the table | clears the account cookie and site cache/storage | the same | the same | 401 | 409, with the screen grant intact |
 | Anything else — export, history, documents, library, other participants, aliases | no such route | no such route | no such route | no such route | no such route |
+
+SEC-45 applies before the principal checks in this matrix. With realtime and media
+enabled, T-19 covers GET snapshot, stream, asset by handle, and identity, plus POST
+presence, screen, leave, and sign-out. Refused metadata produces the same 403
+without accessing cookies or live data. The public GET and HEAD `/table` shell
+supports navigation from a shared link and serves static HTML with its own
+security policy. [API coverage](../../service/tests/test_table_api.py) ·
+[Shell coverage](../../service/tests/test_spa_fallback.py)
 
 Three rows deserve their reasons. **The owner is a table-slot viewer here**, because
 a table route never acts with GM authority (SEC-44) and the GM may be projecting it.

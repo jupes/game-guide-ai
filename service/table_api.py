@@ -206,6 +206,8 @@ class TableRoute(WorkbenchRoute):
         handler = super().get_route_handler()
 
         async def app(request: Request) -> Response:
+            # FastAPI extracts cookies while solving even the first dependency.
+            fetch_metadata(request)
             try:
                 response = await handler(request)
             except StarletteHTTPException as exc:
@@ -230,7 +232,7 @@ class TableRoute(WorkbenchRoute):
         await super().handle(scope, receive, sending)
 
 
-# ── The two router-level checks ──────────────────────────────────────────────
+# ── Browser request metadata ────────────────────────────────────────────────
 
 
 def fetch_metadata(request: Request) -> None:
@@ -360,7 +362,7 @@ def build_router(
     deletion, the lifecycle getter and the read side's."""
     router = APIRouter(
         route_class=TableRoute,
-        dependencies=[Depends(fetch_metadata), Depends(origin_check())],
+        dependencies=[Depends(origin_check())],
     )
     screen_budgets = ScreenLookupBudget()
 
