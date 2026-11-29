@@ -31,8 +31,12 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('a live campaign with media disabled', () => {
-  it.each([false, true])('leaves time for pagehide when an established stream closes (navigation: %s)',
-    async (navigating) => {
+  it.each([
+    { navigating: false, drop: false },
+    { navigating: true, drop: false },
+    { navigating: true, drop: true },
+  ])('leaves time for pagehide after a stream disconnects ($navigating, $drop)',
+    async ({ navigating, drop }) => {
       const { sink, apply } = observer()
       const { frames } = await snapshot(1).json()
       const opening = frames.map((frame: { event: string }) => `event: ${frame.event}\ndata: ${JSON.stringify(frame)}\n\n`).join('')
@@ -49,7 +53,8 @@ describe('a live campaign with media disabled', () => {
       try {
         await vi.advanceTimersByTimeAsync(0)
         expect(apply).toHaveBeenCalledExactlyOnceWith(state(1))
-        controller?.close()
+        if (drop) controller?.error(new TypeError('Load failed'))
+        else controller?.close()
         await vi.advanceTimersByTimeAsync(10)
         expect(request).toHaveBeenCalledTimes(1)
         if (navigating) window.dispatchEvent(new Event('pagehide'))

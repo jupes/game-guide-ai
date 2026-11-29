@@ -154,7 +154,7 @@ export function startGmProjection(campaign: string, session: string, request: ty
       probeAt = Math.max(capacityAt, Date.now() + Math.ceil(wait * (0.75 + Math.random() * 0.5)))
       // WebKit can end a live stream just before notifying the outgoing page
       // that it is hiding. Give pagehide a chance to cancel the fallback read.
-      if (result.kind === 'retry') {
+      if (result.kind === 'disconnected') {
         schedule(STREAM_DISCONNECT_GRACE_MS)
         return
       }

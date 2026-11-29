@@ -7,7 +7,7 @@ export async function readEventStream(
   signal: AbortSignal,
   onBytes: () => void,
   onEvent: (name: string, data: string) => boolean,
-): Promise<void> {
+): Promise<'eof' | 'stopped'> {
   const reader = body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const abort = () => { void reader.cancel().catch(() => {}) }
@@ -42,7 +42,8 @@ export async function readEventStream(
   try {
     while (!signal.aborted) {
       const { done, value } = await reader.read()
-      if (done || signal.aborted) return
+      if (signal.aborted) return 'stopped'
+      if (done) return 'eof'
       if (value.length > 0) onBytes()
       let chunk = decoder.decode(value, { stream: true })
       if (chunk === '') continue
@@ -52,13 +53,14 @@ export async function readEventStream(
       for (const match of chunk.matchAll(/\r\n|\r|\n/g)) {
         line += chunk.slice(start, match.index)
         if (line.length > MAX_EVENT_CHARS) throw new Error('Event stream line exceeds its size limit')
-        if (signal.aborted || !lineReceived(line)) return
+        if (signal.aborted || !lineReceived(line)) return 'stopped'
         line = ''
         start = match.index + match[0].length
       }
       line += chunk.slice(start)
       if (line.length > MAX_EVENT_CHARS) throw new Error('Event stream line exceeds its size limit')
     }
+    return 'stopped'
   } finally {
     signal.removeEventListener('abort', abort)
     abort()
