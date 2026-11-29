@@ -401,11 +401,12 @@ def test_player_copy_uses_only_projected_fields_and_derives_its_name(client: Tes
         "true_identity": "Private identity", "tags": ["Private tag"],
     })
     path = _doc(campaign, document, "/player-copy")
-    body = {"schema_version": 1, "source": {"kind": "current", "mask": ["voice"]}}
+    source = {"kind": "current", "mask": ["voice"]}
+    body = {"schema_version": 1, "source": source}
     assert not world.record(campaign, document).version.is_sealed
     refused = client.post(path, json={"schema_version": 1, "source": {"kind": "current", "mask": ["true_identity"]}})
     assert refused.status_code == 422 and "Private identity" not in refused.text
-    stale = client.post(path, json={**body, "source": {**body["source"], "expected_version": 2}})
+    stale = client.post(path, json={**body, "source": {**source, "expected_version": 2}})
     assert stale.status_code == 409 and CANARY not in stale.text
     assert not world.record(campaign, document).version.is_sealed
 
