@@ -72,6 +72,20 @@ def test_preference_metrics_cover_only_the_request_settings() -> None:
 
 
 @pytest.mark.parametrize("labels", [
+    {},
+    {"tool_id": "a private adventure"},
+    {"tool_id": "npc", "release": "arbitrary-release"},
+    {"tool_id": "npc", "invocation_id": "inv_private"},
+])
+def test_tool_attempt_metric_rejects_missing_or_unbounded_dimensions(labels: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        MetricBatch.model_validate({"points": [{
+            "name": "service.workbench.tool_attempt_outcome", "kind": "categorical", "unit": "category",
+            "value": "done", "labels": labels,
+        }]})
+
+
+@pytest.mark.parametrize("labels", [
     {"mode": "gm"},
     {"preference_name": "tone"},
     {"mode": "gm", "preference_name": "private text"},

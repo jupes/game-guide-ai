@@ -32,8 +32,9 @@ a fixed sentence; the 401, the 403s and the 404 are the scaffolding's.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
+from time import perf_counter
 from types import MappingProxyType
 
 import psycopg
@@ -48,6 +49,7 @@ from .campaign_store import PostgresCampaignStore
 from .campaigns_api import invalid, logged_outage, parse_body
 from .conversation_store import PostgresConversationStore
 from .db import CampaignAuthzMissing, TransactionalDatabase
+from .metrics import MetricsSink, NoopMetricsSink
 from .models import ChatMode
 from .providers import ProviderClientFactory
 from .session import SessionData
@@ -207,6 +209,7 @@ def build_router(
     gm: SessionDependency,
     database: Callable[[], TransactionalDatabase | None],
     usage_day: Callable[[], UsageDayReader | None],
+    *, metrics_sink: Callable[..., MetricsSink | Awaitable[MetricsSink]] = NoopMetricsSink,
 ) -> APIRouter:
     """The routes on a `workbench_router`, given the app's GM gate, its
     database getter and its usage-day reader getter (the pilot day's chat half,
@@ -249,6 +252,7 @@ def build_router(
         day: UsageDayReader | None = Depends(usage_day),
         clock: Clock = Depends(get_clock),
         factory: ProviderClientFactory = Depends(get_provider_factory),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> ToolInvocation:
         body = parse_body(ToolInvocationRequest, raw)
         if body.campaign_id != campaign_id:
@@ -276,11 +280,16 @@ def build_router(
             operation_id=admitted.operation_id,
         )
         try:
+            started = perf_counter()
             outcome = execute(
                 executor, ctx, available=lambda tool: tool_availability(tool, settings, executors) is None,
             )
+            execution_ms = (perf_counter() - started) * 1000
             return _with_entry(
-                response, _answered(lambda: complete(db, stores, executor, admitted, outcome, ctx, now=clock())),
+                response, _answered(lambda: complete(
+                    db, stores, executor, admitted, outcome, ctx, now=clock(), metrics=metrics,
+                    execution_ms=execution_ms,
+                )),
             )
         finally:
             usage_capture.end_operation(token)

@@ -141,6 +141,8 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "service.workbench.table_transition",
         "service.workbench.stream_action",
         "service.workbench.stream_listener_state",
+        "service.workbench.tool_attempt_outcome",
+        "service.workbench.tool_attempt_duration_ms",
         "ui.web_vital.ttfb_ms",
         "ui.web_vital.fcp_ms",
         "ui.web_vital.lcp_ms",
@@ -166,6 +168,17 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "unit": "count",
         "category": "timed_out",
         "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 2.0}],
+    }
+    assert next(item for item in series if item["name"] == "service.workbench.tool_attempt_outcome") == {
+        "name": "service.workbench.tool_attempt_outcome",
+        "unit": "count",
+        "category": "schema_refused",
+        "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 2.0}],
+    }
+    assert next(item for item in series if item["name"] == "service.workbench.tool_attempt_duration_ms") == {
+        "name": "service.workbench.tool_attempt_duration_ms",
+        "unit": "ms",
+        "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 1203.1}],
     }
     assert next(item for item in series if item["name"] == "service.workbench.media_egress_bytes") == {
         "name": "service.workbench.media_egress_bytes",

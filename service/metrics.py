@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from .workbench_contracts import AssetFailure, DocumentTypeId
+from .workbench_contracts import AssetFailure, DocumentTypeId, ToolId
 
 if TYPE_CHECKING:
     from .audit_log import AuditAction
@@ -39,6 +39,7 @@ class MetricLabels(BaseModel):
     route_template: Literal["/", "/chat", "/metrics/ui"] | None = None
     browser_family: Literal["chromium", "firefox", "webkit", "other"] | None = None
     document_type: Annotated[DocumentTypeId, Field(strict=False)] | None = None
+    tool_id: Annotated[ToolId, Field(strict=False)] | None = None
     media_audience: MediaAudience | None = None
     media_kind: MediaKind | None = None
     preference_name: PreferenceName | None = None
@@ -50,12 +51,14 @@ _UI_LABELS = frozenset(
 )
 _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
 _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
+_TOOL_ID_LABEL = frozenset({"tool_id"})
 _MEDIA_LABELS = frozenset({"media_audience", "media_kind"})
 _PREFERENCE_LABELS = frozenset({"mode", "preference_name"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
 StreamAction = Literal["table.opened", "table.reconnect", "gm.opened", "gm.reconnect"]
 StreamListenerState = Literal["listening", "unavailable"]
 AudioCommandAction = Literal["enable", "disable", "play", "stop"]
+ToolAttemptOutcome = Literal["done", "failed", "cancelled", "schema_refused"]
 _TABLE_TRANSITIONS = frozenset({
     "session.started", "session.ended", "session.expired", "session.rotated",
     "reveal.displayed", "reveal.updated", "reveal.stopped",
@@ -136,6 +139,19 @@ _CATALOG = {
         "labels": _DOCUMENT_TYPE_LABEL,
         "required_labels": _DOCUMENT_TYPE_LABEL,
         "categories": frozenset(get_args(DocumentVersionAction)),
+    },
+    "service.workbench.tool_attempt_outcome": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": _TOOL_ID_LABEL,
+        "required_labels": _TOOL_ID_LABEL,
+        "categories": frozenset(get_args(ToolAttemptOutcome)),
+    },
+    "service.workbench.tool_attempt_duration_ms": {
+        "kind": "numeric",
+        "unit": "ms",
+        "labels": _TOOL_ID_LABEL,
+        "required_labels": _TOOL_ID_LABEL,
     },
     "service.workbench.table_transition": {
         "kind": "categorical",
@@ -374,6 +390,20 @@ def record_document_version_action(
     record_safely(sink, CategoricalMetricPoint(
         name="service.workbench.document_version_action", kind="categorical", unit="category",
         value=action, labels=MetricLabels(document_type=document_type),
+    ))
+
+
+def record_tool_attempt(
+    sink: MetricsSink, tool_id: ToolId, outcome: ToolAttemptOutcome, execution_ms: float,
+) -> None:
+    labels = MetricLabels(tool_id=tool_id)
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.tool_attempt_outcome", kind="categorical", unit="category",
+        value=outcome, labels=labels,
+    ))
+    record_safely(sink, NumericMetricPoint(
+        name="service.workbench.tool_attempt_duration_ms", kind="numeric", unit="ms",
+        value=execution_ms, labels=labels,
     ))
 
 

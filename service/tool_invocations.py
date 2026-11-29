@@ -72,6 +72,7 @@ from .campaigns_api import ARCHIVED_MESSAGE
 from .conversation_store import ConversationStore
 from .db import TransactionalDatabase, UnitOfWork
 from .generate import LLMClient
+from .metrics import MetricsSink, NoopMetricsSink, ToolAttemptOutcome, record_tool_attempt
 from .model_catalog import DEFAULT_ALIAS, workbench_profile
 from .models import REFUSAL
 from .providers import ProviderClientFactory
@@ -560,6 +561,7 @@ class Outcome:
     result: CardResult | DocumentResult | MediaResult | None = field(default=None, repr=False)
     error: ErrorInfo | None = None
     cancelled: bool = False
+    schema_refused: bool = False
 
 
 def provider_category(exc: BaseException) -> str:
@@ -642,12 +644,13 @@ def execute(
             "tool attempt failed (operation_id=%s, tool=%s, attempt=%d, code=%s, error=%s)",
             ctx.operation_id, ctx.target.tool_id.value, ctx.attempt, info.code.value, type(exc).__name__,
         )
-        return Outcome(error=info)
+        return Outcome(error=info, schema_refused=isinstance(exc, OutputRefused))
     judged = judge_result(produced, ctx.target.tool_id, available)
     if judged is None:
-        return Outcome(error=ErrorInfo(
-            code=ErrorCode.PROVIDER_FAILED, message=PROVIDER_FAILED_MESSAGE, retryable=True,
-        ))
+        return Outcome(
+            error=ErrorInfo(code=ErrorCode.PROVIDER_FAILED, message=PROVIDER_FAILED_MESSAGE, retryable=True),
+            schema_refused=True,
+        )
     return Outcome(result=judged)
 
 
@@ -900,6 +903,7 @@ def _finished(
 def complete(
     db: TransactionalDatabase, stores: InvocationStores, executor: ToolExecutor, admission: Admission,
     outcome: Outcome, ctx: ExecutionContext, *, now: datetime,
+    metrics: MetricsSink = NoopMetricsSink(), execution_ms: float | None = None,
 ) -> InvocationAnswer:
     """T2. The fence first (I-14, C-6): an outcome lands only on a row that is
     still `working`, still on this attempt, and before its deadline — a done, a
@@ -922,14 +926,22 @@ def complete(
             # RAIL-23: a result that arrives after a cancel is kept, flag and all.
             stored = _finished(unit, executor, ctx, outcome.result)
             settled = _settle(unit, stores, row, status="done", outcome="done", result=stored, now=now)
+            category: ToolAttemptOutcome = "done"
         elif outcome.cancelled or row.cancel_requested:
             settled = _settle(unit, stores, row, status="cancelled", outcome="cancelled", now=now)
+            category = "cancelled"
         else:
             error = outcome.error or failure_for(RuntimeError())
             if row.attempt >= ATTEMPT_MAX:
                 error = error.model_copy(update={"retryable": False})
             settled = _settle(unit, stores, row, status="failed", outcome="failed", error=_stored(error), now=now)
-        return to_wire(settled)
+            category = "schema_refused" if outcome.schema_refused else "failed"
+        answer = to_wire(settled)
+    # Only a newly committed completion gets samples. The fence return and
+    # any rollback leave before this point.
+    if execution_ms is not None:
+        record_tool_attempt(metrics, target.tool_id, category, execution_ms)
+    return answer
 
 
 # ── Status reads and cancel ──────────────────────────────────────────────────

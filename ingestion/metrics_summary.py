@@ -94,6 +94,7 @@ _COST_KEYS = ("sum_totalCost", "p95_latency", "sum_totalTokens")
 
 _NUMERIC_RUNTIME_UNITS = {
     "service.chat.duration_ms": "ms",
+    "service.workbench.tool_attempt_duration_ms": "ms",
     "ui.web_vital.ttfb_ms": "ms",
     "ui.web_vital.fcp_ms": "ms",
     "ui.web_vital.lcp_ms": "ms",
@@ -114,6 +115,7 @@ _CATEGORICAL_RUNTIME_NAMES = {
     "service.workbench.table_transition",
     "service.workbench.stream_action",
     "service.workbench.stream_listener_state",
+    "service.workbench.tool_attempt_outcome",
     "ui.interaction.chat_outcome",
     "ui.workbench.document_export_requested",
 }
