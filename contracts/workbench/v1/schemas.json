@@ -79,6 +79,8 @@
     "SeatOffer",
     "SeatOfferPage",
     "SeatDeclineRequest",
+    "PlayerDocumentCopy",
+    "PlayerDocumentCopyRequest",
     "PlayerSeat",
     "PlayerSeatPage",
     "Group",

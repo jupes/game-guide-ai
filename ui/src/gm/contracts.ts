@@ -1934,6 +1934,23 @@ export const RevealRequestSchema = refusingProtoKeys(
 )
 export type RevealRequest = z.infer<typeof RevealRequestSchema>
 
+export const PlayerDocumentCopyRequestSchema = refusingProtoKeys(z.strictObject({
+  schema_version: z.literal(CONTRACT_VERSION),
+  source: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('table') }),
+    z.strictObject({ kind: z.literal('current'), mask: MaskSchema }),
+  ]),
+}))
+
+export const PlayerDocumentCopySchema = z.strictObject({
+  schema_version: z.literal(CONTRACT_VERSION),
+  source: z.enum(['table', 'current']),
+  type: z.enum(DOCUMENT_TYPE_IDS),
+  version_number: VersionNumberSchema,
+  filename: z.string().regex(/^[a-z0-9-]{1,98}\.md$/),
+  markdown: z.string().min(1).refine(isWellFormedText, WELL_FORMED),
+})
+
 /**
  * Stop showing (REVEAL-6, REVEAL-22). A Stop names a **document**, or **all**.
  *
@@ -2982,6 +2999,8 @@ export const CONTRACT_SCHEMAS: Record<string, ZodType> = {
   RevealAudience: RevealAudienceSchema,
   RevealSlotRef: RevealSlotRefSchema,
   RevealRequest: RevealRequestSchema,
+  PlayerDocumentCopyRequest: PlayerDocumentCopyRequestSchema,
+  PlayerDocumentCopy: PlayerDocumentCopySchema,
   RevealStopRequest: RevealStopRequestSchema,
   RevealLive: RevealLiveSchema,
   RevealState: RevealStateSchema,

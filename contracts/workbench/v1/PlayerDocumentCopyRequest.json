@@ -1,0 +1,20 @@
+{
+  "schema": "PlayerDocumentCopyRequest",
+  "direction": "request",
+  "note": "EXPORT-3: use exactly the table slot, or explicitly pick fields from the current saved version.",
+  "valid": [
+    { "name": "what the table sees", "value": { "schema_version": 1, "source": { "kind": "table" } } },
+    { "name": "current version with a mask", "value": { "schema_version": 1, "source": { "kind": "current", "mask": ["voice"] } } }
+  ],
+  "invalid": [
+    { "name": "arbitrary older version", "why": "The saved version is resolved by the server", "value": {
+      "schema_version": 1, "source": { "kind": "current", "mask": ["voice"], "version": 2 }
+    } },
+    { "name": "override the active table mask", "why": "The table slot owns its mask", "value": {
+      "schema_version": 1, "source": { "kind": "table", "mask": ["voice"] }
+    } },
+    { "name": "repeat a field", "why": "Each field is selected once", "value": {
+      "schema_version": 1, "source": { "kind": "current", "mask": ["voice", "voice"] }
+    } }
+  ]
+}

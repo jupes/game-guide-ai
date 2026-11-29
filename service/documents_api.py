@@ -109,6 +109,8 @@ from .document_wire import (
     writable,
 )
 from .image_attachments import handout_name, hold_image_thread, ready_image
+from .player_document_export import InvalidCopyMask, TableCopyUnavailable, prepare_player_document_copy
+from .reveal_store import PostgresRevealStore, RevealStore
 from .session import SessionData
 from .timeline_store import PostgresTimelineStore, TimelineStore, entry_id_check_regex
 from .workbench_api import SessionDependency, not_found, reads_by_post, workbench_router
@@ -136,6 +138,8 @@ from .workbench_contracts import (
     LibraryPage,
     LibraryQuery,
     MediaResult,
+    PlayerDocumentCopy,
+    PlayerDocumentCopyRequest,
     RestoreRequest,
     RulesCard,
     StatBlockCard,
@@ -190,6 +194,10 @@ def get_document_stores() -> DocumentStores:
 
 def get_promotion_readers() -> tuple[ConversationStore, TimelineStore]:
     return PostgresConversationStore(), PostgresTimelineStore()
+
+
+def get_export_reveals() -> RevealStore:
+    return PostgresRevealStore()
 
 
 def get_clock() -> datetime:
@@ -847,6 +855,30 @@ def build_router(
             _database(db), stores, readers, campaign_id=campaign_id, document_id=document_id,
             owner_id=user.user_id, request=request, now=now,
         )
+
+    @router.post("/campaigns/{campaign_id}/documents/{document_id}/player-copy", response_model=PlayerDocumentCopy)
+    def player_copy(
+        campaign_id: str,
+        document_id: str,
+        user: SessionData = Depends(gm),
+        raw: bytes = Depends(read_body),
+        stores: DocumentStores = Depends(get_document_stores),
+        reveals: RevealStore = Depends(get_export_reveals),
+        db: TransactionalDatabase | None = Depends(database),
+        now: datetime = Depends(get_clock),
+    ) -> PlayerDocumentCopy:
+        request = _parse(PlayerDocumentCopyRequest, raw)
+        live_db = _database(db)
+        _shaped(campaign_id, document_id)
+        try:
+            return _guarded(lambda: prepare_player_document_copy(
+                live_db, stores.campaigns, stores.documents, reveals, owner_id=user.user_id, campaign_id=campaign_id,
+                document_id=document_id, request=request, now=now,
+            ))
+        except InvalidCopyMask:
+            raise _invalid("mask") from None
+        except TableCopyUnavailable:
+            raise _refusal(409, ErrorCode.CONFLICT, "This document is no longer shown to the whole table.") from None
 
     @router.patch("/campaigns/{campaign_id}/documents/{document_id}", response_model=Document)
     def patch(

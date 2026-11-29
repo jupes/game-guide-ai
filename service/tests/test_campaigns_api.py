@@ -857,11 +857,11 @@ def test_the_openapi_models_of_this_family_expose_no_secret(client: TestClient) 
     assert bibliography["post"]["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/Document",
     }
-    assert len(family.keys() - edits.keys()) == 42
+    assert len(family.keys() - edits.keys()) == 43
     schemas = document["components"]["schemas"]
     edit_models = {"EditInvocation", "EditChanged", "EditNoChange"}
     answered = {"Campaign", "CampaignPage", "Seat", "SeatPage", "SeatOffer", "SeatOfferPage", "PlayerSeat",
-                "PlayerSeatPage"} | edit_models
+                "PlayerSeatPage", "PlayerDocumentCopy"} | edit_models
     assert answered <= set(schemas), "every answer of the family is a documented model"
     fields = {name: set(schemas[name].get("properties", {})) for name in answered}
     every = set().union(*fields.values())
