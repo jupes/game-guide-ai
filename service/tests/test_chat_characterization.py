@@ -768,7 +768,9 @@ def test_invalid_response_preferences_are_refused_without_spend_or_echo(
     assert not run.store.calls and not run.day.calls
     assert_no_spend(run)
     assert CANARY not in run.response.text
-    assert all(error["loc"][:2] == ["body", "preferences"] for error in run.body["detail"])
+    details = run.body["detail"]
+    assert isinstance(details, list) and details
+    assert all(error["loc"][:2] == ["body", "preferences"] for error in details)
 
 
 def test_openapi_describes_the_closed_chat_preferences_object() -> None:
