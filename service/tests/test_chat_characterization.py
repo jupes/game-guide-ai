@@ -75,6 +75,7 @@ import service.app as service_app
 import service.generate as generate_module
 from service import account_session, chat_api, service_runtime
 from service.app import app, require_session
+from service.db import Database
 from service.history import InMemoryMessageStore, StoredAttachment
 from service.metrics import MetricPoint
 from service.model_catalog import CATALOG_REVISION, DEFAULT_ALIAS, get_profile
@@ -1198,7 +1199,7 @@ def test_rag_builder_passes_the_local_opt_in(monkeypatch: pytest.MonkeyPatch, en
     monkeypatch.setattr(config, "RAG_ADDITIVE_EVIDENCE", enabled)
     monkeypatch.setattr(service_runtime, "RagService", lambda **kwargs: seen.update(kwargs) or sentinel)
     monkeypatch.setattr(service_runtime, "build_reranker", lambda: None)
-    service_runtime._build_rag(Mock(spec=service_app.Database), service_app._state)
+    service_runtime._build_rag(Mock(spec=Database), service_app._state)
     assert seen["additive_evidence"] is enabled
 
 

@@ -24,7 +24,7 @@ from service import service_runtime, session_divider_store, session_dividers
 from service.audit_log import InMemoryAuditLog
 from service.campaign_store import InMemoryCampaignStore
 from service.conversation_store import InMemoryConversationStore
-from service.db import InMemoryDatabase, PgTransaction
+from service.db import Database, InMemoryDatabase, PgTransaction
 from service.history import InMemoryMessageStore
 from service.jobs import InMemoryJobQueue, JobRunner
 from service.reconciliation import enqueue_reconciliation
@@ -130,7 +130,7 @@ def _built() -> Iterator[dict[str, Any]]:
     try:
         appmod._state.clear()
         service_runtime._build_stores(
-            appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+            Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
         )
         yield appmod._state
     finally:

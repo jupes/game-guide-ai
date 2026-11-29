@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import email.message
 import logging
 from collections import deque
 from traceback import walk_tb
 
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .body_limit import BodyTooLarge
 
 _log = logging.getLogger(__name__)
+
+
+def require_json(request: Request) -> None:
+    """Apply FastAPI's strict content type check to a manually read body."""
+    kind = email.message.Message()
+    kind["content-type"] = request.headers.get("content-type", "")
+    subtype = kind.get_content_subtype()
+    if kind.get_content_maintype() != "application" or not (subtype == "json" or subtype.endswith("+json")):
+        raise RequestValidationError([{"type": "model_attributes_type", "loc": ("body",),
+                                       "msg": "Input should be a valid dictionary or object to extract fields from"}])
 
 
 class RouteErrors:

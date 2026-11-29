@@ -12,7 +12,6 @@ Run:
 
 from __future__ import annotations
 
-import email.message
 import logging
 import threading
 from collections.abc import Callable
@@ -20,8 +19,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.exceptions import RequestValidationError
+from fastapi import Depends, FastAPI, Request, status
 
 import config
 
@@ -43,7 +41,6 @@ from . import (
     google_signin_api,
     groups_api,
     job_driver,
-    media_objects,
     platform_api,
     reveals_api,
     seats_api,
@@ -54,25 +51,14 @@ from . import (
     tool_invocations_api,
 )
 from .auth_store import AuthStore
-from .db import Database
-from .gm_streams import GmStreams
-from .history import ConversationUnavailable, MessageStore
-from .jobs import PostgresJobQueue
 from .platform_api import capture_chat_metrics, get_metrics_sink
-from .rag import RagService
-from .reveals import Reveals
-from .route_errors import RouteErrors
+from .route_errors import RouteErrors, require_json
 from .security_headers import SecurityHeadersMiddleware
+from .service_dependencies import ServiceDependencies
 from .service_runtime import DATABASE_ERRORS as _DB_ERRORS
 from .service_runtime import DATABASE_UNAVAILABLE_ERRORS as _AUTH_BACKEND_ERRORS
 from .session import SessionData
 from .spa_fallback import install_spa
-from .table_audio_media import TableAudioMedia
-from .table_reads import TableReads
-from .table_sessions import TableSessions
-from .table_streams import TableStreams
-from .timeline_store import TimelineStore
-from .usage_ledger import UsageDayReader
 from .workbench_api import gm_session, install_workbench
 
 log = logging.getLogger(__name__)
@@ -104,75 +90,24 @@ def recover_database() -> None:
     service_runtime.recover_database(_state, app.state, _recovery_lock)
 
 
-def get_service() -> RagService:
-    if "rag" not in _state:
-        recover_database()
-    svc = _state.get("rag")
-    if svc is None:
-        raise HTTPException(status_code=503, detail="service not ready")
-    return svc
-
-
-def get_message_store() -> MessageStore | None:
-    # None is a valid state (history disabled) — /chat degrades gracefully;
-    # only the history endpoint itself hard-fails without a store.
-    if "store" not in _state:
-        recover_database()
-    return _state.get("store")
-
-
-def get_usage_day() -> UsageDayReader | None:
-    # Same posture as `get_message_store`: None is a valid state (no database
-    # at all, local dev) and means no caps (agent-forge-harness-u2uj).
-    if "usage_day" not in _state:
-        recover_database()
-    return _state.get("usage_day")
-
-
-def get_timeline_store() -> TimelineStore | None:
-    # Same posture as `get_message_store`: None is a valid state. Without one
-    # the timeline route answers 503 and no other path is affected.
-    if "timeline" not in _state:
-        recover_database()
-    return _state.get("timeline")
-
-
-def get_timeline_database() -> Database | None:
-    # The database only when a store exists, so a degraded instance whose schema
-    # was never checked cannot be read through.
-    if "timeline" not in _state:
-        recover_database()
-    return _state.get("db") if "timeline" in _state else None
-
-
-# ── Auth (x5bz.2) ─────────────────────────────────────────────────────────────
-
-def get_auth_store() -> AuthStore:
-    if "auth" not in _state:
-        recover_database()
-    store = _state.get("auth")
-    if store is None:
-        raise HTTPException(status_code=503, detail="auth backend unavailable")
-    return store
-
-
-def _routing_store[T](call: Callable[[], T]) -> T:
-    """Run a conversation-routing (strategy binding) store call, failing CLOSED
-    on a backend outage with the ownership lookup's handled 503 (xiu.2.3, N-6).
-
-    The binding lives on the same `chat.conversations` row as ownership. An
-    outage here used to escape `chat()` before its `try:` as Starlette's raw
-    500, with no JSON body, no security headers and no chat metrics. A parent
-    deleted after authorization gets the same refusal as a failed claim."""
-    try:
-        return call()
-    except ConversationUnavailable:
-        raise HTTPException(status_code=403, detail="not your conversation") from None
-    except _AUTH_BACKEND_ERRORS as exc:
-        log.warning(
-            "conversation routing store unavailable (error=%s)", type(exc).__name__,
-        )
-        raise HTTPException(status_code=503, detail="authorization backend unavailable") from exc
+# Bind each dependency once so the routes and their overrides use the same callable.
+_dependencies = ServiceDependencies(lambda: _state, lambda: recover_database(), _AUTH_BACKEND_ERRORS, log)
+get_service = _dependencies.get_service
+get_message_store = _dependencies.get_message_store
+get_usage_day = _dependencies.get_usage_day
+get_timeline_store = _dependencies.get_timeline_store
+get_timeline_database = _dependencies.get_timeline_database
+get_auth_store = _dependencies.get_auth_store
+get_table_audio_media = _dependencies.get_table_audio_media
+get_table_sessions = _dependencies.get_table_sessions
+get_reveals = _dependencies.get_reveals
+get_table_reads = _dependencies.get_table_reads
+get_table_streams = _dependencies.get_table_streams
+get_gm_streams = _dependencies.get_gm_streams
+_job_driver = _dependencies._job_driver
+_job_queue = _dependencies._job_queue
+_media = _dependencies._media
+_media_enabled = _dependencies._media_enabled
 
 
 def require_session(
@@ -193,7 +128,7 @@ app.add_middleware(job_driver.JobHookMiddleware, driver=lambda: _state.get("jobs
 # The body ceiling (agent-forge-harness-ust7, release review S1): declared after
 # the job hook, so it wraps every route and every other middleware except
 # SecurityHeadersMiddleware, which stays outermost and puts its headers on the
-# 413 too. The lambda defers the name, which is defined further down.
+# 413 too.
 app.add_middleware(body_limit.BodyLimitMiddleware, media_enabled=lambda: _media_enabled())
 
 
@@ -210,17 +145,6 @@ def healthz() -> dict[str, object]:
 app.get("/models")(platform_api.get_models)
 
 
-def _require_json(request: Request) -> None:
-    """FastAPI's strict content type, for a body a route reads by hand: a body
-    that is not JSON is refused as FastAPI refuses it, echoing nothing."""
-    kind = email.message.Message()
-    kind["content-type"] = request.headers.get("content-type", "")
-    subtype = kind.get_content_subtype()
-    if kind.get_content_maintype() != "application" or not (subtype == "json" or subtype.endswith("+json")):
-        raise RequestValidationError([{"type": "model_attributes_type", "loc": ("body",),
-                                       "msg": "Input should be a valid dictionary or object to extract fields from"}])
-
-
 app.include_router(chat_api.build_router(chat_api.ChatDeps(
     require_session=require_session,
     get_service=get_service,
@@ -229,8 +153,8 @@ app.include_router(chat_api.build_router(chat_api.ChatDeps(
     get_timeline_store=get_timeline_store,
     get_timeline_database=get_timeline_database,
     get_usage_day=get_usage_day,
-    require_json=_require_json,
-    routing_store=_routing_store,
+    require_json=require_json,
+    routing_store=_dependencies.routing_store,
     db_errors=_DB_ERRORS,
 )))
 
@@ -239,7 +163,7 @@ app.post("/metrics/ui", status_code=status.HTTP_202_ACCEPTED)(platform_api.recor
 
 
 app.include_router(conversation_history_api.build_router(
-    require_session, get_message_store, require_json=_require_json, db_errors=_DB_ERRORS,
+    require_session, get_message_store, require_json=require_json, db_errors=_DB_ERRORS,
 ))
 
 
@@ -254,77 +178,6 @@ app.include_router(auth_api.build_router(auth_api.AuthDeps(
     clear_session_cookie=account_session.clear_cookie,
     logger=log,
 )))
-
-
-def _job_driver() -> job_driver.JobDriver | None:
-    # A scheduler call may be the only traffic a degraded instance gets, so it
-    # looks for the database like the other getters (it runs in the thread pool).
-    if "jobs" not in _state:
-        recover_database()
-    return _state.get("jobs")
-
-
-def _job_queue() -> PostgresJobQueue | None:
-    """The outbox a revocation enqueues its reconciliation in (1kg.2.2)."""
-    if "job_queue" not in _state:
-        recover_database()
-    return _state.get("job_queue")
-
-
-def _media() -> assets_api.MediaRuntime | None:
-    """The media runtime, once a store exists (1kg.8.1.2); None otherwise."""
-    if "jobs" not in _state:
-        recover_database()
-    return _state.get("media")
-
-
-def _media_enabled() -> bool:
-    """The capability switch the media routes consult on every match: off
-    unless startup read it on (Q-5), so a test app with no lifespan is dark."""
-    settings = _state.get("media_settings")
-    return isinstance(settings, media_objects.MediaSettings) and settings.enabled
-
-
-def get_table_audio_media() -> TableAudioMedia | None:
-    if "jobs" not in _state:
-        recover_database()
-    return _state.get("table_audio_media")
-
-
-def get_table_sessions() -> TableSessions | None:
-    """The live table session's lifecycle (1kg.2.3), built with the stores; None
-    on a degraded instance, which the table-session routes answer with a 503."""
-    if "table_sessions" not in _state:
-        recover_database()
-    return _state.get("table_sessions")
-
-
-def get_reveals() -> Reveals | None:
-    """The GM's reveal service (1kg.7.2), built with the stores; None on a
-    degraded instance, which the reveal routes answer with a 503."""
-    if "reveals" not in _state:
-        recover_database()
-    return _state.get("reveals")
-
-
-def get_table_reads() -> TableReads | None:
-    """The table's read side (1kg.7.2 PR-2), built with the stores; None on a
-    degraded instance, which `GET /table/snapshot` answers with a 503."""
-    if "table_reads" not in _state:
-        recover_database()
-    return _state.get("table_reads")
-
-
-def get_table_streams() -> TableStreams | None:
-    if "table_streams" not in _state:
-        recover_database()
-    return _state.get("table_streams")
-
-
-def get_gm_streams() -> GmStreams | None:
-    if "gm_streams" not in _state:
-        recover_database()
-    return _state.get("gm_streams")
 
 
 def start_gate(caller: SessionData) -> None:

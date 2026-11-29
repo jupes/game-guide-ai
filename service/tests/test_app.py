@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from service import service_runtime, usage_capture
 from service.app import app, get_message_store, get_service, get_usage_day
+from service.db import Database
 from service.history import InMemoryMessageStore
 from service.model_catalog import DEFAULT_ALIAS, public_model_id
 from service.models import Abilities, ChatMode, ChatResponse, Source, StatBlockContent
@@ -620,7 +621,7 @@ def test_build_stores_registers_the_ledger_day_reader_beside_the_writer():
     saved = dict(appmod._state)
     try:
         service_runtime._build_stores(
-            appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+            Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
         )
         day = appmod.get_usage_day()
         writer = appmod._state["ledger"]
