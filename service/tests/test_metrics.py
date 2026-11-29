@@ -177,6 +177,10 @@ def test_payload_rejects_extra_private_non_finite_and_oversized_input():
     with pytest.raises(ValidationError):
         MetricBatch.model_validate({"points": [private_label]})
 
+    unrelated_label = {**point, "labels": {"document_type": "npc"}}
+    with pytest.raises(ValidationError, match="unsupported labels"):
+        MetricBatch.model_validate({"points": [unrelated_label]})
+
     non_finite = {**point, "value": float("inf")}
     with pytest.raises(ValidationError):
         MetricBatch.model_validate({"points": [non_finite]})
@@ -289,7 +293,14 @@ def test_ui_metrics_endpoint_fails_open_when_storage_is_unavailable(caplog):
                         "kind": "numeric",
                         "unit": "count",
                         "value": 1.0,
-                    }
+                    },
+                    {
+                        "name": "ui.workbench.document_export_requested",
+                        "kind": "categorical",
+                        "unit": "category",
+                        "value": "player_print",
+                        "labels": {"document_type": "handout"},
+                    },
                 ]
             },
         )
@@ -297,7 +308,7 @@ def test_ui_metrics_endpoint_fails_open_when_storage_is_unavailable(caplog):
         del app.state.metrics_sink
 
     assert response.status_code == 202
-    assert response.json() == {"accepted": 1}
+    assert response.json() == {"accepted": 2}
     assert "metric recording failed" in caplog.text
     assert "private-telemetry-response" not in caplog.text
 
