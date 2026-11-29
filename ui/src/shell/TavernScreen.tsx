@@ -152,7 +152,7 @@ export function TavernScreen(): React.JSX.Element | null {
             {enabled ? (
               <Button variant="filled" icon="add" onClick={() => nameField.current?.focus()}>{NEW_CAMPAIGN}</Button>
             ) : (
-              <TavernActionButton variant="filled" icon="lock" ariaDisabled ariaDescribedBy={lockedReasonId} onPress={() => {}}>
+              <TavernActionButton variant="outlined" icon="lock" ariaDisabled ariaDescribedBy={lockedReasonId} onPress={() => {}}>
                 {NEW_CAMPAIGN}
               </TavernActionButton>
             )}
