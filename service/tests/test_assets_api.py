@@ -52,7 +52,7 @@ from service import media_processing as mp
 from service.app import app, get_timeline_database, require_session
 from service.asset_store import DELETE_JOB, SWEEP_JOB, AssetRow, InMemoryAssetStore, asset_rows, visible_rows
 from service.campaign_store import InMemoryCampaignStore
-from service.db import InMemoryDatabase
+from service.db import Database, InMemoryDatabase
 from service.jobs import InMemoryJobQueue
 from service.media_objects import (
     THUMBNAIL_MAX_BYTES,
@@ -1291,7 +1291,7 @@ def test_the_stores_build_media_only_when_a_store_is_named_whatever_the_switch(t
             appmod._state.clear()
             appmod._state["media_settings"] = settings
             service_runtime._build_stores(
-                appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+                Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
             )
             kinds = set(appmod._state["jobs"].runner._handlers)
             assert MEDIA_KINDS & kinds == (MEDIA_KINDS if built else set()), settings

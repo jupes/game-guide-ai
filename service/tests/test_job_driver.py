@@ -30,6 +30,7 @@ import service.app as appmod
 from service import job_driver, service_runtime
 from service.app import app, get_auth_store
 from service.auth_store import InMemoryAuthStore
+from service.db import Database
 from service.job_driver import (
     JOB_LOCK,
     SCHEDULER_PATH,
@@ -690,7 +691,7 @@ def test_the_stores_bring_a_driver_that_shares_the_one_job_lock():
     saved = dict(appmod._state)
     try:
         service_runtime._build_stores(
-            appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+            Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
         )
         driver = appmod._state["jobs"]
         assert isinstance(driver, JobDriver)
