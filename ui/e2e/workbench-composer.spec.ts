@@ -34,6 +34,56 @@ async function prepWorkbench(page: Page): Promise<void> {
   await page.route((url) => url.pathname === `/conversations/${THREAD}`, (route) => route.fulfill({ json: thread }))
 }
 
+test('a narrow phone keeps its selected workspace channel in view', async ({ page }) => {
+  await prepWorkbench(page)
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
+  } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto(WORKSPACE)
+  await page.evaluate(() => document.fonts.ready.then(() => true))
+  const channels = page.getByRole('navigation', { name: 'Channels', exact: true })
+  const gm = channels.getByRole('button', { name: 'GM', exact: true })
+  const sage = channels.getByRole('button', { name: 'Sage', exact: true })
+  const openNavigation = page.getByRole('button', { name: 'Open navigation', exact: true })
+  const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true })
+  const clippedWidth = () => gm.evaluate((chip) => {
+    const strip = chip.parentElement!.getBoundingClientRect()
+    const { left, right } = chip.getBoundingClientRect()
+    return Math.max(0, strip.left - left) + Math.max(0, right - strip.right)
+  })
+
+  await expect(gm).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
+  expect((await gm.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+  const scrollAfterManualMove = await gm.evaluate(async (chip) => {
+    const strip = chip.parentElement!
+    strip.scrollLeft = 0
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    return strip.scrollLeft
+  })
+  expect(scrollAfterManualMove).toBe(0)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
+  await page.setViewportSize({ width: 320, height: 700 })
+  await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
+
+  await openNavigation.tap()
+  await drawer.getByRole('button', { name: 'Sage', exact: true }).tap()
+  await expect(sage).toHaveAttribute('aria-pressed', 'true')
+  await openNavigation.tap()
+  await drawer.getByRole('button', { name: 'GM', exact: true }).tap()
+  await expect(gm).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
+  await expect(openNavigation).toBeFocused()
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
 test('a GM can start and end the live table from the phone workspace', async ({ page }) => {
   await prepWorkbench(page)
   const id = 'ses_e2ePhoneTableSession00001'
