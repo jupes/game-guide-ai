@@ -321,7 +321,8 @@ export function ToolComposer({
       </div>
       <div className="gm-composer__row">
         {attachmentControl}
-        {/* The composer IS a combobox — it has had `aria-autocomplete="list"`,
+        {/* With slash commands active the composer is a combobox — it has
+            `aria-autocomplete="list"`,
             an `aria-controls` popup and `aria-activedescendant` since 1kg.3.3 —
             but it never said so, so assistive tech was never told a popup
             existed or whether it was open. (SLASH-12's debounced live region
@@ -349,10 +350,10 @@ export function ToolComposer({
             both is what the ARIA 1.1 wrapper shape costs. Kept deliberately. */}
         <div
           className="gm-composer__combobox"
-          role="combobox"
-          aria-label="Message"
-          aria-expanded={menu.open}
-          aria-haspopup="listbox"
+          role={editTarget ? undefined : 'combobox'}
+          aria-label={editTarget ? undefined : 'Message'}
+          aria-expanded={editTarget ? undefined : menu.open}
+          aria-haspopup={editTarget ? undefined : 'listbox'}
           {...(menu.open ? { 'aria-controls': menu.listboxId } : {})}
         >
           <TextField
@@ -367,7 +368,7 @@ export function ToolComposer({
             onBlur={() => setFocused(false)}
             placeholder={placeholder}
             aria-label="Message"
-            aria-autocomplete="list"
+            aria-autocomplete={editTarget ? undefined : 'list'}
             {...(menu.open ? { 'aria-controls': menu.listboxId } : {})}
             {...(menu.activeOptionId ? { 'aria-activedescendant': menu.activeOptionId } : {})}
             aria-invalid={overLength || undefined}

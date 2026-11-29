@@ -276,7 +276,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   const read = history?.revision === revision ? history : HISTORY_LOADING
   const title = documentTitle(document)
   const type = documentTypeById(document.type)
-  const canEditPortrait = !document.archived && restoring === null && !activeEdit &&
+  const canEditPortrait = !document.archived && restoring === null &&
     fieldReads.some((field) => field.key === 'portrait' && field.editable)
   const presentation =
     type === undefined ? NO_REVEAL_CONTROLS : revealPresentation(reveals, documentId, type, reveals.seats ?? [])
@@ -356,7 +356,9 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         readOnly={document.archived || restoring !== null}
         fieldStates={saves.fields}
         changedFields={changedFields}
-        assistantEditing={activeEdit ? fieldReads.filter((field) => field.editable).map((field) => field.key) : undefined}
+        assistantEditing={activeEdit ? fieldReads
+          .filter((field) => field.editable && field.kind !== 'asset' && field.key !== 'tags')
+          .map((field) => field.key) : undefined}
         onFieldDraft={(field, value) => {
           setAssistantChange(null)
           autosave.draft(field, value)
