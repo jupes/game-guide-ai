@@ -788,7 +788,7 @@ def test_the_settings_are_read_from_the_process_environment_by_default(monkeypat
 def test_the_running_service_reads_these_settings_once_at_startup() -> None:
     """L-12, updated deliberately by slice b (`1kg.8.1.2`), which wires them, as
     the slice-a design comment asked. The settings are read in exactly one
-    place outside this module — `service/app.py`'s startup, through
+    place outside this module — the service runtime's startup, through
     `startup_settings` — and no other module holds a variable's name as a
     string to read the environment with (a docstring may still name one)."""
     variables = {"WORKBENCH_MEDIA_ENABLED", "WORKBENCH_MEDIA_STORE", "WORKBENCH_MEDIA_DIR", "WORKBENCH_MEDIA_BUCKET"}
@@ -804,7 +804,7 @@ def test_the_running_service_reads_these_settings_once_at_startup() -> None:
                 spelled = ast.unparse(node.func)
                 if spelled.endswith(("startup_settings", "MediaSettings.from_env")):
                     readers.append((path.name, spelled))
-    assert readers == [("app.py", "media_objects.startup_settings")]
+    assert readers == [("service_runtime.py", "media_objects.startup_settings")]
     assert naming == []
 
 

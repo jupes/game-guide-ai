@@ -6,6 +6,7 @@ import sys
 from fastapi.testclient import TestClient
 
 import service.app as production
+from service import service_runtime
 
 
 def test_e2e_startup_is_isolated_and_persists_chat_history(monkeypatch):
@@ -13,9 +14,9 @@ def test_e2e_startup_is_isolated_and_persists_chat_history(monkeypatch):
         def __init__(self, *args, **kwargs):
             raise AssertionError("E2E startup constructed a production dependency")
 
-    monkeypatch.setattr(production, "RagService", UnexpectedProductionDependency)
+    monkeypatch.setattr(service_runtime, "RagService", UnexpectedProductionDependency)
     monkeypatch.setattr(
-        production,
+        service_runtime,
         "PostgresMessageStore",
         UnexpectedProductionDependency,
     )

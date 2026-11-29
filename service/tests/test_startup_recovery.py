@@ -17,7 +17,7 @@ import pytest
 from fastapi import HTTPException
 
 from service import app as appmod
-from service import auth_store, history
+from service import auth_store, history, service_runtime
 from service.db import Database
 from service.migrations import MigrationDriftError, Mode, Report
 
@@ -36,8 +36,8 @@ def degraded(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none")
     monkeypatch.delenv("MIGRATIONS_MODE", raising=False)
     now = [1000.0]
-    monkeypatch.setattr(appmod, "_clock", lambda: now[0])
-    monkeypatch.setattr(appmod, "RagService", _Rag)
+    monkeypatch.setattr(service_runtime, "_clock", lambda: now[0])
+    monkeypatch.setattr(service_runtime, "RagService", _Rag)
     saved = dict(appmod._state)
     appmod._state.clear()
     appmod._state.update({"db": Database(), "migrations": "unavailable"})
@@ -56,7 +56,7 @@ def _migrate(monkeypatch, *outcomes):
             raise outcome
         return outcome
 
-    monkeypatch.setattr(appmod, "migrate", migrate)
+    monkeypatch.setattr(service_runtime, "migrate", migrate)
     return calls
 
 
@@ -95,7 +95,7 @@ def test_a_database_that_is_still_away_costs_one_short_look_every_fifteen_second
     assert len(calls) == 1, "every other request answers at once, as before"
     assert "still unreachable (OperationalError)" in caplog.text and "10.1.2.3" not in caplog.text
 
-    now[0] += appmod.RECOVERY_INTERVAL_S - 0.1
+    now[0] += service_runtime.RECOVERY_INTERVAL_S - 0.1
     appmod.recover_database()
     assert len(calls) == 1
     now[0] += 0.2
@@ -109,7 +109,7 @@ def test_it_recovers_on_a_later_look(degraded, monkeypatch):
     calls = _migrate(monkeypatch, OUTAGE, OUTAGE, CURRENT)
     for _ in range(3):
         appmod.recover_database()
-        now[0] += appmod.RECOVERY_INTERVAL_S + 1
+        now[0] += service_runtime.RECOVERY_INTERVAL_S + 1
     assert len(calls) == 3 and appmod.healthz()["migrations"] == "current"
     assert "auth" in appmod._state and "store" in appmod._state
 
@@ -141,7 +141,7 @@ def test_a_verdict_ends_the_looking_loudly(degraded, monkeypatch, caplog):
     assert "schema is refused; not retrying (0002_auth_schema.sql changed after it was applied)" in caplog.text
     assert "auth" not in appmod._state and "store" not in appmod._state
 
-    now[0] += 10 * appmod.RECOVERY_INTERVAL_S
+    now[0] += 10 * service_runtime.RECOVERY_INTERVAL_S
     with pytest.raises(HTTPException):
         appmod.get_auth_store()
     assert len(calls) == 1

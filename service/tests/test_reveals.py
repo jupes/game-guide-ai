@@ -392,14 +392,17 @@ def test_every_production_narrow_names_its_scope_and_every_store_gets_the_fill()
                 if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
                     fills.append((name, value.func.id))
     assert {
-        ("app.py", "slot_clear_for"),
+        ("service_runtime.py", "slot_clear_for"),
         ("campaigns_api.py", "slot_clear_for"),
         ("document_lifecycle_api.py", "slot_clear_for"),
     } <= set(fills)
 
     app = (SERVICE / "app.py").read_text(encoding="utf-8")
-    assert [owner for owner, _ in _calls_in_functions(_tree("app.py"), "make_reconcile_slots")] == ["_build_stores"]
+    runtime = SERVICE / "service_runtime.py"
+    calls = _calls_in_functions(_tree(runtime.name), "make_reconcile_slots")
+    assert [owner for owner, _ in calls] == ["_build_stores"]
     assert "reconciliation.reconcile_slots" not in app
+    assert "reconciliation.reconcile_slots" not in runtime.read_text(encoding="utf-8")
 
 
 # ── T-B16: no reveal module reads a default mask ─────────────────────────────

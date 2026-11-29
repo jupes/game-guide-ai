@@ -45,7 +45,7 @@ from psycopg_pool import PoolTimeout
 from starlette.middleware.base import BaseHTTPMiddleware
 
 import service.app as appmod
-from service import job_driver, jobs
+from service import job_driver, jobs, service_runtime
 from service.body_limit import BodyLimitMiddleware
 from service.db import Database
 from service.job_driver import (
@@ -386,11 +386,11 @@ def test_jobs_run_only_on_a_schema_this_build_understands(
         monkeypatch.delitem(appmod._state, "migrations", raising=False)
     else:
         monkeypatch.setitem(appmod._state, "migrations", migrations)
-    assert appmod._schema_understood() is understood
+    assert service_runtime._schema_understood(appmod._state) is understood
 
     queue = _CountingQueue()
     _enqueue(queue, 2)
-    driver = _driver(queue, healthy=appmod._schema_understood)
+    driver = _driver(queue, healthy=lambda: service_runtime._schema_understood(appmod._state))
     hook, batch = driver.run_hook(), driver.run_batch()
     if understood:
         assert isinstance(hook, JobRunResult) and isinstance(batch, JobRunResult)
@@ -445,8 +445,8 @@ def degraded(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[float]]:
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none")
     monkeypatch.delenv("MIGRATIONS_MODE", raising=False)
     now = [1000.0]
-    monkeypatch.setattr(appmod, "_clock", lambda: now[0])
-    monkeypatch.setattr(appmod, "RagService", lambda **kwargs: object())
+    monkeypatch.setattr(service_runtime, "_clock", lambda: now[0])
+    monkeypatch.setattr(service_runtime, "RagService", lambda **kwargs: object())
     saved = dict(appmod._state)
     appmod._state.clear()
     appmod._state.update({"db": Database(), "migrations": "unavailable"})
@@ -465,7 +465,7 @@ def _migrate(monkeypatch: pytest.MonkeyPatch, *outcomes: Report | BaseException)
             raise outcome
         return outcome
 
-    monkeypatch.setattr(appmod, "migrate", migrate)
+    monkeypatch.setattr(service_runtime, "migrate", migrate)
     return calls
 
 
@@ -481,7 +481,7 @@ def test_a_degraded_instance_has_no_job_driver_until_its_database_returns(
     assert (answer.status_code, answer.json()) == (503, {"detail": "jobs unavailable"})
     assert len(calls) == 1, "the scheduler's call is rationed like any other look"
 
-    degraded[0] += appmod.RECOVERY_INTERVAL_S
+    degraded[0] += service_runtime.RECOVERY_INTERVAL_S
     driver = appmod._job_driver()  # nothing below may claim: it would dial the unreachable DSN
     assert len(calls) == 2
     assert isinstance(driver, JobDriver)

@@ -47,7 +47,7 @@ from PIL import Image, ImageCms
 
 import config
 from service import app as appmod
-from service import asset_store, assets_api, media_objects
+from service import asset_store, assets_api, media_objects, service_runtime
 from service import media_processing as mp
 from service.app import app, get_timeline_database, require_session
 from service.asset_store import DELETE_JOB, SWEEP_JOB, AssetRow, InMemoryAssetStore, asset_rows, visible_rows
@@ -1290,7 +1290,9 @@ def test_the_stores_build_media_only_when_a_store_is_named_whatever_the_switch(t
                                 (MediaSettings(store="filesystem", media_dir=tmp_path), True)):
             appmod._state.clear()
             appmod._state["media_settings"] = settings
-            appmod._build_stores(appmod.Database("postgresql://nobody@127.0.0.1:1/none"))
+            service_runtime._build_stores(
+                appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+            )
             kinds = set(appmod._state["jobs"].runner._handlers)
             assert MEDIA_KINDS & kinds == (MEDIA_KINDS if built else set()), settings
             assert ("media" in appmod._state) is built, settings

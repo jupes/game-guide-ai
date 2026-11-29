@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from service import usage_capture
+from service import service_runtime, usage_capture
 from service.app import app, get_message_store, get_service, get_usage_day
 from service.history import InMemoryMessageStore
 from service.model_catalog import DEFAULT_ALIAS, public_model_id
@@ -402,7 +402,7 @@ def test_reranker_off_by_default():
     """With RAG_RERANK unset/false (the documented default), the app wires no
     reranker — production keeps today's behavior unless explicitly opted in."""
     import config
-    from service.app import build_reranker
+    from service.service_runtime import build_reranker
 
     assert config.RAG_RERANK is False  # documented default
     assert build_reranker() is None
@@ -412,22 +412,20 @@ def test_reranker_built_when_enabled(monkeypatch):
     """RAG_RERANK=1 at startup builds the gated cross-encoder (constructor is
     cheap — torch only loads lazily on first use). The extra-availability probe
     is stubbed present so the test runs in the extras-free CI env."""
-    import service.app as appmod
     from ingestion.rerank import CrossEncoderReranker
 
-    monkeypatch.setattr(appmod, "find_spec", lambda name: object())
-    reranker = appmod.build_reranker(enabled=True)
+    monkeypatch.setattr(service_runtime, "find_spec", lambda name: object())
+    reranker = service_runtime.build_reranker(enabled=True)
     assert isinstance(reranker, CrossEncoderReranker)
 
 
 def test_reranker_missing_extra_degrades_with_warning(monkeypatch):
     """RAG_RERANK=1 without the [rerank] extra installed must not break startup:
     the app serves without a reranker and logs a warning (tracing.py pattern)."""
-    import service.app as appmod
 
-    monkeypatch.setattr(appmod, "find_spec", lambda name: None)
+    monkeypatch.setattr(service_runtime, "find_spec", lambda name: None)
     with _CaptureLogs() as cap:
-        reranker = appmod.build_reranker(enabled=True)
+        reranker = service_runtime.build_reranker(enabled=True)
     assert reranker is None
     blob = "\n".join(r.getMessage() for r in cap.records)
     assert "RAG_RERANK" in blob and "sentence-transformers" in blob
@@ -621,7 +619,9 @@ def test_build_stores_registers_the_ledger_day_reader_beside_the_writer():
 
     saved = dict(appmod._state)
     try:
-        appmod._build_stores(appmod.Database("postgresql://nobody@127.0.0.1:1/none"))
+        service_runtime._build_stores(
+            appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+        )
         day = appmod.get_usage_day()
         writer = appmod._state["ledger"]
         assert isinstance(day, UsageDay)
