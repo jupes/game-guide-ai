@@ -98,6 +98,45 @@ better, **or** quality is clearly higher at acceptable cost/latency. This mirror
 (`compare_models.py --gate-metric/--gate-threshold`) — the dashboard shows the trend, the gate enforces
 it in CI.
 
+## Workbench incident triage
+
+Start with the affected surface and a UTC time window. Record whether a signed player, a shared
+screen, or the GM saw the problem. Use a disposable signed table for reproduction. Keep cookies,
+handles, private text, and provider output out of dashboard filters and incident notes.
+
+1. **Check service and schema state.** Read `/healthz`. `status` is process liveness, `ready`
+   reflects retrieval readiness, and `migrations` reports schema state. When streams are enabled,
+   `realtime` shows listener state and current stream counts and caps for the instance that
+   answered. Check a fresh signed table view to establish whether players can load the table
+   and receive a new reveal. [Local signed browser rehearsal](../ci.md#mobile-table-and-private-media-with-two-services)
+2. **Check which part of realtime is degrading.** A listener with zero open streams can be idle.
+   Read `service.workbench.stream_listener_state` alongside `service.workbench.stream_action`
+   when a table is active. A reconnect frame can be normal rollover. During listener recovery
+   the service polls PostgreSQL every two seconds. A player page without a usable stream falls
+   back to five-second snapshot polling. If polling works during an outage, focus on the live
+   stream or listener. If a fresh signed snapshot also fails, check database readiness, table
+   state, and admission. [Realtime and media behavior](../adr/gm-workbench-media-and-realtime.md)
+3. **Separate audio consent, file access, and upload processing.** Compare
+   `service.workbench.audio_command` with `service.workbench.audio_listener_count` during
+   playback. A successful Play can precede consent, and the listener samples can repeat the
+   same table as it refreshes. Check `service.workbench.media_egress_bytes` for the affected
+   surface and `service.workbench.asset_processing_outcome` for uploads. A successful range says
+   bytes were sent. A signed browser rehearsal confirms playback and Stop. Preflight upload
+   refusals and denied ranges add no outcome or egress sample. [Release image rehearsal](../ci.md#release-image-table-security)
+4. **Separate write conflicts, output failures, and usage.** Use
+   `service.workbench.document_version_action` for direct Canvas saves and
+   `service.workbench.document_edit_outcome` for admitted AI edits. Compare
+   `service.workbench.tool_attempt_outcome` with `service.workbench.tool_attempt_duration_ms`
+   for GM tool execution. One execution can involve several provider calls. Reconcile calls,
+   reported tokens, and estimated costs in the provider-attempt ledger. [Usage accounting](../runbooks/usage-capture.md)
+
+If there are gaps in the dashboard, check whether collection was enabled, whether the requested
+window is retained, and whether the service logged metric-recording failures. Compare with the
+same signed rehearsal and the ledger. An empty series can come from disabled or interrupted
+collection, or from a quiet feature. Rehearse the summary using the committed offline fixture
+above. When configuring alerts, record the deployment's retention window, thresholds, and
+notification destination. [Metrics storage and failure behavior](metrics-standard.md#transport-storage-and-failure-behavior)
+
 ## Cost
 
 Reading the dashboard / running the summary is free (Metrics API reads). The underlying data was
