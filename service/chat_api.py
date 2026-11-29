@@ -34,7 +34,7 @@ from .model_catalog import (
     get_profile_by_public_id,
     public_model_id,
 )
-from .models import ChatRequest, ChatResponse, RoutingInfo, SuggestionsRoutingInfo
+from .models import DEFAULT_RESPONSE_PREFERENCES, ChatRequest, ChatResponse, RoutingInfo, SuggestionsRoutingInfo
 from .provider_deadline import begin_turn, end_turn
 from .rag import RagService
 from .ratelimit import RateLimited, check_chat_request, client_source
@@ -361,11 +361,13 @@ def _pre_d9_binding(
 
 # justification: FastAPI's openapi_extra is an untyped JSON dict.
 def _documented_body(model: type[BaseModel]) -> dict[str, Any]:
-    """A body read by hand, documented as FastAPI documents a declared one. Its
-    nested models are referred to as components, which each must already be:
-    ChatRequest's one, ChatMode, is, through ChatResponse."""
+    """Document a manually read body, including its request-only preferences."""
     schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
-    schema.pop("$defs", None)
+    definitions = schema.pop("$defs", {})
+    # ChatMode is already published through ChatResponse. Preferences only
+    # occur in this request, so inline their schema rather than use a missing component.
+    if "ResponsePreferences" in definitions:
+        schema["properties"]["preferences"] = definitions["ResponsePreferences"]
     return {"requestBody": {"required": True, "content": {"application/json": {"schema": schema}}}}
 
 
@@ -571,9 +573,11 @@ def _answer_turn(
         attachment_context, attachment_label = _fetch_attachment_context(
             store, conversation_id,
         )
+        options = {} if req.preferences == DEFAULT_RESPONSE_PREFERENCES else {"preferences": req.preferences}
         resp = svc.answer(
             req.prompt, mode=req.mode.value, conversation_id=conversation_id,
             attachment_context=attachment_context, attachment_label=attachment_label,
+            **options,
         )
         resp.routing = routing
         if req.mode.value == "spell" and resp.suggestions is not None:

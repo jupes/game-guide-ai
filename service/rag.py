@@ -23,7 +23,7 @@ from .generate import DEFAULT_MODEL, LLMClient
 # Canonical home is service/models.py (response-contract constant); re-exported
 # here so existing importers (ingestion/eval_answers.py, tests) keep resolving.
 from .models import REFUSAL as REFUSAL  # noqa: F401
-from .models import ChatMode, ChatResponse
+from .models import ChatMode, ChatResponse, ResponsePreferences
 from .providers import ProviderClientFactory
 
 log = logging.getLogger(__name__)
@@ -129,6 +129,7 @@ class RagService:
     def answer(
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
         attachment_context: str | None = None, attachment_label: str | None = None,
+        *, preferences: ResponsePreferences | None = None,
     ) -> ChatResponse:
         from .tracing import local_evaluation_tracing
 
@@ -137,23 +138,27 @@ class RagService:
             resp, _ = self.answer_with_contexts(
                 prompt, mode=mode, conversation_id=conversation_id,
                 attachment_context=attachment_context, attachment_label=attachment_label,
+                preferences=preferences,
             )
         return resp
 
     def answer_with_contexts(
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
         attachment_context: str | None = None, attachment_label: str | None = None,
+        *, preferences: ResponsePreferences | None = None,
     ) -> tuple[ChatResponse, list[str]]:
         """`answer_with_evidence`'s response and contexts (the eval consumers' pair)."""
         outcome = self.answer_with_evidence(
             prompt, mode=mode, conversation_id=conversation_id,
             attachment_context=attachment_context, attachment_label=attachment_label,
+            preferences=preferences,
         )
         return outcome.response, outcome.contexts
 
     def answer_with_evidence(
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
         attachment_context: str | None = None, attachment_label: str | None = None,
+        *, preferences: ResponsePreferences | None = None,
     ) -> AnswerOutcome:
         """Like `answer`, but also returns the full retrieved chunk texts the
         generation context was built from (empty on any refuse path — the LLM
@@ -187,6 +192,7 @@ class RagService:
                     "prompt": prompt, "mode": mode,
                     "attachment_context": attachment_context, "attachment_label": attachment_label,
                     "additive_evidence": self.additive_evidence,
+                    "preferences": preferences,
                 },
                 config=config,
             )

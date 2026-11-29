@@ -537,6 +537,7 @@ def post_chat(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., ChatRun
         model_preference: str | None = None, session: SessionData | None = _DM,
         auth: FakeAuthStore | None = None, headers: dict[str, str] | None = None,
         additive_evidence: bool = False,
+        preferences: object = _ABSENT,
     ) -> ChatRun:
         corpus = FakeCorpus(rows or [], fail=corpus_fail, fail_connect_on=fail_connect_on)
         emb = FakeEmbeddings(emb_exc)
@@ -565,9 +566,11 @@ def post_chat(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., ChatRun
             override(service_app.get_auth_store, lambda: auth)
         elif session != _DM:
             override(require_session, lambda: session)
-        payload: dict[str, str] = {"prompt": prompt, "mode": mode, "conversation_id": CONV}
+        payload: dict[str, object] = {"prompt": prompt, "mode": mode, "conversation_id": CONV}
         if model_preference is not None:
             payload["model_preference"] = model_preference
+        if preferences is not _ABSENT:
+            payload["preferences"] = preferences
         response = TestClient(app, raise_server_exceptions=False).post("/chat", json=payload, headers=headers)
         return ChatRun(response, prompt, svc, llm, emb, corpus, store, day, sink, reranker, secondary, auth)
 
@@ -688,6 +691,95 @@ def test_grounded_hit_generates_with_corpus_sources(post_chat: Callable[..., Cha
     assert (run.llm.calls, run.emb.calls, run.searches) == (1, 1, 1)
     assert run.rows() == [("user", PROSE), ("assistant", FAKE_ANSWER)]
     assert_gate_metric(run, True, "sage")
+
+
+@pytest.mark.parametrize("mode", ["sage", "spell", "rules", "gm"])
+@pytest.mark.parametrize(
+    ("preferences", "instruction"),
+    [
+        (dict.fromkeys(("verbosity", "rules_citations", "stat_block_format", "tone"), "default"), ""),
+        ({"stat_block_format": "compact"}, ""),
+        ({"stat_block_format": "expanded"}, ""),
+        ({"verbosity": "concise"}, "keep the explanation brief"),
+        ({"verbosity": "detailed"}, "Explain the reasoning and relevant exceptions"),
+        ({"rules_citations": "citation_forward"}, "next to its first supported rules claim"),
+        ({"tone": "warm"}, "Use a warm, approachable tone"),
+        ({"tone": "dramatic"}, "Use vivid language in illustrative prose"),
+    ],
+)
+def test_response_preferences_change_only_primary_answer_instructions(
+    post_chat: Callable[..., ChatRun], mode: str, preferences: dict[str, str], instruction: str,
+) -> None:
+    baseline = post_chat(mode=mode, rows=HIT)
+    chosen = post_chat(mode=mode, rows=HIT, preferences=preferences)
+    assert baseline.response.status_code == chosen.response.status_code == 200
+    assert chosen.body["sources"] and chosen.body["answerable"] is True
+    for key in ("answer", "sources", "answerable", "mode", "routing", "suggestions", "spell_content", "stat_block"):
+        assert chosen.body[key] == baseline.body[key]
+    assert chosen.rows() == baseline.rows() == [("user", PROSE), ("assistant", FAKE_ANSWER)]
+    system = baseline.llm.messages[0][0].content
+    assert system == generate_module.PERSONA_PROMPTS[mode]
+    preferred = chosen.llm.messages[0][0].content
+    assert isinstance(preferred, str) and isinstance(system, str)
+    if instruction:
+        assert preferred.startswith(system + "\n\n")
+        assert instruction in preferred[len(system):]
+    else:
+        assert preferred == system
+    assert chosen.llm.messages[0][1:] == baseline.llm.messages[0][1:]
+    assert chosen.llm.messages[1:] == baseline.llm.messages[1:]
+
+
+@pytest.mark.parametrize("mode", ["sage", "spell", "rules", "gm"])
+def test_response_preferences_cannot_override_the_evidence_gate(
+    post_chat: Callable[..., ChatRun], mode: str,
+) -> None:
+    run = post_chat(mode=mode, preferences={"verbosity": "detailed", "tone": "dramatic"})
+    assert_refusal(run, mode)
+
+
+def test_response_preferences_apply_to_one_turn_on_the_same_graph(post_chat: Callable[..., ChatRun]) -> None:
+    run = post_chat(rows=HIT, preferences={
+        "verbosity": "concise", "rules_citations": "citation_forward", "tone": "warm",
+    })
+    assert run.response.status_code == 200 and run.llm.calls == 1
+    first = str(run.llm.messages[0][0].content)
+    assert "keep the explanation brief" in first
+    assert "numbered citation" in first
+    assert "warm, approachable tone" in first
+    run.svc.answer(PROSE)
+    assert run.llm.calls == 2
+    assert run.llm.messages[1][0].content == generate_module.PERSONA_PROMPTS["sage"]
+
+
+@pytest.mark.parametrize("preferences", [
+    {CANARY: CANARY},
+    {"verbosity": CANARY},
+    {"rules_citations": "off"},
+    {"stat_block_format": False},
+    {"tone": [CANARY]},
+    None,
+])
+def test_invalid_response_preferences_are_refused_without_spend_or_echo(
+    post_chat: Callable[..., ChatRun], preferences: object,
+) -> None:
+    run = post_chat(rows=HIT, preferences=preferences)
+    assert run.response.status_code == 422
+    assert not run.store.calls and not run.day.calls
+    assert_no_spend(run)
+    assert CANARY not in run.response.text
+    assert all(error["loc"][:2] == ["body", "preferences"] for error in run.body["detail"])
+
+
+def test_openapi_describes_the_closed_chat_preferences_object() -> None:
+    document = app.openapi()
+    schema = document["paths"]["/chat"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert "preferences" not in schema["required"]
+    preferences = schema["properties"]["preferences"]
+    assert preferences["additionalProperties"] is False
+    assert set(preferences["properties"]) == {"verbosity", "rules_citations", "stat_block_format", "tone"}
+    assert all(prop["default"] == "default" for prop in preferences["properties"].values())
+    assert schema["properties"]["mode"]["$ref"] == "#/components/schemas/ChatMode"
 
 
 @pytest.mark.parametrize("mode", ["sage", "spell", "rules"])
