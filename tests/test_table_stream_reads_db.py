@@ -19,6 +19,7 @@ from test_reveal_db import (
     _campaign,
     _clear,
     _command,
+    _doc_of,
     _document,
     _edit,
     _parts,
@@ -44,6 +45,7 @@ from service.table_fanout import TableFanout, listen_table_wakeups
 from service.table_reads import TableReads, TableStreamReads, TableStreamSignal, TableStreamWatch
 from service.table_stream_events import CAMPAIGN_WAKEUP_CHANNEL, CREDENTIAL_WAKEUP_CHANNEL, SESSION_WAKEUP_CHANNEL
 from service.table_streams import TableStreams
+from service.tests.canary import Audience, CanaryDocument, CanaryWorld, LeakCapture
 from service.workbench_contracts import (
     Author,
     CuePlayRequest,
@@ -1047,3 +1049,124 @@ def test_replacing_a_table_at_the_same_generation_closes_both_old_streams(dsn: s
         asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
     finally:
         world.db.close()
+
+
+@needs_db
+@pytest.mark.parametrize("document_type", list(DocumentTypeId))
+def test_admitted_stream_frames_keep_each_document_inside_its_mask(
+    leak_capture: LeakCapture, canary_world: CanaryWorld, dsn: str,
+    request: pytest.FixtureRequest, document_type: DocumentTypeId,
+) -> None:
+    """T-1 and T-23 across actual admissions, both listeners, and raw SSE bytes."""
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (world.owner,))
+    campaign = _campaign(world)
+    session = _session(world, campaign)
+    recipient, other = world.players[:2]
+    seat = _seat(world, campaign, "confirmed", recipient)
+    _seat(world, campaign, "confirmed", other)
+    with world.db.transaction() as unit:
+        screen, _ = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+
+    def save(doc: CanaryDocument, asset_number: int) -> str:
+        data = dict(doc.data)
+        portrait = data.get("portrait")
+        if isinstance(portrait, dict):
+            asset = _asset_row("image", "ready", n=asset_number, campaign_id=campaign)
+            with connect(dsn) as conn:
+                _insert_asset(conn, asset)
+            data["portrait"] = {**portrait, "asset_id": asset["id"]}
+        return _doc_of(world, campaign, doc.doc_type, data)
+
+    shared = canary_world.document(document_type)
+    private = canary_world.document(document_type)
+    shared_id, private_id = save(shared, 1), save(private, 2)
+    _write(world, campaign, session.id, shared_id, TableTarget(), mask=("name",))
+    _write(world, campaign, session.id, private_id, _parts(seat), mask=("qualifier",))
+    shared_name = shared.field("name")
+    old_private = private.field("qualifier")
+    new_private = private.field("name")
+    assert shared_name and old_private and new_private
+    viewers = {
+        "recipient": (0, recipient, None),
+        "other": (1, other, None),
+        "owner": (0, world.owner, None),
+        "screen": (1, None, screen.id),
+    }
+    wire = {label: leak_capture.channel(label, audience=Audience.PLAYER) for label in viewers}
+
+    async def scenario() -> None:
+        async with AsyncExitStack() as cleanup:
+            hubs = []
+            for _ in range(2):
+                db = Database(dsn, PoolSettings(sync_max=0, async_max=2))
+                cleanup.push_async_callback(db.aclose)
+                fanout = TableFanout(
+                    TableStreamReads(db), partial(listen_table_wakeups, dsn), poll_s=20, heartbeat_s=0.2,
+                )
+                hub = TableStreams(TableAdmission(db), fanout)
+                cleanup.push_async_callback(hub.close)
+                hubs.append(hub)
+            streams = {}
+            for label, (index, account, grant) in viewers.items():
+                hub = hubs[index]
+                lease = await hub.admission.open(campaign, account_id=account, grant_id=grant, now=datetime.now(UTC))
+                assert lease is not None
+                streams[label] = await cleanup.enter_async_context(aclosing(hub.bytes(lease)))
+
+            async def data_frame(label: str) -> bytes:
+                async with asyncio.timeout(5):
+                    while True:
+                        frame = await anext(streams[label])
+                        wire[label].publish(frame, topic="table")
+                        if not frame.startswith(b":"):
+                            return frame
+
+            async def opening(label: str) -> None:
+                frames = [await data_frame(label) for _ in range(5)]
+                assert [frame.splitlines()[0] for frame in frames] == [
+                    b"event: session", b"event: snapshot", b"event: audio", b"event: audio", b"event: ready",
+                ]
+                snapshot = json.loads(frames[1].splitlines()[1][6:])
+                keys = {
+                    slot["slot"]: [field["key"] for field in slot["content"]["fields"]]
+                    for slot in snapshot["slots"] if slot["content"] is not None
+                }
+                expected = {"table": ["name"]}
+                if label == "recipient":
+                    expected["mine"] = ["qualifier"]
+                assert keys == expected
+                assert all(token.encode() in frames[1] for token in shared_name.tokens)
+                assert all((token.encode() in frames[1]) == (label == "recipient") for token in old_private.tokens)
+
+            await asyncio.gather(*(opening(label) for label in viewers))
+            _write(world, campaign, session.id, private_id, _parts(seat), mask=("name",))
+            changed = await data_frame("recipient")
+            assert changed.startswith(b"event: slot\n") and b'"slot":"mine"' in changed
+            change = json.loads(changed.splitlines()[1][6:])
+            assert [field["key"] for field in change["content"]["fields"]] == ["name"]
+            assert all(token.encode() in changed for token in new_private.tokens)
+            assert all(token.encode() not in changed for token in old_private.tokens)
+
+            # The next shared event exposes any unexpected frame queued for an unrelated viewer.
+            assert _clear(world, session.id, DocumentCopies(shared_id, EndReason.GM_STOP))
+            stops = await asyncio.gather(*(data_frame(label) for label in viewers))
+            assert all(frame == stops[0] for frame in stops)
+            assert stops[0].startswith(b"event: slot\n") and b'"slot":"table"' in stops[0]
+            assert b'"content":null' in stops[0]
+            with world.db.transaction() as unit:
+                assert world.sessions.end(unit, campaign, session.id, owner_id=world.owner)
+            terminals = await asyncio.gather(*(data_frame(label) for label in viewers))
+            assert terminals == [b'event: inactive\ndata: {"schema_version":1,"event":"inactive"}\n\n'] * len(viewers)
+            for label in viewers:
+                with pytest.raises(StopAsyncIteration):
+                    await data_frame(label)
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+    allowed = {
+        label: shared_name | old_private | new_private if label == "recipient" else shared_name
+        for label in viewers
+    }
+    leak_capture.assert_clean(visible=allowed, must_see=allowed)
