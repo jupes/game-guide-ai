@@ -35,9 +35,10 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
-from typing import Any, cast
+from typing import Any, Never, cast
 
 import anyio.to_thread
+import psycopg
 import pytest
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
@@ -46,7 +47,7 @@ from PIL import Image, ImageCms
 
 import config
 from service import app as appmod
-from service import assets_api, media_objects
+from service import asset_store, assets_api, media_objects
 from service import media_processing as mp
 from service.app import app, get_timeline_database, require_session
 from service.asset_store import DELETE_JOB, SWEEP_JOB, AssetRow, InMemoryAssetStore, asset_rows, visible_rows
@@ -63,6 +64,7 @@ from service.media_objects import (
     ObjectStat,
     ObjectStoreUnavailable,
 )
+from service.metrics import MetricPoint
 from service.session import SessionData
 from service.spa_fallback import install_spa
 from service.workbench_api import FORBIDDEN_ORIGIN_DETAIL, FORBIDDEN_ROLE_DETAIL, NOT_FOUND_DETAIL, api_routes
@@ -634,6 +636,59 @@ def test_a_derivative_store_failure_leaves_no_bytes_and_can_retry(
     assert world.row(asset).state == "uploading" and world.objects.keys() == []
     assert _put(client, campaign, asset, source, "image/png").status_code == 200
     assert client.get(f"/campaigns/{campaign}/assets/{asset}?rendition=thumb").headers["content-type"] == "image/webp"
+
+
+def test_processing_metrics_follow_committed_outcomes_only(
+    client: TestClient, world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign = world.campaign()
+    png = image_bytes("PNG")
+    asset = _create(client, campaign, size=len(png)).json()["asset_id"]
+    points: list[tuple[MetricPoint, str]] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append((point, world.row(asset).state))
+            raise RuntimeError("test sink unavailable")
+
+    monkeypatch.setattr(app.state, "metrics_sink", Sink(), raising=False)
+    _as(GM_B)
+    assert _put(client, campaign, asset, png, "image/png").status_code == 404
+    _as(GM_A)
+    world.objects.fail.add("put_stream")
+    assert _put(client, campaign, asset, png, "image/png").status_code == 503
+    world.objects.fail.clear()
+    assert points == []
+
+    assert _put(client, campaign, asset, png, "image/png").status_code == 200
+    assert _put(client, campaign, asset, png, "image/png").status_code == 409
+    bad = b"this is not a PNG"
+    asset = _create(client, campaign, size=len(bad)).json()["asset_id"]
+    assert _put(client, campaign, asset, bad, "image/png").status_code == 415
+
+    asset = _create(client, campaign, size=len(png)).json()["asset_id"]
+    with monkeypatch.context() as changed:
+        changed.setattr(asset_store, "QUOTA_BYTES", 1)
+        answer = _put(client, campaign, asset, png, "image/png")
+    assert answer.status_code == 422 and answer.json()["failure"] == "quota_exceeded"
+
+    asset = _create(client, campaign, size=len(png)).json()["asset_id"]
+    mark_ready = world.assets.mark_ready
+
+    def rolled_back_ready(*args: Any, **kwargs: Any) -> Never:
+        mark_ready(*args, **kwargs)
+        raise psycopg.OperationalError("injected before commit")
+
+    monkeypatch.setattr(world.assets, "mark_ready", rolled_back_ready)
+    assert _put(client, campaign, asset, png, "image/png").status_code == 503
+    assert world.row(asset).state == "processing"
+    assert [(point.model_dump(exclude_none=True), state) for point, state in points] == [
+        ({
+            "name": "service.workbench.asset_processing_outcome", "kind": "categorical", "unit": "category",
+            "value": outcome, "labels": {},
+        }, state)
+        for outcome, state in (("ready", "ready"), ("unsupported_type", "failed"), ("quota_exceeded", "failed"))
+    ]
 
 
 def test_a_jpeg_loses_its_exif_gps_icc_and_hidden_thumbnail(client: TestClient, world: World) -> None:

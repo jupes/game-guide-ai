@@ -39,6 +39,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
 | `service.workbench.audio_command` | categorical | `play`, `stop`, `enable`, `disable` | GM table audio controls |
 | `service.workbench.media_egress_bytes` | numeric | `bytes` | GM asset and table audio responses |
+| `service.workbench.asset_processing_outcome` | categorical | `ready`, `unsupported_type`, `too_large`, `too_many_pixels`, `too_long`, `unreadable`, `timed_out`, `quota_exceeded` | media upload and stale-intent sweep |
 | `ui.web_vital.ttfb_ms` | numeric | `ms` | browser |
 | `ui.web_vital.fcp_ms` | numeric | `ms` | browser |
 | `ui.web_vital.lcp_ms` | numeric | `ms` | browser |
@@ -101,6 +102,12 @@ A media egress sample sums the body bytes accepted by the server's ASGI send cal
 authorized response. Range reads count the sent window. Interrupted responses count their sent
 prefix. A refusal or an empty body produces no sample. The audience names the endpoint surface.
 Image thumbnails and audio waveforms count toward their source's media kind.
+
+A media processing point counts one committed terminal outcome. The upload path
+records the persisted failure when measured bytes exceed quota. A stale-intent
+sweep records `timed_out` when its guarded update commits. Preflight refusals,
+retries that leave the asset uploading, lost updates, and cleanup retries add no points.
+The metric carries no labels.
 
 ## Transport, storage, and failure behavior
 

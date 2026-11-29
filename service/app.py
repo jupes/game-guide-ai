@@ -421,7 +421,7 @@ def _build_stores(db: Database) -> None:
         from .asset_store import PostgresAssetStore
 
         assets = PostgresAssetStore(queue)
-        asset_jobs.register_jobs(runner, db=db, queue=queue, objects=objects, assets=assets)
+        asset_jobs.register_jobs(runner, db=db, queue=queue, objects=objects, assets=assets, metrics=metrics)
         _state["media"] = assets_api.MediaRuntime(objects, assets)
         _state["table_audio_media"] = TableAudioMedia(db, objects, metrics=metrics)
     _state["jobs"] = job_driver.JobDriver(runner, healthy=_schema_understood)
@@ -1792,7 +1792,9 @@ app.include_router(document_edits_api.build_router(WORKBENCH_GM, get_timeline_da
 if config.TABLE_STREAMS_ENABLED:
     app.include_router(gm_stream_api.build_router(WORKBENCH_GM, get_gm_streams, media_enabled=_media_enabled))
 app.include_router(document_lifecycle_api.build_router(WORKBENCH_GM, get_timeline_database, reauthenticator))
-app.include_router(assets_api.build_router(WORKBENCH_GM, get_timeline_database, _media, _media_enabled))
+app.include_router(assets_api.build_router(
+    WORKBENCH_GM, get_timeline_database, _media, _media_enabled, metrics_sink=get_metrics_sink,
+))
 app.include_router(
     cues_api.build_router(
         WORKBENCH_GM, get_timeline_database, _media, _media_enabled, reauthenticator, _job_driver,

@@ -56,6 +56,12 @@
   ],
   "categorical": [
     {
+      "name": "service.workbench.asset_processing_outcome",
+      "stringValue": "timed_out",
+      "time_dimension": "2026-07-22T00:00:00Z",
+      "count_count": 2
+    },
+    {
       "name": "service.chat.error_category",
       "stringValue": "dependency",
       "time_dimension": "2026-07-22T00:00:00Z",

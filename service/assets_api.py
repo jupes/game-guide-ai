@@ -69,7 +69,7 @@ closed reason. Nothing here logs.
 from __future__ import annotations
 
 import tempfile
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -104,6 +104,7 @@ from .media_objects import (
     asset_rendition_keys,
     via_store,
 )
+from .metrics import MetricsSink, NoopMetricsSink, record_asset_processing
 from .session import SessionData
 from .workbench_api import SessionDependency, WorkbenchRoute, not_found, workbench_router
 from .workbench_contracts import (
@@ -279,6 +280,7 @@ class Upload:
     asset_id: str
     owner_id: int
     clock: Callable[[], datetime]
+    metrics: MetricsSink = NoopMetricsSink()
 
     async def run(self, request: Request, length: int) -> JSONResponse:
         record = await run_in_threadpool(_guarded, self._read)
@@ -434,6 +436,7 @@ class Upload:
     async def _failed(self, record: AssetRecord, failure: AssetFailure, lease: StoreLease) -> JSONResponse:
         try:
             failed = await run_in_threadpool(_guarded, self._transition("mark_failed", failure=failure))
+            record_asset_processing(self.metrics, failed.failure)
         finally:
             await self._delete(lease, record.tmp_key, record.object_key, *asset_rendition_keys(record.object_key))
         return answer(failed)
@@ -454,6 +457,7 @@ class Upload:
             if refused.status_code in (404, 409):
                 await self._delete(lease, record.object_key, *asset_rendition_keys(record.object_key))
             raise
+        record_asset_processing(self.metrics, finished.failure)
         await self._delete(lease, record.tmp_key)
         if finished.state is not AssetState.READY:
             await self._delete(lease, record.object_key, *asset_rendition_keys(record.object_key))
@@ -488,6 +492,8 @@ def build_router(
     database: Callable[[], TransactionalDatabase | None],
     media: Callable[[], MediaRuntime | None],
     enabled: Callable[[], bool],
+    *,
+    metrics_sink: Callable[..., MetricsSink | Awaitable[MetricsSink]] = NoopMetricsSink,
 ) -> APIRouter:
     """The upload routes, given the app's GM gate, its database getter, the media
     runtime getter and the capability switch."""
@@ -591,13 +597,14 @@ def build_router(
         db: TransactionalDatabase | None = Depends(database),
         runtime: MediaRuntime | None = Depends(media),
         clock: Callable[[], datetime] = Depends(get_clock),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> JSONResponse:
         """The body, processing, and cleanup use a dedicated media worker.
         Only short database operations use the shared worker pool."""
         length = content_length(request)
         live_db, live = _available(db, runtime)
         _shaped(campaign_id, asset_id)
-        return await Upload(live_db, live, campaign_id, asset_id, user.user_id, clock).run(request, length)
+        return await Upload(live_db, live, campaign_id, asset_id, user.user_id, clock, metrics).run(request, length)
 
     router = APIRouter()
     router.include_router(create_router)

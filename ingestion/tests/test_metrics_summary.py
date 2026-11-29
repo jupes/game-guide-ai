@@ -134,6 +134,7 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "service.chat.gate.answerable",
         "service.chat.error",
         "service.chat.error_category",
+        "service.workbench.asset_processing_outcome",
         "service.workbench.audio_command",
         "service.workbench.document_version_action",
         "service.workbench.media_egress_bytes",
@@ -153,6 +154,12 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
     }
 
     assert expected <= names
+    assert next(item for item in series if item["name"] == "service.workbench.asset_processing_outcome") == {
+        "name": "service.workbench.asset_processing_outcome",
+        "unit": "count",
+        "category": "timed_out",
+        "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 2.0}],
+    }
     assert next(item for item in series if item["name"] == "service.workbench.media_egress_bytes") == {
         "name": "service.workbench.media_egress_bytes",
         "unit": "bytes",

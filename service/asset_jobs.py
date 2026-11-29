@@ -92,6 +92,7 @@ from .media_objects import (
     parent_key,
     via_store,
 )
+from .metrics import MetricsSink, NoopMetricsSink, record_asset_processing
 from .workbench_contracts import AssetFailure, AssetState
 
 RECONCILE_JOB = "asset.reconcile_orphans"
@@ -309,6 +310,7 @@ class _Handlers:
     #: A test's seam between the sweep's read and its fenced write (AC-8's
     #: second form). None in the running service.
     between_read_and_fence: Callable[[], None] | None
+    metrics: MetricsSink
 
     def _delete_objects(self, context: JobContext, *keys: str) -> None:
         for key in keys:
@@ -379,6 +381,7 @@ class _Handlers:
                 unit, asset_id, state=seen.state, state_changed_at=seen.state_changed_at, now=self.clock()
             )
         if won:
+            record_asset_processing(self.metrics, AssetFailure.TIMED_OUT)
             self._delete_asset_objects(context, seen.object_key, seen.tmp_key)
 
     def reconcile(self, job: Job, context: JobContext) -> None:
@@ -423,6 +426,7 @@ def register_jobs(
     system: AssetSystem | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     between_read_and_fence: Callable[[], None] | None = None,
+    metrics: MetricsSink = NoopMetricsSink(),
 ) -> None:
     """Register the media kinds on `runner` (L-10(c)). `system` defaults to the
     twin's statements for an `InMemoryDatabase` and to PostgreSQL's otherwise.
@@ -435,7 +439,9 @@ def register_jobs(
     twin = chosen.db if isinstance(chosen, InMemoryAssetSystem) else None
     if assets is None:
         assets = InMemoryAssetStore(twin, queue) if twin is not None else PostgresAssetStore(queue)
-    handlers = _Handlers(db, queue, objects, chosen, assets, AttachmentIntents(twin), clock, between_read_and_fence)
+    handlers = _Handlers(
+        db, queue, objects, chosen, assets, AttachmentIntents(twin), clock, between_read_and_fence, metrics,
+    )
     runner.register(DELETE_JOB, JobHandler(handlers.delete, max_attempts=None))
     runner.register(SWEEP_JOB, JobHandler(handlers.sweep, max_attempts=None))
     runner.register(EXPIRE_ATTACHMENT_JOB, JobHandler(handlers.expire, max_attempts=None))
