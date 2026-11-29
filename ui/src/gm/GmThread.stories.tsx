@@ -118,11 +118,21 @@ export const SpellWithSuggestions: Story = {
 
 /** What this thread cannot draw yet keeps its place and says so (RAIL-24, X-8). */
 export const Placeholders: Story = {
-  args: { turns: turnsFromTimeline([OPAQUE_ENTRY, EDIT_ENTRY]) },
+  args: { turns: turnsFromTimeline([OPAQUE_ENTRY]) },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByText(LANE_COPY.newerVersion)).toBeVisible()
-    await expect(canvas.getByText(LANE_COPY.unsupportedResult)).toBeVisible()
+  },
+}
+
+export const SavedEditPhone: Story = {
+  ...atViewport('phone375'),
+  args: { turns: turnsFromTimeline([EDIT_ENTRY]), onOpenDocument: fn() },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('EDIT · v3')).toBeVisible()
+    await expect(canvas.getByRole('button', { name: /Open in canvas/ })).toBeVisible()
+    await expectNoPageOverflow()
   },
 }
 

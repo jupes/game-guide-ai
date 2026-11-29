@@ -51,17 +51,19 @@ import { SourceList } from '../components/SourceList'
 import { SuggestionCards } from '../components/SuggestionCards'
 import { parseDiceNotation } from '../shell/diceNotation'
 import { AssistantLane, type AssistantLaneProps } from './AssistantLane'
+import { AssistantDocumentLink } from './AssistantDocumentLink'
 import { AssistantText } from './AssistantText'
 import { toSpellCardProps, toStatBlockCardProps } from './adapters'
 import type { ChatMode } from '../api'
-import type { DocumentLink } from './contracts'
+import type { DocumentLink, EditInvocation } from './contracts'
+import type { EditAction } from './SelectionBar'
 import { DIVIDER_COPY, formatDividerTime } from './gmTimeline'
 import { CuePreview } from './CuePreview'
 import { ThreadImageCard } from './ThreadImageCard'
 import { CUE_REMOVED_EVENT, readCue } from './cueApi'
 import type { Cue } from './contracts'
 import type { AnswerState, DividerTurn, ExchangeTurn, GmTurn, LaneAnswer } from './gmTimeline'
-import { LANE_COPY } from './laneState'
+import { LANE_COPY, documentLinkMeta } from './laneState'
 import { toolById } from './registry'
 import './AssistantLane.css'
 import './GmThread.css'
@@ -77,6 +79,12 @@ export const PENDING_LABEL = 'Consulting the tomes…'
 /** The default for a standalone mount with no canvas to open into. The shell's ChatPane
  * passes `onOpenDocument` (1kg.6.3), which opens the document in the Workbench canvas. */
 const noCanvas = (): void => {}
+
+const selectionInstructions: Record<EditAction, string> = {
+  rewrite: 'Rewrite selected text',
+  shorter: 'Shorten selected text',
+  darker: 'Make selected text darker',
+}
 
 export interface GmThreadProps {
   turns: readonly GmTurn[]
@@ -104,7 +112,7 @@ export function GmThread({
   turns,
   campaignId,
   mediaScope,
-  onOpenDocument = noCanvas,
+  onOpenDocument,
   toolLaneProps,
   hasEarlier = false,
   loadingEarlier = false,
@@ -264,6 +272,15 @@ function Narration({ turn }: { turn: ExchangeTurn }): React.JSX.Element | null {
   if (turn.kind === 'chat') {
     return turn.prompt === null ? null : <ChatMessage role="dm" author={GM_AUTHOR}>{turn.prompt}</ChatMessage>
   }
+  if (turn.kind === 'edit') {
+    const { instruction } = turn
+    return (
+      <ChatMessage role="dm" author={GM_AUTHOR}>
+        <span className="gm-thread__tool">Edit</span>{' '}
+        {instruction.kind === 'text' ? instruction.text : selectionInstructions[instruction.action]}
+      </ChatMessage>
+    )
+  }
   if (turn.kind !== 'tool') return null
   // X-8: an id this bundle does not know gets no badge rather than a borrowed one.
   const tool = toolById(turn.invocation.tool_id)
@@ -283,7 +300,7 @@ function Outcome({
   mediaScope,
 }: {
   turn: ExchangeTurn
-  onOpenDocument: (link: DocumentLink) => void
+  onOpenDocument?: (link: DocumentLink) => void
   toolLaneProps?: GmThreadProps['toolLaneProps']
   campaignId?: string
   mediaScope?: AssistantLaneProps['mediaScope']
@@ -300,19 +317,21 @@ function Outcome({
           hydrated={turn.live === undefined}
           lost={turn.live?.lost === true}
           sourceEntryId={turn.entryId}
-          onOpenDocument={onOpenDocument}
+          onOpenDocument={onOpenDocument ?? noCanvas}
           campaignId={campaignId}
           mediaScope={mediaScope}
           {...toolLaneProps?.(turn)}
         />
       )
     case 'unreadable':
-      return <AssistantLane invocation={null} onOpenDocument={onOpenDocument} />
+      return <AssistantLane invocation={null} onOpenDocument={onOpenDocument ?? noCanvas} />
+    case 'edit':
+      return <EditOutcome turn={turn} onOpenDocument={onOpenDocument} />
     case 'attached_image':
       return <ChatMessage role="dm" author="You · attached">
         {campaignId
           ? <ThreadImageCard key={turn.key} campaignId={campaignId} assetId={turn.assetId} use={turn.use}
-              scope={mediaScope} entryId={turn.entryId} onOpen={onOpenDocument} />
+              scope={mediaScope} entryId={turn.entryId} onOpen={onOpenDocument ?? noCanvas} />
           : <p>This image is unavailable.</p>}
       </ChatMessage>
     case 'attached_cue':
@@ -326,13 +345,52 @@ function Outcome({
           </ChatMessage>
         </div>
       )
-    case 'unsupported':
-      return (
-        <LaneFrame state="done">
-          <p className="assistant-lane__placeholder">{LANE_COPY.unsupportedResult}</p>
-        </LaneFrame>
-      )
   }
+}
+
+function savedEditStatus(invocation: EditInvocation): { state: string; message: string } {
+  switch (invocation.status) {
+    case 'done':
+      return { state: 'done', message: 'No changes were needed' }
+    case 'cancelled':
+      return { state: 'cancelled', message: LANE_COPY.cancelled }
+    case 'working':
+      return { state: 'checking', message: 'No final result has been saved yet.' }
+    case 'failed':
+      return { state: 'error', message: invocation.error?.message ?? "The assistant couldn't finish the edit." }
+  }
+}
+
+function EditOutcome({ turn, onOpenDocument }: {
+  turn: Extract<ExchangeTurn, { kind: 'edit' }>
+  onOpenDocument?: (link: DocumentLink) => void
+}): React.JSX.Element {
+  const { document, invocation } = turn
+  if (invocation.result?.outcome === 'changed') {
+    const { prose, version_number: version } = invocation.result
+    return (
+      <LaneFrame state="done" badge={`EDIT · v${version}`}>
+        {invocation.cancel_requested && <p className="assistant-lane__note">{LANE_COPY.lateFinish}</p>}
+        <div className="assistant-lane__body">
+          {prose !== '' && <AssistantText source={prose} />}
+          {documentLinkMeta(document) === null
+            ? <p className="assistant-lane__placeholder">{LANE_COPY.newerVersion}</p>
+            : onOpenDocument
+              ? <AssistantDocumentLink link={document} onOpen={onOpenDocument} />
+              : <p className="assistant-lane__note gm-thread__edit-title">{document.title}</p>}
+        </div>
+      </LaneFrame>
+    )
+  }
+  const { state, message } = savedEditStatus(invocation)
+  return (
+    <LaneFrame state={state} badge="EDIT">
+      <p className="assistant-lane__note gm-thread__edit-title">{document.title}</p>
+      {invocation.status === 'done' && invocation.cancel_requested
+        && <p className="assistant-lane__note">{LANE_COPY.lateFinish}</p>}
+      <p className="assistant-lane__progress assistant-lane__status-text">{message}</p>
+    </LaneFrame>
+  )
 }
 
 function AttachedCueCard({ campaignId, cueId }: { campaignId: string; cueId: string }): React.JSX.Element {
@@ -363,7 +421,11 @@ function AttachedCueCard({ campaignId, cueId }: { campaignId: string; cueId: str
 }
 
 /** The lane's chrome, shared with `AssistantLane` through its stylesheet. */
-function LaneFrame({ state, children }: { state: string; children: React.ReactNode }): React.JSX.Element {
+function LaneFrame({ state, badge, children }: {
+  state: string
+  badge?: string
+  children: React.ReactNode
+}): React.JSX.Element {
   return (
     <div className="assistant-lane" data-state={state}>
       <div className="assistant-lane__header">
@@ -371,6 +433,7 @@ function LaneFrame({ state, children }: { state: string; children: React.ReactNo
           castle
         </span>
         <span className="assistant-lane__author">{LANE_COPY.author}</span>
+        {badge && <span className="assistant-lane__tool gm-thread__edit-badge">{badge}</span>}
       </div>
       {children}
     </div>

@@ -201,7 +201,7 @@ describe('turnsFromTimeline — one turn per exchange, in order', () => {
       ['divider', 'entry:ent_5e55a001'],
       ['chat', 'entry:ent_chat'],
       ['tool', 'entry:ent_tool'],
-      ['unsupported', 'entry:ent_ed170001'],
+      ['edit', 'entry:ent_ed170001'],
       ['unreadable', 'entry:ent_0f00d001'],
       ['unreadable', 'entry:ent_future'],
       ['unreadable', 'unknown:6'],
@@ -221,6 +221,16 @@ describe('turnsFromTimeline — one turn per exchange, in order', () => {
     const [turn] = turnsFromTimeline([toolEntry()])
     expect(turn).toMatchObject({ kind: 'tool', entryId: 'ent_77aa12bd', brief: 'CR 5, drowned' })
     if (turn.kind === 'tool') expect(turn.invocation.tool_id).toBe('monster')
+  })
+
+  it('keeps the saved edit outcome and link without carrying the selection into the turn', () => {
+    const [turn] = turnsFromTimeline([EDIT_ENTRY])
+    expect(turn).toMatchObject({
+      kind: 'edit',
+      document: { document_id: 'doc_9k2f7a1c', title: 'Sister Ondrey Vashe' },
+      invocation: { result: { outcome: 'changed', version_number: 3 } },
+    })
+    expect(turn).not.toHaveProperty('scope')
   })
 })
 

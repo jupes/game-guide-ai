@@ -312,9 +312,48 @@ describe('GmThread — entries it cannot draw here', () => {
     expect(screen.getByText(LANE_COPY.newerVersion)).toBeInTheDocument()
   })
 
-  it('says an AI edit cannot be shown here yet, rather than guessing', () => {
-    renderThread(turnsFromTimeline([EDIT_ENTRY]))
-    expect(screen.getByText(LANE_COPY.unsupportedResult)).toBeInTheDocument()
+})
+
+describe('GmThread — saved assistant edits (CANVAS-24 and CANVAS-25)', () => {
+  it('shows the instruction and saved version and opens the private link only when activated', async () => {
+    const onOpenDocument = vi.fn()
+    const user = userEvent.setup()
+    render(<GmThread turns={turnsFromTimeline([EDIT_ENTRY])} onOpenDocument={onOpenDocument} />)
+    expect(screen.getByText('make her want something the party can give her')).toBeVisible()
+    expect(screen.getByText('EDIT · v3')).toBeVisible()
+    expect(screen.getByText('She wants the signet back now.')).toBeVisible()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(onOpenDocument).not.toHaveBeenCalled()
+    const button = screen.getByRole('button', { name: /Sister Ondrey Vashe.*Open in canvas/ })
+    await user.tab()
+    expect(button).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onOpenDocument).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ document_id: 'doc_9k2f7a1c' }))
+  })
+
+  it.each([
+    ['no change', { status: 'done', result: { outcome: 'no_change', prose: '', suggestions: [] }, error: null },
+      'No changes were needed'],
+    ['conflict', { status: 'failed', result: null, error: { code: 'conflict', retryable: true,
+      message: 'The document changed while the assistant was working. Nothing was overwritten.' } },
+      'The document changed while the assistant was working. Nothing was overwritten.'],
+    ['cancelled', { status: 'cancelled', result: null, error: null }, 'Cancelled.'],
+    ['unresolved', { status: 'working', result: null, error: null }, 'No final result has been saved yet.'],
+  ] as const)('shows %s without a saved version or a placeholder control', (_name, update, message) => {
+    const [turn] = turnsFromTimeline([EDIT_ENTRY])
+    if (turn.kind !== 'edit') throw new Error('expected an edit turn')
+    const invocation = {
+      ...turn.invocation,
+      ...update,
+      result: update.result && { ...update.result, suggestions: [] },
+    }
+    renderThread([{ ...turn, invocation, instruction: { kind: 'action', action: 'rewrite' } }])
+    expect(screen.getByText('Rewrite selected text')).toBeVisible()
+    expect(screen.getByText(turn.document.title)).toBeVisible()
+    expect(screen.getByText(message)).toBeVisible()
+    expect(screen.queryByText('EDIT · v3')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })
 

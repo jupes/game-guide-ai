@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
-import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type FieldPatchRequest, type TableSession, type ToolInvocationRequest } from '../src/gm/contracts'
+import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type FieldPatchRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
 import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
 
 const THREAD = 'cnv_e2eWorkbenchThread00000001'
@@ -146,6 +146,63 @@ async function prepRulesCard(page: Page): Promise<void> {
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
     (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
 }
+
+test('a phone restores a saved assistant edit and opens its document only on request', async ({ page }) => {
+  const createdAt = '2026-09-16T19:35:40Z'
+  const stored: Extract<TimelineEntry, { entry_kind: 'edit' }> = {
+    schema_version: 1, entry_kind: 'edit', entry_id: 'ent_e2eSavedEdit000000001', created_at: createdAt,
+    document: { document_id: DOCUMENT_ID, type: 'npc', title: DOCUMENT_TITLE, library_category: 'npcs' },
+    scope: { kind: 'field', field: 'wants' },
+    instruction: { kind: 'text', text: 'Make the goal easier to act on.' },
+    invocation: {
+      schema_version: 1, invocation_id: 'inv_e2eSavedEdit000000001', document_id: DOCUMENT_ID,
+      status: 'done', attempt: 1, cancel_requested: false, created_at: createdAt, updated_at: createdAt,
+      result: { outcome: 'changed', prose: 'Updated Wants.', version_number: 3, write_revision: 3,
+        changed_fields: ['wants'], suggestions: [] },
+      error: null,
+    },
+  }
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 740 })
+  const mutations: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path === '/chat' || path.includes('/edits') || path.includes('/tool-invocations')) mutations.push(path)
+  })
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  const longTitle = 'Stonehall'.repeat(12)
+  const unresolved: typeof stored = {
+    ...stored,
+    entry_id: 'ent_e2ePendingEdit000000001',
+    document: { ...stored.document, title: longTitle },
+    invocation: { ...stored.invocation, invocation_id: 'inv_e2ePendingEdit000000001', status: 'working', result: null },
+  }
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null,
+    items: [stored, unresolved],
+  } }))
+  await page.goto(WORKSPACE)
+  const badge = page.getByText('EDIT · v3')
+  await expect(badge).toBeVisible()
+  await page.reload()
+  await expect(badge).toBeVisible()
+  await expect(badge).toHaveCount(1)
+  const heading = page.getByRole('heading', { name: DOCUMENT_TITLE })
+  await expect(heading).toBeHidden()
+  const link = page.getByRole('button', { name: /Open in canvas/ })
+  const size = await link.boundingBox()
+  expect(size?.height).toBeGreaterThanOrEqual(44)
+  const pendingEdit = page.locator('.assistant-lane[data-state="checking"]').filter({ hasText: longTitle })
+  await expect(pendingEdit.getByText('No final result has been saved yet.')).toBeVisible()
+  expect(await pendingEdit.evaluate((lane) => lane.scrollWidth <= lane.clientWidth)).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await link.focus()
+  await expect(link).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(heading).toBeVisible()
+  expect(mutations).toEqual([])
+})
 
 test('a hydrated Rules card exposes its numbered sources by touch and keyboard on a phone', async ({ page }) => {
   await prepRulesCard(page)
