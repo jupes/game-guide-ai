@@ -29,12 +29,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Never, cast
 from uuid import uuid4
 
 import psycopg
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from httpx import Response
 from starlette.requests import ClientDisconnect
@@ -534,7 +534,6 @@ def test_no_cookie_and_a_cookie_that_is_not_a_grant_spend_nothing(world: _World,
 # ── Fetch Metadata and the origin check (SEC-45, SEC-7; T-19) ────────────────
 
 
-@pytest.mark.parametrize("path", [MINT, LEAVE, IDENTITY, SIGN_OUT])
 @pytest.mark.parametrize(
     "metadata",
     [
@@ -546,20 +545,53 @@ def test_no_cookie_and_a_cookie_that_is_not_a_grant_spend_nothing(world: _World,
     ],
 )
 def test_fetch_metadata_is_refused_before_any_cookie_or_row(
-    world: _World, path: str, metadata: dict[str, str]
+    world: _World, metadata: dict[str, str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     campaign, _ = world.live()
     live = world.grant(campaign)
+
+    def unreachable() -> Never:
+        raise AssertionError("a refused request reached a table data dependency")
+
+    def cookie_read(_request: Request) -> Never:
+        raise AssertionError("a refused request accessed cookies")
+
+    local = FastAPI()
+    install_workbench(local)
+    local.include_router(table_api.build_router(
+        appmod.require_session, lambda: world.auth, appmod._clear_session_cookie,
+        lambda: world.lifecycle, unreachable, table_streams=unreachable,
+        table_media=unreachable, presence_database=unreachable, media_enabled=lambda: True,
+    ))
+    monkeypatch.setattr(Request, "cookies", property(cookie_read))
+    cases = {
+        MINT: ("POST", MINT, {"schema_version": 1, "campaign_id": campaign}),
+        LEAVE: ("POST", LEAVE, LEAVE_BODY),
+        IDENTITY: ("GET", IDENTITY, None),
+        SIGN_OUT: ("POST", SIGN_OUT, None),
+        SNAPSHOT: ("GET", f"{SNAPSHOT}?campaign_id={campaign}", None),
+        "/table/stream": ("GET", f"/table/stream?campaign_id={campaign}", None),
+        "/table/assets/{handle}": ("GET", f"/table/assets/{'a' * 32}", None),
+        "/table/presence": ("POST", f"/table/presence?campaign_id={campaign}", {"schema_version": 1}),
+    }
+    registered = {
+        (method, path)
+        for path, route in api_routes(local) if path.startswith("/table/")
+        for method in (route.methods or ())
+    }
+    assert registered == {(method, path) for path, (method, _, _) in cases.items()}
+    cookies = f"{config.SESSION_COOKIE_NAME}={_account(GM_A)}; {table_api.SCREEN_COOKIE}={live}"
+    headers = {"cookie": cookies, **metadata}
     opened, reads = world.counting.opened, world.auth.reads
-    if path == IDENTITY:
-        answer = _get(path, grant=live, account=GM_A, headers=metadata)
-    elif path == SIGN_OUT:
-        answer = _post(path, grant=live, account=GM_A, headers=metadata)
-    else:
-        body = {"schema_version": 1, "campaign_id": campaign} if path == MINT else LEAVE_BODY
-        answer = _post(path, body, grant=live, account=GM_A, headers=metadata)
-    assert (answer.status_code, answer.json()) == (403, {"detail": dict(CROSS_SITE_DETAIL)})
-    assert (world.counting.opened, world.auth.reads) == (opened, reads), "no row read, no account read"
+    client = TestClient(local, base_url="https://testserver")
+    for method, target, body in cases.values():
+        answer = client.request(method, target, json=body, headers=headers)
+        assert (answer.status_code, answer.json()) == (403, {"detail": dict(CROSS_SITE_DETAIL)}), target
+        assert answer.headers.get_list("cache-control") == ["no-store"], target
+        assert answer.headers.get_list("cross-origin-resource-policy") == ["same-origin"], target
+        assert not _cookies(answer), target
+        assert "clear-site-data" not in answer.headers, target
+        assert (world.counting.opened, world.auth.reads) == (opened, reads), target
     assert world.lifecycle.resolve_screen(live, now=world.now[0]) is not None
 
 
