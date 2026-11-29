@@ -12,8 +12,6 @@ Run:
 
 from __future__ import annotations
 
-import base64
-import binascii
 import email.message
 import json
 import logging
@@ -23,7 +21,6 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from enum import Enum
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
@@ -43,6 +40,7 @@ from . import (
     body_limit,
     campaigns_api,
     card_executors,
+    conversation_history_api,
     conversations_api,
     cues_api,
     document_edits_api,
@@ -63,7 +61,7 @@ from . import (
     tool_invocations_api,
     usage_capture,
 )
-from .attachments import UnsupportedAttachmentError, cap_text, extract_text
+from .attachments import cap_text
 from .auth_store import AuthStore, EmailTaken, PostgresAuthStore, User
 from .db import Database, PoolSettings
 from .evidence import RetrievalStageError
@@ -74,7 +72,7 @@ from .hashing import (
     hash_password,
     verify_password,
 )
-from .history import AttachmentLimitReached, ConversationUnavailable, MessageStore, PostgresMessageStore
+from .history import ConversationUnavailable, MessageStore, PostgresMessageStore
 from .invites import InviteError
 from .jobs import JobRunner, PostgresJobQueue
 from .metrics import (
@@ -104,14 +102,10 @@ from .model_catalog import (
     public_model_id,
 )
 from .models import (
-    AttachmentResponse,
-    AttachmentsResponse,
-    AttachmentUploadRequest,
     AuthUser,
     ChatRequest,
     ChatResponse,
     LoginRequest,
-    MessagesResponse,
     RoutingInfo,
     SignupRequest,
     SuggestionsRoutingInfo,
@@ -135,7 +129,7 @@ from .table_sessions import TableSessions
 from .table_streams import TableStreams, build_table_streams
 from .timeline_store import PostgresTimelineStore, TimelineStore, new_entry_id
 from .usage_ledger import UsageDayReader
-from .workbench_api import check_same_origin, gm_session, install_workbench, reauth_failed, spend_write
+from .workbench_api import check_same_origin, gm_session, install_workbench, reauth_failed
 from .workbench_contracts import CHAT_TEXT_MAX_CHARS, CONTRACT_VERSION, ErrorCode, check_plain_text
 
 log = logging.getLogger(__name__)
@@ -975,95 +969,6 @@ def _fetch_attachment_context(
     return context, label
 
 
-class ConversationAccess(Enum):
-    """Outcome of `_authorize_conversation` — see there for the rules."""
-
-    OWNED = "owned"
-    #: Unowned AND empty. The caller is authorized, but MUST NOT go on to read
-    #: the conversation: it was only observed to be empty, and another user can
-    #: claim and write it in the gap before that read. Serve an empty result
-    #: built from nothing instead.
-    EMPTY = "empty"
-
-
-def _conversation_lookup(fn, *args):
-    """Run an ownership/content lookup, refusing a deleted parent and failing closed on outages.
-
-    **Fails CLOSED.** Reads and ownership checks run on separate connections, so
-    a transient failure (or a role that can't see `chat.conversations`) must
-    never be followed by a successful cross-user read.
-    """
-    try:
-        return fn(*args)
-    except ConversationUnavailable:
-        raise HTTPException(status_code=403, detail="not your conversation") from None
-    except Exception as exc:
-        log.warning("conversation authorization failed (error=%s)", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="authorization backend unavailable") from exc
-
-
-def _reject_foreign_conversation(
-    store: MessageStore | None, conversation_id: str, user_id: int,
-) -> None:
-    """403 if `conversation_id` demonstrably belongs to someone else — without
-    claiming anything.
-
-    This is the cheap precheck that lets a write endpoint refuse an obviously
-    foreign conversation before doing expensive work, while leaving the actual
-    claim for the moment just before persistence. It is deliberately NOT an
-    authorization decision on its own: passing it means "not known to be someone
-    else's", and only the atomic claim that follows settles ownership.
-    """
-    if store is None:
-        return
-    owner = _conversation_lookup(store.owner_of, conversation_id)
-    if owner is not None and owner != user_id:
-        raise HTTPException(status_code=403, detail="not your conversation")
-
-
-def _authorize_conversation(
-    store: MessageStore | None, conversation_id: str | None, user_id: int,
-    *, creating: bool,
-) -> ConversationAccess:
-    """Authorize this user for `conversation_id`, or raise (x5bz.2 D).
-
-    `creating=True` (writes) uses the store's **atomic** claim, which returns the
-    winning owner — one call that is both the check and the claim. That closes
-    the TOCTOU window where two users racing a fresh id could both pass a
-    separate pre-check.
-
-    `creating=False` (reads) claims only a conversation that **already has
-    content**. That closes the ownership table's cold-start hole — conversations
-    predating the table have no owner row, and "no owner ⇒ allow" would leave all
-    of that history readable by any authenticated caller — while refusing to mint
-    a row for an id with nothing in it, so a GET loop over random ids can't fill
-    `chat.conversations`.
-
-    An unowned, empty conversation returns `EMPTY` rather than authorizing a
-    read. "Empty" is a past-tense observation on its own connection: between the
-    probe and the endpoint's read, another user can claim the id and write to it,
-    and the read would then serve their content. The caller must answer from
-    `EMPTY` directly instead of reading.
-
-    Either way, the first authenticated user to touch a conversation with content
-    takes ownership (ids are unguessable `crypto.randomUUID()` values held only
-    by their owner), and everyone else is rejected from then on.
-    """
-    if store is None or conversation_id is None:
-        return ConversationAccess.OWNED
-    if creating:
-        owner = _conversation_lookup(store.claim_conversation, conversation_id, user_id)
-    else:
-        owner = _conversation_lookup(store.owner_of, conversation_id)
-        if owner is None:
-            if not _conversation_lookup(store.has_content, conversation_id):
-                return ConversationAccess.EMPTY
-            owner = _conversation_lookup(store.claim_conversation, conversation_id, user_id)
-    if owner is not None and owner != user_id:
-        raise HTTPException(status_code=403, detail="not your conversation")
-    return ConversationAccess.OWNED
-
-
 @app.get("/healthz")
 def healthz() -> dict[str, object]:
     # `migrations` (1kg.1.5) is a field of its own: `status` and `ready` are what
@@ -1323,7 +1228,7 @@ def chat(
     conversation_id = req.conversation_id or str(uuid4())
     # Ownership: one atomic claim-or-reject (403 if it's someone else's).
     # Before the try for the same reason (403, not 500).
-    _authorize_conversation(store, conversation_id, session.user_id, creating=True)
+    conversation_history_api.authorize_conversation(store, conversation_id, session.user_id, creating=True)
 
     # Model routing (b8o.2): validate the request, then atomically bind this
     # conversation's strategy before any provider call (D6). D1's "null
@@ -1571,122 +1476,9 @@ def record_ui_metrics(
     return {"accepted": len(batch.points)}
 
 
-@app.get("/conversations/{conversation_id}/messages", response_model=MessagesResponse)
-def conversation_messages(
-    conversation_id: str,
-    limit: int | None = None,
-    store: MessageStore | None = Depends(get_message_store),
-    session: SessionData = Depends(require_session),
-) -> MessagesResponse:
-    if store is None:
-        raise HTTPException(status_code=503, detail="message history unavailable")
-    access = _authorize_conversation(store, conversation_id, session.user_id, creating=False)
-    if access is ConversationAccess.EMPTY:
-        # Unowned and empty: answer from the authorization result, do NOT read.
-        # A second read could land after another user claimed and wrote the id.
-        return MessagesResponse(conversation_id=conversation_id, messages=[])
-    # config.HISTORY_LIMIT read at request time (not import) so env/test
-    # overrides of the knob take effect; client may ask for fewer, never more.
-    cap = config.HISTORY_LIMIT
-    effective = cap if limit is None else max(1, min(limit, cap))
-    try:
-        messages = store.recent(conversation_id, effective)
-    except _DB_ERRORS as exc:
-        log.warning("history read failed (error=%s)", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="message history unavailable") from exc
-    return MessagesResponse(conversation_id=conversation_id, messages=messages)
-
-
-async def _attachment_upload(
-    request: Request, session: SessionData = Depends(require_session),
-) -> AttachmentUploadRequest:
-    """Read the upload after authentication and the account write throttle.
-
-    FastAPI parses a declared body model before dependencies run. Read it here
-    so the body-limit middleware and authentication can reject it first.
-    Keep strict JSON validation and omit submitted input from errors.
-    """
-    check_same_origin(request)
-    spend_write(session.user_id)
-    raw = await request.body()
-    _require_json(request)
-    try:
-        return AttachmentUploadRequest.model_validate_json(raw)
-    except ValidationError as exc:
-        errors = exc.errors(include_url=False, include_context=False, include_input=False)
-    raise RequestValidationError([{**error, "loc": ("body", *error["loc"])} for error in errors])
-
-
-@app.post(
-    "/conversations/{conversation_id}/attachments", response_model=AttachmentResponse,
-    openapi_extra={"requestBody": {"required": True, "content": {
-        "application/json": {"schema": AttachmentUploadRequest.model_json_schema()}}}},
-)
-def upload_attachment(
-    conversation_id: str,
-    req: AttachmentUploadRequest = Depends(_attachment_upload),
-    store: MessageStore | None = Depends(get_message_store),
-    session: SessionData = Depends(require_session),
-) -> AttachmentResponse:
-    if store is None:
-        raise HTTPException(status_code=503, detail="attachments unavailable")
-    # Ownership is settled in two steps here, deliberately:
-    #   1. a precheck that only REJECTS a conversation already owned by someone
-    #      else, so a foreign id still 403s without any decoding work; then
-    #   2. validation; then
-    #   3. the atomic claim, immediately before persisting.
-    # Claiming up front instead would let a stream of rejected uploads (bad
-    # base64, oversized, unsupported type) mint an ownership row per request —
-    # unbounded writes to chat.conversations for input that never gets stored.
-    _reject_foreign_conversation(store, conversation_id, session.user_id)
-    try:
-        data = base64.b64decode(req.data, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="attachment data is not valid base64") from exc
-    if len(data) > config.ATTACHMENT_MAX_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"attachment exceeds the {config.ATTACHMENT_MAX_BYTES}-byte limit",
-        )
-    try:
-        text = extract_text(data, req.filename)
-    except UnsupportedAttachmentError as exc:
-        raise HTTPException(status_code=415, detail=str(exc)) from exc
-    # Payload is good — now take ownership atomically. The claim (not the
-    # precheck above) is the authorization decision: it settles the race between
-    # two users reaching a fresh id at once.
-    _authorize_conversation(store, conversation_id, session.user_id, creating=True)
-    try:
-        stored = store.append_attachment(conversation_id, req.filename, req.content_type, text)
-    except ConversationUnavailable:
-        raise HTTPException(status_code=403, detail="not your conversation") from None
-    except AttachmentLimitReached as exc:
-        raise HTTPException(status_code=409, detail="this conversation has reached its attachment limit") from exc
-    except _DB_ERRORS as exc:
-        log.warning("attachment write failed (error=%s)", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="attachment storage unavailable") from exc
-    return AttachmentResponse(conversation_id=conversation_id, attachment=stored.summary())
-
-
-@app.get("/conversations/{conversation_id}/attachments", response_model=AttachmentsResponse)
-def conversation_attachments(
-    conversation_id: str,
-    store: MessageStore | None = Depends(get_message_store),
-    session: SessionData = Depends(require_session),
-) -> AttachmentsResponse:
-    if store is None:
-        raise HTTPException(status_code=503, detail="attachments unavailable")
-    access = _authorize_conversation(store, conversation_id, session.user_id, creating=False)
-    if access is ConversationAccess.EMPTY:
-        # See conversation_messages: answer from the authorization result rather
-        # than re-reading an id that another user may have claimed since.
-        return AttachmentsResponse(conversation_id=conversation_id, attachments=[])
-    try:
-        summaries = store.attachment_summaries(conversation_id)
-    except _DB_ERRORS as exc:
-        log.warning("attachment read failed (error=%s)", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="attachments unavailable") from exc
-    return AttachmentsResponse(conversation_id=conversation_id, attachments=summaries)
+app.include_router(conversation_history_api.build_router(
+    require_session, get_message_store, require_json=_require_json, db_errors=_DB_ERRORS,
+))
 
 
 @app.post("/auth/signup", response_model=AuthUser)
