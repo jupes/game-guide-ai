@@ -14,7 +14,7 @@ function fixture(name: string): string {
   return value
 }
 
-test('the release image enforces CSP through a signed mobile table flow', async ({ page, request }, info) => {
+test('the release image enforces CSP through a signed mobile table flow', async ({ page, request }) => {
   const origin = fixture('ORIGIN')
   const campaign = fixture('CAMPAIGN')
   const replacement = fixture('REPLACEMENT')
@@ -50,7 +50,7 @@ test('the release image enforces CSP through a signed mobile table flow', async 
   })
   const violations = () => page.evaluate(() => window.releasePolicyViolations)
   const streamOpened = page.waitForResponse(response =>
-    new URL(response.url()).pathname === '/table/stream' && response.ok())
+    new URL(response.url()).pathname === '/table/stream' && response.status() === 200)
   await page.goto(origin + tablePath)
   await streamOpened
   const initial = page.getByRole('heading', { name: fixture('INITIAL_TITLE'), exact: true })
@@ -60,13 +60,14 @@ test('the release image enforces CSP through a signed mobile table flow', async 
   const sound = page.getByRole('region', { name: 'Table sound' })
   await expect(sound.getByText('Your GM is playing something')).toBeVisible()
   const asset = page.waitForResponse(response =>
-    new URL(response.url()).pathname.startsWith('/table/assets/') && response.ok())
+    new URL(response.url()).pathname.startsWith('/table/assets/')
+    && (response.status() === 200 || response.status() === 206))
   const listening = page.waitForResponse(response =>
-    new URL(response.url()).pathname === '/table/presence' && response.ok()
+    new URL(response.url()).pathname === '/table/presence' && response.status() === 204
     && response.request().method() === 'POST' && response.request().postDataJSON()?.state === 'listening')
   await sound.getByRole('button', { name: 'Tap to enable sound' }).tap()
   const cue = await asset
-  expect(cue.headers()['content-type']).toBe('audio/mpeg')
+  expect(await cue.headerValue('content-type')).toBe('audio/mpeg')
   await listening
   await expect(sound.getByRole('button', { name: 'Mute', exact: true })).toBeVisible()
 
@@ -86,13 +87,13 @@ test('the release image enforces CSP through a signed mobile table flow', async 
   const next = page.getByRole('heading', { name: fixture('REPLACEMENT_TITLE'), exact: true })
   await expect(next).toBeVisible()
   await expect(initial).toBeHidden()
-  await page.screenshot({ path: info.outputPath('live-release-table.png'), scale: 'css', animations: 'disabled' })
 
   const stopped = await request.post(campaignUrl + '/reveals/stop', {
     headers: ownerHeaders, data: { ...command(), scope: 'document', document_id: replacement },
   })
   expect(stopped.status()).toBe(200)
   await expect(next).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Leave table' })).toBeVisible()
   expect(await violations()).toEqual([])
 
   // Prove the listener sees a violation once the ordinary flow is finished.
