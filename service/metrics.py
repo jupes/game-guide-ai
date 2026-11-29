@@ -154,6 +154,12 @@ _CATALOG = {
         "required_labels": frozenset(),
         "categories": frozenset(get_args(AudioCommandAction)),
     },
+    "service.workbench.audio_listener_count": {
+        "kind": "numeric",
+        "unit": "count",
+        "labels": frozenset(),
+        "required_labels": frozenset(),
+    },
     "service.workbench.media_egress_bytes": {
         "kind": "numeric",
         "unit": "bytes",
