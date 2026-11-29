@@ -124,6 +124,29 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
   const { user } = useCurrentUser()
   const { theme, toggleTheme } = useTheme()
   const channelsRef = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    const strip = channelsRef.current
+    const selected = strip?.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (!strip || !selected) return
+
+    // A channel can change from the drawer or a deep link without giving its
+    // header chip focus. Scroll only this strip so the workspace stays put.
+    const showSelected = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return
+      const { left, right } = strip.getBoundingClientRect()
+      const chip = selected.getBoundingClientRect()
+      if (chip.left < left) strip.scrollLeft += Math.floor(chip.left - left)
+      else if (chip.right > right) strip.scrollLeft += Math.ceil(chip.right - right)
+    }
+    showSelected()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(showSelected)
+    observer.observe(strip)
+    // Font loading and chip widths can shift the selected chip within the strip.
+    for (const chip of strip.children) observer.observe(chip)
+    return () => observer.disconnect()
+  }, [mode, user.role])
+
   // A header Stop can be tapped above the image, but its keyboard stays in the viewer, including
   // after an unacknowledged Stop. In the normal workspace the selected channel is the fallback.
   const afterLiveControl = React.useCallback((): void => {
