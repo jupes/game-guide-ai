@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
 import { DocumentHistoryPageSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type FieldPatchRequest, type TableSession, type ToolInvocationRequest } from '../src/gm/contracts'
-import { cardResult, documentResult, toolInvocation } from '../src/gm/laneFixtures'
+import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
 
 const THREAD = 'cnv_e2eWorkbenchThread00000001'
 const ENTRY = 'entry_e2eWorkbenchTool00000001'
@@ -130,6 +130,47 @@ test('a phone keeps the GM draft, runs from Send, and restores the result after 
   await expect(page.getByRole('heading', { name: DOCUMENT_TITLE })).toBeVisible()
   expect(calls).toHaveLength(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('a hydrated Rules card exposes its numbered sources by touch and keyboard on a phone', async ({ page }) => {
+  await prepWorkbench(page)
+  const invocation = toolInvocation({
+    tool_id: 'rules', status: 'done', result: cardResult({ tool_id: 'rules', card: TOOL_CARD_FIXTURES.rules }),
+  })
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null,
+    items: [{ schema_version: 1, entry_kind: 'tool', entry_id: ENTRY, created_at: invocation.created_at,
+      brief: 'Look up cover', invocation }],
+  } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.goto(WORKSPACE)
+  const details = page.locator('.tool-card details').filter({ hasText: '2 sources' })
+  const summary = details.locator('summary')
+  const references = details.locator('li .source-ref')
+  await expect(summary).toHaveText('2 sources')
+  await expect(references.first()).toBeHidden()
+
+  for (const opened of [false, true]) {
+    const box = await summary.boundingBox()
+    if (!box) throw new Error('The Sources disclosure is outside the layout')
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    await summary.tap({ position: opened ? { x: box.width - 2, y: 2 } : { x: 2, y: box.height - 2 } })
+    if (opened) {
+      await expect(references.first()).toBeHidden()
+    } else {
+      await expect(references.first()).toBeVisible()
+      await expect(references).toHaveText([/^\[2\] Half cover/, /^\[4\] Attacks/])
+    }
+  }
+
+  await summary.press('Enter')
+  await expect(references.first()).toBeVisible()
+  await expect(summary).toBeFocused()
+  await expect(summary).toHaveCSS('outline-style', 'solid')
+  await summary.press('Space')
+  await expect(references.first()).toBeHidden()
+  await expect(summary).toBeFocused()
 })
 
 test('a hydrated monster card saves without replacing the canvas and opens on a second press', async ({ page }) => {

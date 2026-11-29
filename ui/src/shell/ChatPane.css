@@ -191,6 +191,16 @@
   margin-left: 56px;
 }
 
+.chat-pane__sources summary {
+  padding-inline: var(--aether-space-2);
+}
+
+/* The unpadded citation card clips at its rounded border. */
+.chat-pane__sources summary:focus-visible {
+  border-radius: var(--aether-radius-card);
+  outline-offset: -3px;
+}
+
 .chat-pane__toolbar {
   display: flex;
   justify-content: flex-end;

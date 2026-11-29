@@ -1,11 +1,12 @@
 import type { Source } from '../api'
+import './SourceList.css'
 
 /** Collapsible citations — collapsed by default with a count badge. */
 export function SourceList({ sources, numbers }: { sources: readonly Source[]; numbers?: readonly number[] }) {
   if (sources.length === 0) return null
   return (
     <details className="sources">
-      <summary>
+      <summary className="aether-focus-ring">
         {sources.length} source{sources.length === 1 ? '' : 's'}
       </summary>
       <ul>
