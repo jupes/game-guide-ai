@@ -197,6 +197,19 @@ afterEach(() => {
 })
 
 describe('conversation deletion', () => {
+  it('keeps the selected local conversation when an HTTP 200 is not a deletion acknowledgement', async () => {
+    const local = new MemoryConversationStore()
+    const { id } = local.create('sage', 'Local ferry notes')
+    const { server } = await mount({
+      local, route: call => call.method === 'DELETE' ? { status: 200 } : defaultRoute(call),
+    })
+    act(() => live.nav.setConversationId(id))
+    expect(await run(() => live.c.deleteOwnedConversation(id))).toBe(false)
+    expect(server.lines()).toContain(`DELETE /conversations/${id}`)
+    expect(live.nav.conversationId).toBe(id)
+    expect(local.get(id)?.title).toBe('Local ferry notes')
+  })
+
   it.each([204, 401])('ignores a late %s after the account changes', async status => {
     const local = new MemoryConversationStore()
     const { id } = local.create('sage', 'Local ferry notes')
