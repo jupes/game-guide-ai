@@ -46,6 +46,7 @@ from service.campaign_store import InMemoryCampaignStore, MissingParent, Postgre
 from service.campaign_summary_store import InMemoryCampaignSummaryStore, PostgresCampaignSummaryStore
 from service.campaigns_api import (
     CampaignStores,
+    add_seat,
     archive,
     archive_step_one,
     archive_step_two,
@@ -61,7 +62,7 @@ from service.history import InMemoryMessageStore
 from service.jobs import InMemoryJobQueue, PostgresJobQueue
 from service.participant_store import InMemoryParticipantStore, PostgresParticipantStore
 from service.policy import EligReason, PolicyFacts, eligible_for_audience
-from service.reconciliation import enqueue_reconciliation, reconcile
+from service.reconciliation import RECONCILE_KIND, enqueue_reconciliation, reconcile
 from service.reveal_scope import (
     DocumentCopies,
     EndReason,
@@ -105,13 +106,14 @@ from service.reveals import (
     slot_clear_for,
 )
 from service.seat_offer_store import InMemorySeatOfferStore, PostgresSeatOfferStore
+from service.table_reads import TableReads
 from service.table_session_store import (
     InMemoryTableSessionStore,
     PostgresTableSessionStore,
     TableSession,
     no_slots,
 )
-from service.table_sessions import TableSessions
+from service.table_sessions import EXPIRE_KIND, TableSessions
 from service.workbench_contracts import Author, DocumentTypeId
 
 QUICK = CampaignLockSettings(lock_timeout_s=1, transaction_timeout_s=5)
@@ -2433,6 +2435,86 @@ def _session_row(w: World, session: str) -> TableSession:
 
 
 # ── T-B13: the audit rows ────────────────────────────────────────────────────
+
+
+@needs_db
+def test_reveal_and_revocation_keep_private_text_out_of_committed_observability(
+    pgs: Served, dsn: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T-12 reads raw persisted audit and outbox rows after the real service writes."""
+    caplog.set_level(logging.DEBUG)
+    w = pgs.w
+    campaign_name = "Canary Saltglass Campaign"
+    seat_alias = "Canary Rookwater Seat"
+    first_title = "Canary Lantern Chart"
+    revised_title = "Canary Moonlit Chart"
+    private_voice = "Canary silver whisper"
+    player = w.players[0]
+    with w.db.transaction() as unit:
+        campaign = w.campaigns.create(unit, owner_id=w.owner, name=campaign_name).id
+    seat = add_seat(pgs.db, pgs.stores, campaign_id=campaign, owner_id=w.owner, alias=seat_alias, now=_now())
+    assert seat.alias == seat_alias
+    with w.db.transaction() as unit:
+        w.participants.offer(unit, campaign, seat.id, user_id=player)
+        w.participants.accept(unit, campaign, seat.id, user_id=player)
+    confirm_seat(pgs.db, pgs.stores, campaign_id=campaign, participant_id=seat.id, owner_id=w.owner, now=_now())
+    session = pgs.lifecycle.start(w.owner, campaign, command_id=_command(), now=_now()).session
+    document = _doc_of(w, campaign, DocumentTypeId.NPC, dict(AN_NPC, name=first_title, voice=private_voice))
+    audience = ParticipantsAudience(frozenset({seat.id}))
+    table = TableReads(w.db, w.reveals, w.documents)
+
+    _confirm(pgs, campaign, session.id, document, audience)
+    initial = table.snapshot(campaign, account_id=player, now=_now())
+    assert initial is not None and first_title in initial.model_dump_json()
+
+    _edit(w, campaign, document, {"name": revised_title})
+    with w.db.transaction() as unit:
+        pinned = w.documents.seal(unit, campaign, document)
+        assert pinned is not None and pinned.version.number == 2
+        assert pinned.data["voice"] == private_voice
+    _confirm(pgs, campaign, session.id, document, audience, version=2)
+    updated = table.snapshot(campaign, account_id=player, now=_now())
+    assert updated is not None and revised_title in updated.model_dump_json()
+    assert private_voice not in updated.model_dump_json()
+
+    assert _stop(pgs, campaign, StopDocument(document)) is not None
+    stopped = table.snapshot(campaign, account_id=player, now=_now())
+    assert stopped is not None and revised_title not in stopped.model_dump_json()
+    assert remove_seat(
+        pgs.db, pgs.stores, pgs.jobs, campaign_id=campaign, participant_id=seat.id, owner_id=w.owner, now=_now(),
+    ) is not None
+    assert table.snapshot(campaign, account_id=player, now=_now()) is None
+    pgs.lifecycle.end(w.owner, campaign, session.id, now=_now())
+
+    # Read all rows in this disposable database, including their raw columns.
+    # A store reader could discard a newly leaked field during deserialization.
+    with connect(dsn) as conn:
+        audit = conn.execute("SELECT e.action, to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall()
+        jobs = conn.execute("SELECT j.kind, j.payload, to_jsonb(j)::text FROM app.jobs j ORDER BY j.id").fetchall()
+    assert [action for action, _ in audit] == [
+        AuditAction.PARTICIPANT_ADDED,
+        AuditAction.SEAT_CONFIRMED,
+        AuditAction.SESSION_STARTED,
+        AuditAction.REVEAL_DISPLAYED,
+        AuditAction.REVEAL_UPDATED,
+        AuditAction.REVEAL_STOPPED,
+        AuditAction.PARTICIPANT_REMOVED,
+        AuditAction.SESSION_ENDED,
+    ]
+    assert [(kind, payload) for kind, payload, _ in jobs] == [
+        (EXPIRE_KIND, {"session_id": session.id, "campaign_id": campaign}),
+        (RECONCILE_KIND, {"campaign_id": campaign}),
+        (RECONCILE_KIND, {"campaign_id": campaign}),
+    ]
+    canaries = (campaign_name, seat_alias, first_title, revised_title, private_voice)
+    sinks = {
+        "audit": [raw for _, raw in audit],
+        "outbox": [raw for _, _, raw in jobs],
+        "logs": [caplog.text, *(repr(record.args) for record in caplog.records)],
+    }
+    for name, records in sinks.items():
+        for canary in canaries:
+            assert all(canary.casefold() not in row.casefold() for row in records), (name, canary)
 
 
 def test_the_confirm_audit_rows(served: Served) -> None:

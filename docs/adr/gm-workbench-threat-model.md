@@ -476,6 +476,12 @@ shared screen across two listeners. The private recipient sees the original reve
 updated version, the private Stop, and seat revocation. Existing and fresh observers receive
 the same opening data, public Stop, and End bytes after another seat is confirmed.
 
+For T-12, the [PostgreSQL reveal suite](../../tests/test_reveal_db.py) runs a
+seat confirmation, private reveal and update, Stop, removal, and session End.
+It proves the canaries exist in the authorized state and checks raw committed
+audit and outbox rows, along with captured logs, for campaign names, aliases,
+and document text.
+
 ## 10. Risks that remain
 
 Stated plainly, so that accepting them is a decision and not an accident.
