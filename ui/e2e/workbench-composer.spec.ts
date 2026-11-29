@@ -132,7 +132,7 @@ test('a phone keeps the GM draft, runs from Send, and restores the result after 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('a hydrated Rules card exposes its numbered sources by touch and keyboard on a phone', async ({ page }) => {
+async function prepRulesCard(page: Page): Promise<void> {
   await prepWorkbench(page)
   const invocation = toolInvocation({
     tool_id: 'rules', status: 'done', result: cardResult({ tool_id: 'rules', card: TOOL_CARD_FIXTURES.rules }),
@@ -144,6 +144,10 @@ test('a hydrated Rules card exposes its numbered sources by touch and keyboard o
   } }))
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
     (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+}
+
+test('a hydrated Rules card exposes its numbered sources by touch and keyboard on a phone', async ({ page }) => {
+  await prepRulesCard(page)
   await page.goto(WORKSPACE)
   const details = page.locator('.tool-card details').filter({ hasText: '2 sources' })
   const summary = details.locator('summary')
@@ -171,6 +175,45 @@ test('a hydrated Rules card exposes its numbered sources by touch and keyboard o
   await summary.press('Space')
   await expect(references.first()).toBeHidden()
   await expect(summary).toBeFocused()
+})
+
+test('a hydrated Rules card copies its text and offers a fallback after a clipboard denial', async ({ page }) => {
+  await prepRulesCard(page)
+  const copies: string[] = []
+  await page.exposeFunction('recordCardCopy', (text: string) => { copies.push(text) })
+  await page.addInitScript(() => {
+    let allowed = true
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText(text: string): Promise<void> {
+          if (!allowed) return Promise.reject(new DOMException('Clipboard denied', 'NotAllowedError'))
+          allowed = false
+          const scope: Window & { recordCardCopy?: (text: string) => Promise<void> } = window
+          return scope.recordCardCopy!(text)
+        },
+      },
+    })
+  })
+  await page.goto(WORKSPACE)
+  const copy = page.getByRole('button', { name: 'Copy rules card' })
+  const card = page.getByRole('group', { name: 'Rules', exact: true })
+  const selection = card.getByRole('textbox', { name: 'Card text' })
+  await expect(copy).toBeVisible()
+  expect((await copy.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await copy.tap()
+  await expect(card.getByText('Card copied.', { exact: true })).toBeVisible()
+  await expect(page.locator('.assistant-lane').getByRole('status')).toHaveText('Card copied.')
+  expect(copies).toEqual([
+    'Using cover\n\nTake half cover [2].\nCheck the attack [4].\n\n[2] Half cover — Core Rules, p.34\n[4] Attacks — Core Rules, p.37',
+  ])
+
+  await copy.press('Enter')
+  await expect(selection).toBeFocused()
+  await expect(selection).toHaveValue(copies[0])
+  await expect(card.getByText('Select the card text and copy it.', { exact: true })).toBeVisible()
+  await expect(page.locator('.assistant-lane').getByRole('status')).toHaveText('Select the card text and copy it.')
+  expect(await selection.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd]))
+    .toEqual([0, copies[0].length])
 })
 
 test('a hydrated monster card saves without replacing the canvas and opens on a second press', async ({ page }) => {

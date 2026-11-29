@@ -141,17 +141,18 @@ function ResultBody({
   result,
   onOpenDocument,
   campaignId,
-  mediaScope, entryId,
+  mediaScope, entryId, announceCardCopy,
 }: {
   result: ToolResult
   onOpenDocument: (link: DocumentLink) => void
   campaignId?: string
   mediaScope?: ImageCardScope
   entryId: string | null
+  announceCardCopy: (message: string) => void
 }): React.JSX.Element {
   switch (result.result_kind) {
     case 'card':
-      return <ToolCardBody card={result.card} />
+      return <ToolCardBody card={result.card} announce={announceCardCopy} />
     case 'document':
       return documentLinkMeta(result.document) === null
         ? <p className="assistant-lane__placeholder">{LANE_COPY.newerVersion}</p>
@@ -194,6 +195,9 @@ export function AssistantLane({
   const stillWorking = useStillWorking(waitingFor, timer)
 
   const view = normaliseLane(invocation, { hydrated, lost, stillWorking, availability, sourceEntryId })
+  const [cardAnnouncement, setCardAnnouncement] = React.useState<{
+    invocation: string; attempt: number; message: string; serial: number
+  } | null>(null)
 
   const rootRef = React.useRef<HTMLDivElement>(null)
   const headingRef = React.useRef<HTMLDivElement>(null)
@@ -235,7 +239,18 @@ export function AssistantLane({
   const waiting = view.state === 'working' || view.state === 'checking'
   // `done` announces without showing; every other state shows what it announces.
   const visibleStatus = statusText(view)
-  const announcement = view.state === 'done' ? view.announcement : visibleStatus
+  const copy = view.state === 'done' && cardAnnouncement?.invocation === invocation?.invocation_id
+    && cardAnnouncement?.attempt === invocation?.attempt ? cardAnnouncement : null
+  const announcement = view.state === 'done' ? copy?.message ?? view.announcement : visibleStatus
+
+  function announceCardCopy(message: string) {
+    if (invocation !== null) {
+      setCardAnnouncement(current => ({
+        invocation: invocation.invocation_id, attempt: invocation.attempt,
+        message, serial: (current?.serial ?? 0) + 1,
+      }))
+    }
+  }
 
   return (
     <div
@@ -290,7 +305,7 @@ export function AssistantLane({
         <span role="status" aria-live="polite" className="assistant-lane__status">
           {announcement !== null
             && (visibleStatus === null
-              ? <span className="assistant-lane__sr-only">{announcement}</span>
+              ? <span className="assistant-lane__sr-only" key={copy?.serial}>{announcement}</span>
               : <span className="assistant-lane__status-text">{announcement}</span>)}
         </span>
       </div>
@@ -304,7 +319,8 @@ export function AssistantLane({
       {view.state === 'done' && (
         <div className="assistant-lane__body">
           {view.result.prose.trim() !== '' && <AssistantText source={view.result.prose} />}
-          <ResultBody result={view.result} onOpenDocument={onOpenDocument} campaignId={campaignId} mediaScope={mediaScope} entryId={sourceEntryId} />
+          <ResultBody result={view.result} onOpenDocument={onOpenDocument} campaignId={campaignId}
+            mediaScope={mediaScope} entryId={sourceEntryId} announceCardCopy={announceCardCopy} />
           {view.result.result_kind === 'card' && view.result.card.card_kind === 'stat_block'
             && campaignId !== undefined && sourceEntryId !== null && bestiary !== undefined && (
             <BestiaryPromotion

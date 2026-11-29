@@ -20,3 +20,25 @@
 .tool-card .sources {
   margin-block-start: var(--aether-space-2);
 }
+
+.tool-card__copy {
+  margin-block-start: var(--aether-space-2);
+}
+
+.tool-card__copy-feedback {
+  font-family: var(--aether-font-ui);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.tool-card__copy-text {
+  display: block;
+  inline-size: 100%;
+  margin-block-start: var(--aether-space-2);
+  padding: var(--aether-space-2);
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--aether-radius-field);
+  font: inherit;
+  color: var(--md-sys-color-on-surface);
+  background: var(--md-sys-color-surface);
+  resize: vertical;
+}
