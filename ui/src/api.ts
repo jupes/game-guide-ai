@@ -8,6 +8,7 @@
 
 import { z, type ZodType } from 'zod'
 import { isJsonResponse, isSignedOutResponse } from './authResponse'
+import { readResponsePreferences } from './responsePreferences'
 import {
   ChatResponseSchema,
   MessagesResponseSchema,
@@ -404,6 +405,7 @@ export async function postChat(
       body: JSON.stringify({
         prompt, mode, conversation_id: conversationId ?? null,
         model_preference: modelPreference,
+        preferences: readResponsePreferences(),
       }),
     })
   } catch {

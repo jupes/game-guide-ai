@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { postChat, signup, login, logout, getMe } from './api'
 import type { ChatResponse } from './api'
+import { DEFAULT_RESPONSE_PREFERENCES, RESPONSE_PREFERENCES_KEY } from './responsePreferences'
 
 const GROUNDED: ChatResponse = {
   answer: 'A basilisk petrifies with its gaze [1].',
@@ -176,7 +177,31 @@ describe('postChat', () => {
       mode: 'sage',
       conversation_id: null,
       model_preference: 'auto',
+      preferences: DEFAULT_RESPONSE_PREFERENCES,
     })
+  })
+
+  it('sends the latest bounded browser preferences and omits arbitrary stored text', async () => {
+    let captured = ''
+    const spy: typeof fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      captured = String(init?.body)
+      return new Response(JSON.stringify(GROUNDED), { status: 200 })
+    }) as typeof fetch
+    localStorage.setItem(RESPONSE_PREFERENCES_KEY, JSON.stringify({
+      verbosity: 'detailed',
+      rules_citations: 'citation_forward',
+      tone: 'unknown-private-value',
+      instruction: 'should never become part of the request',
+    }))
+    try {
+      await postChat('Q', 'rules', null, spy)
+      expect(JSON.parse(captured).preferences).toEqual({
+        ...DEFAULT_RESPONSE_PREFERENCES, verbosity: 'detailed', rules_citations: 'citation_forward',
+      })
+      expect(captured).not.toMatch(/unknown-private-value|instruction/)
+    } finally {
+      localStorage.removeItem(RESPONSE_PREFERENCES_KEY)
+    }
   })
 
   it('sends an explicit modelPreference as model_preference in the request body', async () => {

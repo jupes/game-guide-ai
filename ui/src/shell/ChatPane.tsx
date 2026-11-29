@@ -19,6 +19,7 @@ import { SuggestionCards } from '../components/SuggestionCards'
 import { Markdown } from '../components/Markdown'
 import { CHAT_TEXT_MAX_CHARS, CONTRACT_VERSION, codePointLength, type DocumentLink } from '../gm/contracts'
 import { useChat } from '../useChat'
+import { preferredStatBlockDensity } from '../responsePreferences'
 import { exportChat } from '../exportChat'
 import { toSpellCardProps, toStatBlockCardProps } from '../gm/adapters'
 import { GmThread, type GmThreadProps } from '../gm/GmThread'
@@ -1025,7 +1026,10 @@ function ChatPaneBody({
                     <SpellCard {...toSpellCardProps(exchange.response.spell_content)} density="default" />
                   )}
                   {exchange.response.stat_block && (
-                    <StatBlockCard {...toStatBlockCardProps(exchange.response.stat_block)} density="default" />
+                    <StatBlockCard
+                      {...toStatBlockCardProps(exchange.response.stat_block)}
+                      density={preferredStatBlockDensity('default')}
+                    />
                   )}
 
                   {/* Dice roll — parse answer for dice notation */}
