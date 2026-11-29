@@ -18,19 +18,21 @@ function section(document: Document, label: string, projection: TableProjection)
   const heading = document.createElement('h2')
   heading.textContent = label
   article.append(heading)
+  const name = projection.fields.find(field => field.key === 'name')?.value
+  const hasTitle = typeof name === 'string' && name.length > 0
+  if (hasTitle) {
+    const title = document.createElement('h3')
+    title.textContent = name
+    article.append(title)
+  }
   for (const { key, value } of projection.fields) {
+    if (key === 'name') continue
     const text = fieldText(value)
     if (text === '') continue
-    if (key === 'name') {
-      const name = document.createElement('h3')
-      name.textContent = text
-      article.append(name)
-      continue
-    }
     const title = labelFor(type, key)
     if (title === undefined) continue
     const field = document.createElement('section')
-    const fieldHeading = document.createElement('h3')
+    const fieldHeading = document.createElement(hasTitle ? 'h4' : 'h3')
     fieldHeading.textContent = title
     const body = document.createElement('p')
     body.textContent = text
