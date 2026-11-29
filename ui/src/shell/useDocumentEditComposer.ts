@@ -135,12 +135,14 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
   }
 
   async function retry(turn: Extract<GmTurn, { kind: 'edit' }>): Promise<string | null> {
-    if (scope === null || conversationId === null || session.current?.visit !== visit || preparingRef.current) return null
+    if (scope === null || conversationId === null || session.current?.visit !== visit) return null
     const { invocation, document, instruction, scope: editScope } = turn
     const id = invocation.invocation_id
     const previous = assistantRuns.get(id)
-    if ([...assistantRuns.values()].some(({ invocation: held }) =>
-      held.document_id === invocation.document_id && held.status === 'working')) return null
+    if (preparingRef.current || [...assistantRuns.values()].some(({ invocation: held }) =>
+      held.document_id === invocation.document_id && held.status === 'working')) {
+      return 'Wait for the current assistant edit to finish.'
+    }
     const stillCurrent = () => isCurrentScope(scope.key) && session.current?.visit === visit
     preparingRef.current = true
     try {

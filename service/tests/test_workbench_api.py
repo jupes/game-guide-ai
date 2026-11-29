@@ -1034,6 +1034,7 @@ EXPECTED_WORKBENCH_ROUTES = {
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/edits"),
     ("GET", "/campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}/cancel"),
+    ("POST", "/campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}/retry"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/delete"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/link/{participant_id}"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/unlink"),
