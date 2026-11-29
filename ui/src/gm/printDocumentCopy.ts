@@ -1,6 +1,5 @@
+import { PRIVATE_DOCUMENT_WARNING } from './documentExport'
 import printStyles from './printDocumentCopy.css?inline'
-
-const PRIVATE_WARNING = 'GM ONLY — contains secrets'
 
 /** The supplied node is the rendered export artifact. The workspace is never copied into the print document. */
 export function printDocumentCopy(markdown: HTMLElement, gmOnly: boolean): boolean {
@@ -36,10 +35,10 @@ export function printDocumentCopy(markdown: HTMLElement, gmOnly: boolean): boole
       // The on-screen warning is already in the artifact. A repeating table header
       // carries it on each paper page, including pages containing only part of a field.
       const first = copy.firstElementChild
-      if (first?.matches('p') && first.textContent === PRIVATE_WARNING) first.remove()
+      if (first?.matches('p') && first.textContent === PRIVATE_DOCUMENT_WARNING) first.remove()
       const pages = target.createElement('table')
       pages.setAttribute('role', 'presentation')
-      pages.createTHead().insertRow().insertCell().textContent = PRIVATE_WARNING
+      pages.createTHead().insertRow().insertCell().textContent = PRIVATE_DOCUMENT_WARNING
       pages.createTBody().insertRow().insertCell().append(content)
       target.body.append(pages)
     } else {

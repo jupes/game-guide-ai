@@ -491,7 +491,7 @@ test('a phone prints the pinned handout in a dedicated view and labels a private
   await expect(dialog.getByRole('alert')).toContainText('The print view could not open.')
   await expect(preview).toContainText(printedText)
   const playerWindow = page.waitForEvent('popup')
-  await dialog.getByRole('button', { name: 'Try again', exact: true }).tap()
+  await dialog.getByRole('button', { name: 'Try again', exact: true }).press('Enter')
   const players = await playerWindow
   await expect(players).toHaveTitle('A posted notice')
   await expect(players.locator('html')).toHaveAttribute('data-print-invoked', 'true')
