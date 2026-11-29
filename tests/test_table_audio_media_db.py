@@ -1,4 +1,4 @@
-"""The public byte route reauthorizes a live slot on every Range and during long reads."""
+"""Signed HTTP table snapshots and reauthorized byte ranges from real PostgreSQL."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -9,7 +9,8 @@ import pytest
 from _pg import connect, needs_db
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from test_reveal_db import _campaign, _command, _pg_world, _seat, _serve, _session
+from test_migrations_db import _asset_row, _insert_asset
+from test_reveal_db import _campaign, _command, _confirm, _doc_of, _entry, _pg_world, _seat, _serve, _session, _stop
 from test_reveal_db import dsn as dsn
 from test_table_stream_reads_db import _ready_ambience
 
@@ -18,15 +19,19 @@ from service import account_session, cue_playback, media_serving, ratelimit, tab
 from service import app as appmod
 from service.auth_store import PostgresAuthStore
 from service.campaign_store import pg
+from service.campaigns_api import confirm_seat
 from service.db import Database, PoolSettings
 from service.media_objects import CHUNK_BYTES, InMemoryObjectStore, MediaSettings
+from service.reveal_scope import ParticipantsAudience
+from service.reveals import StopDocument
 from service.session import SessionData, encode_session
 from service.table_admission import TableAdmission
 from service.table_audio_media import TableAudioMedia
 from service.table_reads import TableReads
 from service.table_streams import TableStreams
+from service.tests.canary import Audience, CanarySet, CanaryWorld, LeakCapture
 from service.workbench_api import INACTIVE_DETAIL, install_workbench
-from service.workbench_contracts import CuePlayRequest, CueStopRequest
+from service.workbench_contracts import CuePlayRequest, CueStopRequest, DocumentTypeId
 
 pytestmark = [needs_db, pytest.mark.real_auth]
 
@@ -320,3 +325,94 @@ def test_live_byte_response_stops_after_a_chunk_recheck(dsn, change):
         assert await read() is None
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("document_type", list(DocumentTypeId))
+def test_signed_snapshots_keep_each_document_inside_its_mask(
+    leak_capture: LeakCapture, canary_world: CanaryWorld, dsn: str,
+    monkeypatch: pytest.MonkeyPatch, document_type: DocumentTypeId,
+) -> None:
+    """T-1 and T-23 through signed table reads, with a canary in every text field."""
+    world = _pg_world(dsn, fill=True)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (world.owner,))
+    served = _serve(world)
+    campaign = _campaign(world)
+    session = _session(world, campaign)
+    target, other, outsider = world.players[:3]
+    target_seat = _seat(world, campaign, "accepted", target)
+    _seat(world, campaign, "confirmed", other)
+    with world.db.transaction() as unit:
+        _, secret = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+
+    private = canary_world.document(document_type)
+    data = dict(private.data)
+    portrait = data.get("portrait")
+    if isinstance(portrait, dict):
+        image = _asset_row("image", "ready", campaign_id=campaign)
+        with connect(dsn) as conn:
+            _insert_asset(conn, image)
+        data["portrait"] = {**portrait, "asset_id": image["id"]}
+
+    public = canary_world.document(DocumentTypeId.NPC)
+    shared_id = _doc_of(world, campaign, public.doc_type, {"name": public.data["name"]})
+    private_id = _doc_of(world, campaign, private.doc_type, data)
+    audience = ParticipantsAudience(frozenset({target_seat}))
+    _confirm(served, campaign, session.id, shared_id, mask=("name",))
+    held = _confirm(served, campaign, session.id, private_id, audience, mask=("qualifier",))
+    assert _entry(held.picture, target_seat).live.held
+    public_name = public.field("name")
+    private_qualifier = private.field("qualifier")
+    private_name = private.field("name")
+    assert public_name and private_qualifier and private_name
+
+    # Each database fixture reuses account IDs and the TestClient source address.
+    monkeypatch.setattr(ratelimit, "source_limiter", ratelimit.SlidingWindowLimiter(
+        config.AUTH_RATE_LIMIT_PER_SOURCE, config.AUTH_RATE_LIMIT_WINDOW_S,
+    ))
+    monkeypatch.setattr(ratelimit, "table_read_limiter", ratelimit.SlidingWindowLimiter(
+        config.TABLE_READ_RATE_LIMIT_PER_PRINCIPAL, config.TABLE_READ_RATE_LIMIT_WINDOW_S,
+    ))
+    client = _http(world, monkeypatch)
+    path = f"/table/snapshot?campaign_id={campaign}"
+    visible: dict[str, CanarySet] = {}
+    readers = {
+        "target": _account(target),
+        "other": _account(other),
+        "owner": _account(world.owner),
+        "screen": f"{table_api.SCREEN_COOKIE}={secret}",
+    }
+
+    def read(label: str, cookie: str, allowed: CanarySet, status: int = 200) -> None:
+        response = client.get(path, headers={"cookie": cookie})
+        leak_capture.http(label, response, audience=Audience.PLAYER)
+        assert response.status_code == status, label
+        assert response.headers["cache-control"] == "no-store"
+        assert all(token.encode() in response.content for token in allowed.tokens), label
+        for header in response.headers.values():
+            assert not any(token in header.lower() for token in allowed.tokens), label
+        for identifier in (campaign, session.id, shared_id, private_id, target_seat, secret):
+            assert identifier.encode() not in response.content, label
+        visible[label] = allowed
+
+    def snapshot_round(stage: str, target_fields: CanarySet = CanarySet()) -> None:
+        for label, cookie in readers.items():
+            fields = public_name | target_fields if label == "target" else public_name
+            read(f"{stage}-{label}", cookie, fields)
+
+    try:
+        snapshot_round("held")
+        read("inactive-outsider", _account(outsider), CanarySet(), status=404)
+        confirm_seat(
+            served.db, served.stores, campaign_id=campaign, participant_id=target_seat,
+            owner_id=world.owner, now=datetime.now(UTC),
+        )
+        snapshot_round("delivered", private_qualifier)
+        _confirm(served, campaign, session.id, private_id, audience, mask=("name",))
+        snapshot_round("changed-mask", private_name)
+        assert _stop(served, campaign, StopDocument(private_id)) is not None
+        snapshot_round("stopped")
+        leak_capture.assert_clean(visible=visible, must_see=visible)
+    finally:
+        client.close()
+        world.db.close()
