@@ -727,16 +727,19 @@ def test_signed_tool_and_edit_attempts_hide_foreign_receipts(
         campaign_path = f"/campaigns/{request.campaign_id}"
         return f"{campaign_path}/documents/{request.document_id}/edits" if edit else f"{campaign_path}/tool-invocations"
 
-    def attempt_history(scope: World, tool: ToolInvocationRequest):
+    def durable_state(scope: World, tool: ToolInvocationRequest):
         with world.db.transaction() as unit:
             owner = scope.user.user_id
             campaign_id = scope.request.campaign_id
             return (
                 tool_stores.invocations.attempts(unit, owner, campaign_id, tool.invocation_id),
                 scope.stores.edits.attempts(unit, owner, campaign_id, scope.request.invocation_id),
+                scope.stores.timeline.entry_window(unit, scope.request.conversation_id, before=None, limit=10),
             )
 
-    tools = {scope.user.user_id: seed(scope) for scope in (world, other)}
+    scopes = (world, other)
+    tools = {scope.user.user_id: seed(scope) for scope in scopes}
+    initial = [durable_state(scope, tools[scope.user.user_id]) for scope in scopes]
     missing = "missing_attempt_000001"
     with closing(TestClient(appmod.app, base_url="https://testserver")) as client:
         def send(scope: World, method: str, path: str, body=None) -> httpx.Response:
@@ -754,7 +757,6 @@ def test_signed_tool_and_edit_attempts_hide_foreign_receipts(
 
         for caller, victim in ((world, other), (other, world)):
             tool = tools[victim.user.user_id]
-            original_attempts = attempt_history(victim, tool)
             for edit, key in ((False, tool.invocation_id), (True, victim.request.invocation_id)):
                 path = route(victim, edit=edit)
                 caller_path = route(caller, edit=edit)
@@ -783,5 +785,5 @@ def test_signed_tool_and_edit_attempts_hide_foreign_receipts(
                     denied(send(caller, "POST", path, retry),
                            send(caller, "POST", path, {**retry, "invocation_id": missing}), victim)
                 assert send(victim, "GET", f"{path}/{key}").content == owner_response.content
-            assert attempt_history(victim, tool) == original_attempts
+    assert [durable_state(scope, tools[scope.user.user_id]) for scope in scopes] == initial
     blocked_execution.assert_not_called()
