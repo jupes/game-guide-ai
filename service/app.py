@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import email.message
 import logging
+import threading
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -98,7 +101,15 @@ from .workbench_api import gm_session, install_workbench, reauth_failed
 from .workbench_contracts import ErrorCode
 
 log = logging.getLogger(__name__)
-_state = service_runtime.state
+_state: dict[str, Any] = {}
+_recovery_lock = threading.Lock()
+service_runtime.bind_providers(lambda: _state)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with service_runtime.lifespan(app, _state):
+        yield
 
 # /docs, /redoc and /openapi.json exist only for a local run that asks for them
 # (agent-forge-harness-ust7, release review S2). Tests read `app.openapi()`,
@@ -106,7 +117,7 @@ _state = service_runtime.state
 app = FastAPI(
     title="D&D 5e RAG — Agent Service",
     version="1.0",
-    lifespan=service_runtime.lifespan,
+    lifespan=lifespan,
     docs_url="/docs" if config.API_DOCS_ENABLED else None,
     redoc_url="/redoc" if config.API_DOCS_ENABLED else None,
     openapi_url="/openapi.json" if config.API_DOCS_ENABLED else None,
@@ -115,7 +126,7 @@ install_workbench(app)
 
 
 def recover_database() -> None:
-    service_runtime.recover_database(app.state)
+    service_runtime.recover_database(_state, app.state, _recovery_lock)
 
 
 def get_service() -> RagService:

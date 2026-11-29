@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
 import time
+from _thread import LockType
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib.util import find_spec
@@ -46,19 +47,10 @@ except Exception:  # pragma: no cover - psycopg always present in service image
 # Driver and connection failures share the same unavailable response.
 DATABASE_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
 
-state: dict[str, Any] = {}
-
-# The cost ledger's one way in (yje.5.1.2): a turn's rows go to whatever writer
-# this registry holds when the turn ends (`_build_stores` puts it there, the
-# lifespan teardown clears it), or nowhere. Registered once, here.
-usage_capture.set_ledger_provider(lambda: state.get("ledger"))
-
-# The rules card tool's corpus (R-12): the same
-# pattern as the ledger provider above, so `card_executors` imports nothing
-# from this module. `_build_rag` installs `state["rag"]` once the database
-# is ready; before that, or if it never builds, the rules tool sees `None`
-# and fails `backend_unavailable`, retryable (I-20).
-card_executors.set_rag_provider(lambda: state.get("rag"))
+def bind_providers(state: Callable[[], dict[str, Any]]) -> None:
+    """Read the app's current ledger and corpus for each operation."""
+    usage_capture.set_ledger_provider(lambda: state().get("ledger"))
+    card_executors.set_rag_provider(lambda: state().get("rag"))
 
 
 def build_reranker(enabled: bool | None = None) -> Any | None:
@@ -92,7 +84,7 @@ STARTUP_CONNECT_PAUSE_S = 2.0
 _pause = time.sleep
 
 
-def prepare_database() -> Database:
+def prepare_database(state: dict[str, Any]) -> Database:
     """The schema first (1kg.1.5): ordered migrations, before anything is served.
 
     Two kinds of failure, deliberately treated differently. A `MigrationError`
@@ -138,11 +130,10 @@ def prepare_database() -> Database:
 #: short, and made by one request at a time.
 RECOVERY_INTERVAL_S = 15.0
 RECOVERY_CONNECT_TIMEOUT_S = 3
-_recovery_lock = threading.Lock()
 _clock = time.monotonic
 
 
-def _build_stores(db: Database, app_state: State) -> None:
+def _build_stores(db: Database, app_state: State, state: dict[str, Any]) -> None:
     """Message history (best-effort: chat answers work without it) and the auth
     store — invite-gated accounts (x5bz.2). Both go through the one bounded gate.
     Only ever called once the schema has been checked."""
@@ -237,17 +228,17 @@ def _build_stores(db: Database, app_state: State) -> None:
         asset_jobs.register_jobs(runner, db=db, queue=queue, objects=objects, assets=assets, metrics=metrics)
         state["media"] = assets_api.MediaRuntime(objects, assets)
         state["table_audio_media"] = TableAudioMedia(db, objects, metrics=metrics)
-    state["jobs"] = job_driver.JobDriver(runner, healthy=_schema_understood)
+    state["jobs"] = job_driver.JobDriver(runner, healthy=lambda: _schema_understood(state))
 
 
-def _schema_understood() -> bool:
+def _schema_understood(state: dict[str, Any]) -> bool:
     """A degraded instance runs no job: `unavailable` never checked the schema,
     `failed` refused it. `ahead` is an older build mid-rollout, which runs the
     kinds it knows."""
     return state.get("migrations") in ("current", "ahead")
 
 
-def _build_rag(db: Database) -> None:
+def _build_rag(db: Database, state: dict[str, Any]) -> None:
     # Build the service once (loads corpus vocabulary). Guarded so the app can
     # still start for endpoint tests that override the dependency without a DB.
     try:
@@ -260,7 +251,7 @@ def _build_rag(db: Database) -> None:
         )
 
 
-def recover_database(app_state: State) -> None:
+def recover_database(state: dict[str, Any], app_state: State, recovery_lock: LockType) -> None:
     """An instance that started while the database was away gets it back without
     a restart (1kg.9.8).
 
@@ -281,7 +272,7 @@ def recover_database(app_state: State) -> None:
     db = state.get("db")
     if db is None:
         return
-    if _clock() < state.get("recover_after", 0.0) or not _recovery_lock.acquire(blocking=False):
+    if _clock() < state.get("recover_after", 0.0) or not recovery_lock.acquire(blocking=False):
         return
     try:
         state["recover_after"] = _clock() + RECOVERY_INTERVAL_S
@@ -295,28 +286,28 @@ def recover_database(app_state: State) -> None:
         except DATABASE_UNAVAILABLE_ERRORS as exc:
             log.warning("recovery: database still unreachable (%s)", type(exc).__name__)
             return
-        _build_stores(db, app_state)
+        _build_stores(db, app_state, state)
         if "rag" not in state:
-            _build_rag(db)
+            _build_rag(db, state)
         state["migrations"] = report.state  # last: this is what every reader keys off
         log.info("recovery: database reachable again; stores built")
     finally:
-        _recovery_lock.release()
+        recovery_lock.release()
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI, state: dict[str, Any]):
     # A media setting that cannot be used stops startup, like a migration
     # verdict (1kg.8.1.2): retrying cannot change it. Off by default (Q-5).
     state["media_settings"] = media_objects.startup_settings()
     app.state.metrics_sink = build_metrics_sink()
-    db = prepare_database()
+    db = prepare_database(state)
     state["db"] = db
-    _build_rag(db)
+    _build_rag(db, state)
     # With no database at startup no store exists yet — the schema was never
     # checked, so nothing may write to it. `recover_database` looks again later.
     if state["migrations"] != "unavailable":
-        _build_stores(db, app.state)
+        _build_stores(db, app.state, state)
     try:
         yield
     finally:

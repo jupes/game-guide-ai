@@ -689,7 +689,9 @@ def test_the_hook_is_outside_chat_metrics_and_inside_the_security_headers():
 def test_the_stores_bring_a_driver_that_shares_the_one_job_lock():
     saved = dict(appmod._state)
     try:
-        service_runtime._build_stores(appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state)
+        service_runtime._build_stores(
+            appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+        )
         driver = appmod._state["jobs"]
         assert isinstance(driver, JobDriver)
         assert driver.lock is JOB_LOCK and driver.runner._single_flight is JOB_LOCK

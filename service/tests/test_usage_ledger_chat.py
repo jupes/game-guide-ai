@@ -583,7 +583,9 @@ def test_a_store_built_outside_any_lifespan_cannot_outlive_its_registry(caplog: 
     turns would log a failed write to a database that is not there."""
     saved = dict(appmod._state)
     try:
-        service_runtime._build_stores(Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state)
+        service_runtime._build_stores(
+            Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+        )
         assert isinstance(usage_capture.installed_ledger(), LedgerWriter), "built like the other stores"
     finally:
         appmod._state.clear()

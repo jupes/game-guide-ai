@@ -129,7 +129,9 @@ def _built() -> Iterator[dict[str, Any]]:
     saved = dict(appmod._state)
     try:
         appmod._state.clear()
-        service_runtime._build_stores(appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state)
+        service_runtime._build_stores(
+            appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state, appmod._state,
+        )
         yield appmod._state
     finally:
         appmod._state.clear()

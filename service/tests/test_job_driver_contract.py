@@ -386,11 +386,11 @@ def test_jobs_run_only_on_a_schema_this_build_understands(
         monkeypatch.delitem(appmod._state, "migrations", raising=False)
     else:
         monkeypatch.setitem(appmod._state, "migrations", migrations)
-    assert service_runtime._schema_understood() is understood
+    assert service_runtime._schema_understood(appmod._state) is understood
 
     queue = _CountingQueue()
     _enqueue(queue, 2)
-    driver = _driver(queue, healthy=service_runtime._schema_understood)
+    driver = _driver(queue, healthy=lambda: service_runtime._schema_understood(appmod._state))
     hook, batch = driver.run_hook(), driver.run_batch()
     if understood:
         assert isinstance(hook, JobRunResult) and isinstance(batch, JobRunResult)

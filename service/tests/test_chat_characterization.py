@@ -1198,7 +1198,7 @@ def test_rag_builder_passes_the_local_opt_in(monkeypatch: pytest.MonkeyPatch, en
     monkeypatch.setattr(config, "RAG_ADDITIVE_EVIDENCE", enabled)
     monkeypatch.setattr(service_runtime, "RagService", lambda **kwargs: seen.update(kwargs) or sentinel)
     monkeypatch.setattr(service_runtime, "build_reranker", lambda: None)
-    service_runtime._build_rag(Mock(spec=service_app.Database))
+    service_runtime._build_rag(Mock(spec=service_app.Database), service_app._state)
     assert seen["additive_evidence"] is enabled
 
 

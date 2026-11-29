@@ -949,7 +949,7 @@ def test_a_start_that_lives_twelve_hours_still_gets_its_end_at_expires_at(dsn: s
     try:
         appmod._state.clear()
         appmod._state["migrations"] = "current"
-        service_runtime._build_stores(world.db, appmod.app.state)
+        service_runtime._build_stores(world.db, appmod.app.state, appmod._state)
         started_at = datetime.now(UTC) - SESSION_LIFETIME - timedelta(minutes=1)
         session = appmod._state["table_sessions"].start(
             world.owner, campaign, command_id=_command(), now=started_at

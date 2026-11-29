@@ -116,16 +116,16 @@ def test_it_recovers_on_a_later_look(degraded, monkeypatch):
 
 def test_only_one_request_looks_at_a_time(degraded, monkeypatch):
     calls = _migrate(monkeypatch, CURRENT)
-    assert service_runtime._recovery_lock.acquire(blocking=False)
+    assert appmod._recovery_lock.acquire(blocking=False)
     try:
         appmod.recover_database()  # somebody else is looking: answer at once, do not queue
         assert calls == [] and "auth" not in appmod._state
     finally:
-        service_runtime._recovery_lock.release()
+        appmod._recovery_lock.release()
     appmod.recover_database()
     assert len(calls) == 1
-    assert service_runtime._recovery_lock.acquire(blocking=False), "and the lock is given back"
-    service_runtime._recovery_lock.release()
+    assert appmod._recovery_lock.acquire(blocking=False), "and the lock is given back"
+    appmod._recovery_lock.release()
 
 
 def test_a_verdict_ends_the_looking_loudly(degraded, monkeypatch, caplog):
@@ -145,8 +145,8 @@ def test_a_verdict_ends_the_looking_loudly(degraded, monkeypatch, caplog):
     with pytest.raises(HTTPException):
         appmod.get_auth_store()
     assert len(calls) == 1
-    assert service_runtime._recovery_lock.acquire(blocking=False), "the lock is given back on every path"
-    service_runtime._recovery_lock.release()
+    assert appmod._recovery_lock.acquire(blocking=False), "the lock is given back on every path"
+    appmod._recovery_lock.release()
 
 
 def test_an_instance_that_started_healthy_and_a_process_that_never_started_do_not_look(degraded, monkeypatch):

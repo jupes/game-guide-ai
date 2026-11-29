@@ -4647,7 +4647,7 @@ def test_the_apps_own_expiry_handler_leaves_one_reconciliation(
 
     monkeypatch.setattr(appmod, "_state", {"migrations": "current"})
     db = _database(dsn, PATIENT)
-    service_runtime._build_stores(db, appmod.app.state)
+    service_runtime._build_stores(db, appmod.app.state, appmod._state)
     started_at = datetime.now(UTC) - SESSION_LIFETIME - timedelta(minutes=1)
     session = _pg_lifecycle(db).start(owner, CAMPAIGN, command_id=_command(), now=started_at).session
     assert _scalar(dsn, "SELECT count(*) FROM app.jobs WHERE kind = %s", (RECONCILE,)) == 0
