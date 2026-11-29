@@ -36,6 +36,7 @@ import {
   attachmentTurn,
   collapseSessionSpans,
   exchangesForExport,
+  readTimelineForExport,
   turnFromExchange,
   turnsFromTimeline,
   useGmTimeline,
@@ -52,6 +53,7 @@ import { parseDiceNotation } from './diceNotation'
 import { EMPTY_LABELS } from './modes'
 import {
   getAttachments as defaultGetAttachments,
+  getTimelinePage,
   postChat,
   uploadAttachment as defaultUploadAttachment,
 } from '../api'
@@ -476,6 +478,48 @@ function ChatPaneBody({
   const [attachmentError, setAttachmentError] = React.useState<string | null>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const campaignId = selection.kind === 'selected' ? selection.campaign.campaign_id : null
+  const [exportStatus, setExportStatus] = React.useState<{
+    selection: typeof selectionAtSend; pending: boolean; message: string
+  } | null>(null)
+  const activeExport = React.useRef<typeof selectionAtSend | null>(null)
+  const shownExport = exportStatus?.selection === selectionAtSend ? exportStatus : null
+
+  async function exportConversation(): Promise<void> {
+    if (!gmLive || campaignId === null || conversationId === null || scope === null) {
+      exportChat(gm ? [...exchangesForExport(timeline.items), ...exchanges] : exchanges)
+      return
+    }
+    if (activeExport.current === selectionAtSend) return
+    activeExport.current = selectionAtSend
+    const current = () => currentSelection.current === selectionAtSend && isCurrentScope(scope.key)
+    const preparing = 'Preparing export…'
+    const unavailable = 'Could not export the full conversation. Try again.'
+    const signal = AbortSignal.timeout(30_000)
+    setExportStatus({ selection: selectionAtSend, pending: true, message: preparing })
+    setArrival(preparing)
+    try {
+      const read = await readTimelineForExport(conversationId, (id, cursor) => {
+        if (!current() || signal.aborted) return Promise.resolve({ kind: 'error', message: unavailable })
+        return loadTimeline ? loadTimeline(id, cursor)
+          : getTimelinePage(id, cursor, (resource, init) => fetch(resource, { ...init, cache: 'no-store', signal }))
+      })
+      if (!current()) return
+      if (read.kind !== 'ok') throw new Error(unavailable)
+      exportChat([...exchangesForExport(read.items), ...exchanges.filter((turn) => turn.status !== 'done')], {
+        campaignId, conversationId, origin: window.location.origin, items: read.items,
+      })
+      setExportStatus(null)
+      setArrival('Download started.')
+    } catch {
+      if (current()) {
+        setExportStatus({ selection: selectionAtSend, pending: false, message: unavailable })
+        setArrival(unavailable)
+      }
+    } finally {
+      if (activeExport.current === selectionAtSend) activeExport.current = null
+    }
+  }
+
   const [availabilityAttempt, setAvailabilityAttempt] = React.useState(0)
   const [capabilities, setCapabilities] = React.useState<{
     key: string
@@ -1086,6 +1130,7 @@ function ChatPaneBody({
           </div>
         )}
         {attachmentError && <ChatMessage role="system">{attachmentError}</ChatMessage>}
+        {shownExport && <p className="chat-pane__export-feedback">{shownExport.message}</p>}
 
         {/* Toolbar: export button */}
         <div className="chat-pane__toolbar">
@@ -1105,7 +1150,8 @@ function ChatPaneBody({
           <IconButton
             icon="download"
             ariaLabel="Export chat"
-            onClick={() => exportChat(gm ? [...exchangesForExport(timeline.items), ...exchanges] : exchanges)}
+            aria-disabled={shownExport?.pending || undefined}
+            onClick={() => void exportConversation()}
           />
         </div>
 

@@ -9,6 +9,8 @@ export interface IconButtonProps {
   /** Toggle-selected state (colors the standard variant with primary). */
   selected?: boolean
   disabled?: boolean
+  /** Temporarily unavailable, while staying in the focus order. */
+  'aria-disabled'?: boolean
   /** Accessible label — required since the button has no text. */
   ariaLabel?: string
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void
@@ -22,6 +24,7 @@ export function IconButton({
   size = 'medium',
   selected = false,
   disabled = false,
+  'aria-disabled': ariaDisabled,
   ariaLabel,
   onClick,
   style,
@@ -34,8 +37,9 @@ export function IconButton({
       type="button"
       aria-label={ariaLabel}
       aria-pressed={selected}
+      aria-disabled={ariaDisabled}
       disabled={disabled}
-      onClick={onClick}
+      onClick={ariaDisabled ? undefined : onClick}
       data-variant={variant}
       data-size={size}
       data-touch-target="true"

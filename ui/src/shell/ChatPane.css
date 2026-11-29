@@ -207,11 +207,19 @@
   flex-shrink: 0;
 }
 
-/* agent-forge-harness-764 — the over-length counter, styled like
-   ToolComposer's .gm-composer__message (RAIL-5/RAIL-6's inline refusal line). */
+.chat-pane__export-feedback {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.chat-pane__export-feedback,
 .chat-pane__composer-message {
   margin: 0;
   font-size: 12px;
+}
+
+/* agent-forge-harness-764 — the over-length counter, styled like
+   ToolComposer's .gm-composer__message (RAIL-5/RAIL-6's inline refusal line). */
+.chat-pane__composer-message {
   color: var(--md-sys-color-error);
 }
 

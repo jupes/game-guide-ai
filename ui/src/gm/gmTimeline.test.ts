@@ -17,6 +17,7 @@ import {
   mergeEarlierItems,
   readEarlierTimeline,
   readTimeline,
+  readTimelineForExport,
   turnFromExchange,
   turnsFromTimeline,
   useGmTimeline,
@@ -99,6 +100,35 @@ describe('readTimeline — only a null cursor ends the list (2026-09-25 note)', 
     }))
     await readTimeline('cnv_1', load)
     expect(load).toHaveBeenCalledTimes(MAX_PAGES_PER_READ)
+  })
+})
+
+describe('readTimelineForExport', () => {
+  it('reads old pages and removes a repeated entry ID', async () => {
+    const newest = chatEntry({ entry_id: 'ent_new' })
+    const oldest = chatEntry({ entry_id: 'ent_old' })
+    const load = pagedTimeline([[newest], [newest, oldest]])
+    const read = await readTimelineForExport('cnv_1', load)
+    expect(load.cursors).toEqual([null, 'p1'])
+    expect(read.kind).toBe('ok')
+    if (read.kind === 'ok') expect(ids(read.items)).toEqual(['ent_old', 'ent_new'])
+  })
+
+  it('refuses a page from another conversation', async () => {
+    const result = await readTimelineForExport('cnv_1', async () => ({
+      kind: 'ok', page: { conversation_id: 'cnv_other', items: [], next_cursor: null },
+    }))
+    expect(result.kind).toBe('error')
+  })
+
+  it.each([true, false])('refuses an incomplete cursor walk (repeated cursor: %s)', async (repeat) => {
+    let n = 0
+    const load = vi.fn<LoadTimelinePageFn>(async (conversationId) => ({
+      kind: 'ok', page: { conversation_id: conversationId, items: [], next_cursor: repeat ? 'same' : `c${++n}` },
+    }))
+    const result = await readTimelineForExport('cnv_1', load)
+    expect(result.kind).toBe('error')
+    expect(load).toHaveBeenCalledTimes(repeat ? 2 : MAX_PAGES_PER_READ)
   })
 })
 

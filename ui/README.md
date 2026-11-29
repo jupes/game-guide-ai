@@ -78,7 +78,8 @@ Defined once in `src/shell/modes.ts`; the service applies the matching retrieval
   (practical/roleplay/wacky), rendered as `SuggestionCards`.
 - **Dice** — `diceNotation.ts` parses notation like `2d6+3` in answers into `DiceRoll` components.
 - **Sources** — collapsible citation list (`SourceList`); **Export** dumps the conversation
-  as Markdown (`exportChat.ts`).
+  as JSON (`exportChat.ts`). Campaign GM exports include typed Workbench entries. Saved
+  documents appear as titles and private workspace links.
 
 ## Client-side state & stubs
 
@@ -227,7 +228,7 @@ the keyboard to force the result.
 | `src/components/` | `SourceList` (legacy utility, still used by ChatPane) |
 | `src/api.ts` | Typed service client: chat, message history, attachments |
 | `src/useChat.ts` | Exchange state + history recall hook |
-| `src/exportChat.ts` | Markdown export |
+| `src/exportChat.ts` | Chat JSON export |
 | `src/smoke.test.tsx` | End-to-end app-flow smoke test (mocked fetch) |
 | `src/ds/a11y.test.tsx` | 44px touch floor, accessible names, reduced-motion |
 | `.storybook/shellHarness.tsx` | Story-only contexts for the shell (AppNav, CurrentUser, ConversationStore, Theme) + a `fetch` stub |

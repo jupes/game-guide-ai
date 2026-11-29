@@ -234,8 +234,8 @@ export function turnFromExchange(exchange: Exchange): GmTurn {
 /**
  * The stored plain turns in the shape chat export writes today, so exporting a
  * GM thread still carries its history. What a turn never recorded is written as
- * today's recall writes it (`useChat`'s `toExchanges`); a lossless GM-thread
- * export, with documents as links only, is EXPORT-12's.
+ * today's recall writes it (`useChat`'s `toExchanges`). EXPORT-12 also writes
+ * the separate typed entries, with documents as links.
  */
 export function exchangesForExport(items: readonly TimelineItem[]): Exchange[] {
   const out: Exchange[] = []
@@ -266,6 +266,8 @@ export type TimelineRead =
   | { kind: 'ok'; items: TimelineItem[]; cursor: string | null }
   | { kind: 'error'; message: string }
 
+const INCOMPLETE_EXPORT = 'Could not export the full conversation. Try again.'
+
 /**
  * The shared walk (1kg.3.4's initial hydrate and 1kg.3.6's Load earlier are
  * the same walk from a different starting cursor). Stops at `target` items,
@@ -273,13 +275,14 @@ export type TimelineRead =
  * never on a short or empty page, which is not the end of the list (the
  * contract's *Pagination*, the bead's 2026-09-25 note). The returned cursor
  * is where a later walk should resume. A server that repeats any cursor
- * already requested during this walk is treated as having reached the end.
+ * already requested during this walk ends a partial read and fails an export.
  */
 async function walkTimeline(
   conversationId: string,
   loadPage: LoadTimelinePageFn,
   startCursor: string | null,
   target: number,
+  requireComplete = false,
 ): Promise<TimelineRead> {
   const newestFirst: TimelineItem[] = []
   const requested = new Set<string | null>()
@@ -290,12 +293,15 @@ async function walkTimeline(
     // Nothing this user can read yet — a conversation made in the sidebar is
     // not on the server until its first turn.
     if (result.kind === 'missing') {
+      if (requireComplete) return { kind: 'error', message: INCOMPLETE_EXPORT }
       cursor = null
       break
     }
     if (result.kind === 'error') return result
+    if (requireComplete && result.page.conversation_id !== conversationId) return { kind: 'error', message: INCOMPLETE_EXPORT }
     newestFirst.push(...result.page.items)
     const next = result.page.next_cursor
+    if (requireComplete && next !== null && requested.has(next)) return { kind: 'error', message: INCOMPLETE_EXPORT }
     if (next === null || requested.has(next)) {
       cursor = null
       break
@@ -303,7 +309,14 @@ async function walkTimeline(
     cursor = next
     if (newestFirst.length >= target) break
   }
+  if (requireComplete && cursor !== null) return { kind: 'error', message: INCOMPLETE_EXPORT }
   return { kind: 'ok', items: newestFirst.reverse(), cursor }
+}
+
+/** Export starts at the newest saved page and follows the cursor to its end. */
+export async function readTimelineForExport(conversationId: string, loadPage: LoadTimelinePageFn): Promise<TimelineRead> {
+  const read = await walkTimeline(conversationId, loadPage, null, Infinity, true)
+  return read.kind === 'ok' ? { ...read, items: mergeEarlierItems([], read.items) } : read
 }
 
 /** The newest entries of a conversation, oldest first for display. */

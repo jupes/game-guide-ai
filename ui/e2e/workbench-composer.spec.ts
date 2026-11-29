@@ -1,7 +1,8 @@
+import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
-import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type EditRequest, type FieldPatchRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
+import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TIMELINE_PAGE_MAX_ITEMS, TOOL_IDS, type AssetRef, type EditRequest, type FieldPatchRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
 import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
 
 const THREAD = 'cnv_e2eWorkbenchThread00000001'
@@ -123,6 +124,107 @@ test('a GM can start and end the live table from the phone workspace', async ({ 
   await expect(controls.getByRole('button', { name: 'Start session' })).toBeVisible()
   expect(actions).toEqual(['start', 'end'])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('a phone exports old and typed GM history with links instead of document bodies', async ({ page }) => {
+  await prepWorkbench(page)
+  const path = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
+  const created_at = '2026-09-18T12:00:00Z'
+  const link = { title: DOCUMENT_TITLE, document_id: DOCUMENT_ID, type: 'npc', library_category: 'npcs' } as const
+  const privateBody = 'PRIVATE_DOCUMENT_BODY'
+  const privateSelection = 'PRIVATE_SELECTED_TEXT'
+  const privateUnknown = 'PRIVATE_UNRECOGNIZED_VALUE'
+  const edit = {
+    schema_version: 1, entry_id: 'ent_e2eExportEdit', entry_kind: 'edit', created_at, document: link,
+    scope: { kind: 'selection', field: 'wants', text: privateSelection },
+    instruction: { kind: 'action', action: 'rewrite' },
+    invocation: {
+      schema_version: 1, invocation_id: 'inv_e2eExportEdit000001', document_id: DOCUMENT_ID, status: 'done',
+      attempt: 1, cancel_requested: false, created_at, updated_at: created_at, error: null,
+      result: { outcome: 'changed', prose: privateBody, suggestions: [], version_number: 4, write_revision: 6, changed_fields: ['wants'] },
+    },
+  }
+  const doc = {
+    schema_version: 1, entry_id: 'ent_e2eExportDoc', entry_kind: 'tool', created_at, brief: 'Create the ferryman',
+    invocation: toolInvocation({ tool_id: 'npc', status: 'done', result: documentResult({ document: link, prose: privateBody }) }),
+  }
+  const chatTurn = (index: number) => ({
+    schema_version: 1, entry_id: `ent_e2eExportChat${index}`, entry_kind: 'chat', created_at,
+    mode: 'gm', prompt: `Question ${index}`, answer: { text: `Answer ${index}`, answerable: true, sources: [], created_at },
+  })
+  const latest = [edit, doc, { schema_version: 2, entry_id: 'ent_e2eExportUnknown', content: privateUnknown },
+    ...Array.from({ length: TIMELINE_PAGE_MAX_ITEMS - 3 }, (_, index) => chatTurn(TIMELINE_PAGE_MAX_ITEMS - 2 - index))]
+  let failOlder = true
+  let holdOlder: Promise<void> | null = null
+  let requestedOlder = 0
+  let downloads = 0
+  const documentReads: string[] = []
+  page.on('download', () => { downloads += 1 })
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === path) documentReads.push(request.method())
+  })
+
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    if (cursor === 'older') {
+      requestedOlder += 1
+      if (failOlder) return route.fulfill({ status: 503, json: {} })
+      if (holdOlder) await holdOlder
+      return route.fulfill({ json: { schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [chatTurn(1), chatTurn(0)] } })
+    }
+    return route.fulfill({ json: { schema_version: 1, conversation_id: THREAD, next_cursor: 'older', items: latest } })
+  })
+  await page.goto(WORKSPACE)
+  await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+  const downloadButton = page.getByRole('button', { name: 'Export chat', exact: true })
+  await downloadButton.tap()
+  await expect(page.locator('.chat-pane__export-feedback')).toHaveText('Could not export the full conversation. Try again.')
+  expect(downloads).toBe(0)
+  expect(requestedOlder).toBe(1)
+
+  failOlder = false
+  let releaseOlder = () => {}
+  holdOlder = new Promise<void>((resolve) => { releaseOlder = resolve })
+  await downloadButton.tap()
+  await expect.poll(() => requestedOlder).toBe(2)
+  await expect(downloadButton).toHaveAttribute('aria-disabled', 'true')
+  const channels = page.getByRole('navigation', { name: 'Channels', exact: true })
+  const sage = channels.getByRole('button', { name: 'Sage', exact: true })
+  await sage.tap()
+  await expect(sage).toHaveAttribute('aria-pressed', 'true')
+  await channels.getByRole('button', { name: 'GM', exact: true }).tap()
+  await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+  await expect(downloadButton).toBeEnabled()
+  const previousRead = page.waitForResponse((response) => new URL(response.url()).searchParams.get('cursor') === 'older')
+  releaseOlder()
+  holdOlder = null
+  await previousRead
+  expect(downloads).toBe(0)
+
+  const downloading = page.waitForEvent('download')
+  await downloadButton.tap()
+  const download = await downloading
+  expect(download.suggestedFilename()).toMatch(/^dnd-chat-.*\.json$/)
+  const json = await readFile(await download.path(), 'utf8')
+  const file = JSON.parse(json)
+  expect(file.exchanges).toHaveLength(TIMELINE_PAGE_MAX_ITEMS - 1)
+  expect(file.exchanges[0].prompt).toBe('Question 0')
+  expect(file.workbench.schema_version).toBe(1)
+  expect(file.workbench.entries).toHaveLength(TIMELINE_PAGE_MAX_ITEMS + 2)
+  expect(file.workbench.entries[0].prompt).toBe('Question 0')
+  const href = new URL(`/workspace#campaign=${CAMPAIGN_ID}&conversation=${THREAD}&document=${DOCUMENT_ID}`, page.url()).href
+  expect(file.workbench.entries.at(-2).result).toEqual({ kind: 'document', document: { title: DOCUMENT_TITLE, href } })
+  expect(file.workbench.entries.at(-1)).toMatchObject({
+    kind: 'edit', scope: { kind: 'selection', field: 'wants' }, document: { title: DOCUMENT_TITLE, href },
+  })
+  expect(json).not.toContain(privateBody)
+  expect(json).not.toContain(privateSelection)
+  expect(json).not.toContain(privateUnknown)
+  expect(downloads).toBe(1)
+  expect(requestedOlder).toBe(3)
+  expect(documentReads).toEqual([])
 })
 
 async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Promise<void> {
