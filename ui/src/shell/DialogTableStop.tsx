@@ -22,7 +22,7 @@ function watchStopFocus(button: HTMLButtonElement | null) {
 }
 
 /** A modal owns its keyboard and accessibility tree. Keep Stop reachable inside it. */
-export function DialogTableStop({ hasRevealStop = false }: { hasRevealStop?: boolean }) {
+export function DialogTableStop({ hasRevealStop = false, visible = false }: { hasRevealStop?: boolean; visible?: boolean }) {
   const audio = useCuePlayback()
   const reveals = useReveals()
   const sound = audio.playback && (!audio.connected || audio.pendingStops > 0 || audio.stopError !== null
@@ -30,7 +30,8 @@ export function DialogTableStop({ hasRevealStop = false }: { hasRevealStop?: boo
   const shown = reveals.status === 'unknown' || reveals.stopping.size > 0
     || reveals.state?.slots.some((slot) => slot.live !== null)
   if (!sound && (hasRevealStop || !shown)) return null
-  return <button ref={watchStopFocus} type="button" className="dialog-table-stop" onClick={(event) => {
+  return <button ref={watchStopFocus} type="button" className="dialog-table-stop"
+    data-visible={visible || undefined} onClick={(event) => {
     const dialog = event.currentTarget.closest<HTMLElement>('[role="dialog"]')
     if (dialog) focusDialog(dialog)
     reveals.stop(STOP_ALL, REVEAL_COPY.everything)

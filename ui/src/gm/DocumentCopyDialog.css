@@ -29,6 +29,7 @@
 .player-copy__preview {
   max-block-size: 14rem;
   overflow: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
   padding: var(--aether-space-3);
   border: 1px solid var(--md-sys-color-outline-variant);

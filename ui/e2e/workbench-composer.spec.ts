@@ -303,7 +303,8 @@ test('a phone downloads private Markdown and JSON from the saved canvas revision
 
   await openExport()
   const downloadingJson = page.waitForEvent('download')
-  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
   await expect(options.getByRole('menuitem', { name: 'GM-only JSON', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   const json = await downloadingJson
@@ -423,6 +424,101 @@ test('a phone reviews the pinned player copy and downloads only the confirmed se
   await expect(dialog).toHaveCount(0)
   await expect(more).toBeFocused()
   expect(downloads).toBe(1)
+})
+
+test('a phone prints the pinned handout in a dedicated view and labels a private copy', async ({ page }) => {
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const path = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
+  const document = DocumentSchema.parse({
+    ...DOCUMENT, type: 'handout', data: { name: 'Unreleased orders', body: 'Private next draft', tags: ['PRIVATE_HANDOUT_TAG'] },
+    version: { ...DOCUMENT.version, changed_fields: ['body'] },
+  })
+  const pinned = liveFixture(DOCUMENT_ID, ['name', 'body'], { type: 'handout', version: 1, stale_text: true })
+  const printedText = 'The west gate opens at dusk.'
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
+  } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/reveals`,
+    (route) => route.fulfill({ json: { schema_version: 1, state: pictureFixture({ table: pinned }) } }))
+  await page.route((url) => url.pathname === path || url.pathname === `${path}/seal`,
+    (route) => route.fulfill({ json: document }))
+  await page.route((url) => url.pathname === `${path}/player-copy`, (route) => {
+    const { source } = PlayerDocumentCopyRequestSchema.parse(route.request().postDataJSON())
+    expect(source).toEqual({ kind: 'table', disclosure_id: pinned.disclosure_id })
+    return route.fulfill({ json: {
+      schema_version: 1, source: 'table', type: 'handout', version_number: 1,
+      filename: 'the-drowned-coast-a-posted-notice-players-20260916.md',
+      markdown: `# A posted notice\n\n## Text\n\n${printedText}\n`,
+    } })
+  })
+
+  await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
+  const canvas = page.getByRole('region', { name: 'Unreleased orders', exact: true })
+  const more = canvas.getByRole('button', { name: 'More canvas actions', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Print document' })
+  async function openPrint(): Promise<void> {
+    await more.tap()
+    await canvas.getByRole('menuitem', { name: 'Export', exact: true }).tap()
+    await canvas.getByRole('menuitem', { name: 'Print…', exact: true }).tap()
+    await expect(dialog).toBeFocused()
+    await expect(dialog.getByRole('radio', { name: 'Player-safe copy' })).toBeChecked()
+    await expect(dialog.getByRole('button', { name: 'Stop all table sharing' })).toBeVisible()
+  }
+  await page.evaluate(() => {
+    const open = window.open.bind(window)
+    let block = true
+    window.open = (...args) => {
+      if (block) {
+        block = false
+        return null
+      }
+      const popup = open(...args)
+      // The isolated browser checks the exact print document without showing a native prompt.
+      if (popup) popup.print = () => { popup.document.documentElement.dataset.printInvoked = 'true' }
+      return popup
+    }
+  })
+
+  await openPrint()
+  const preview = dialog.getByRole('region', { name: 'Copy preview' })
+  await expect(preview).toContainText(printedText)
+  await expect(dialog).not.toContainText(/Unreleased orders|PRIVATE_HANDOUT_TAG|Private next draft/)
+  await expect(dialog.getByRole('radio', { name: 'What the table sees' })).toBeChecked()
+  await dialog.getByRole('button', { name: 'Print', exact: true }).tap()
+  await expect(dialog.getByRole('alert')).toContainText('The print view could not open.')
+  await expect(preview).toContainText(printedText)
+  const playerWindow = page.waitForEvent('popup')
+  await dialog.getByRole('button', { name: 'Try again', exact: true }).press('Enter')
+  const players = await playerWindow
+  await expect(players).toHaveTitle('A posted notice')
+  await expect(players.locator('html')).toHaveAttribute('data-print-invoked', 'true')
+  await expect(players.getByRole('main')).toContainText(printedText)
+  await expect(players.locator('body')).not.toContainText(/Unreleased orders|PRIVATE_HANDOUT_TAG|Private next draft|GM ONLY/)
+  await expect(players.locator('.workspace-shell')).toHaveCount(0)
+  expect(await players.evaluate(() => window.opener === null)).toBe(true)
+  await players.close()
+  await expect(dialog).toHaveCount(0)
+  await expect(more).toBeFocused()
+
+  await openPrint()
+  await dialog.getByRole('radio', { name: 'GM copy', exact: true }).check()
+  await expect(preview).toContainText('GM ONLY — contains secrets')
+  await expect(preview).toContainText('Private next draft')
+  const gmWindow = page.waitForEvent('popup')
+  await dialog.getByRole('button', { name: 'Print', exact: true }).tap()
+  const gm = await gmWindow
+  await expect(gm).toHaveTitle('Unreleased orders')
+  await expect(gm.locator('html')).toHaveAttribute('data-print-invoked', 'true')
+  await expect(gm.locator('thead')).toHaveText('GM ONLY — contains secrets')
+  await expect(gm.getByRole('main')).toContainText('PRIVATE_HANDOUT_TAG')
+  await expect(gm.locator('.workspace-shell')).toHaveCount(0)
+  await gm.emulateMedia({ media: 'print' })
+  await expect(gm.getByRole('button', { name: 'Print', exact: true })).toHaveCount(0)
+  await gm.close()
+  await expect(more).toBeFocused()
 })
 
 async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Promise<void> {

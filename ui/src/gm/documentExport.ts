@@ -4,6 +4,7 @@ import { documentTitle } from './documentTitle'
 import { documentTypeById } from './registry'
 
 export type PrivateDocumentExport = 'markdown' | 'json'
+export const PRIVATE_DOCUMENT_WARNING = 'GM ONLY — contains secrets'
 
 type ExportPortrait = Omit<AssetRef, 'asset_id'>
 type ExportField = Exclude<FieldValue, AssetRef | Entry[] | string[]> | ExportPortrait | Array<Entry | string>
@@ -89,7 +90,7 @@ export function buildPrivateDocumentExport(
     }
     return { filename: `${stem}.json`, mediaType: 'application/json', content: `${JSON.stringify(value, null, 2)}\n` }
   }
-  const lines = ['GM ONLY — contains secrets', `# ${markdownLiteral(literalText(title))}`, `${type} · Version ${version.number}`]
+  const lines = [PRIVATE_DOCUMENT_WARNING, `# ${markdownLiteral(literalText(title))}`, `${type} · Version ${version.number}`]
   for (const { key, label, value } of fields) {
     if (key !== 'name') lines.push(`## ${label}\n\n${markdownField(value)}`)
   }

@@ -39,12 +39,14 @@ export interface AppHeaderProps {
   inert?: boolean
   compactLive?: boolean
   imageViewer?: HTMLElement | null
+  tableStopInDialog?: boolean
 }
 
 interface HeaderLiveProps {
   compactLive: boolean
   modalOpen: boolean
   imageViewer: HTMLElement | null
+  tableStopInDialog: boolean
   fallbackFocus: () => void
 }
 
@@ -109,8 +111,9 @@ class HeaderLiveControls extends React.Component<HeaderLiveProps, object, Elemen
     this.watchRemoval(node, node?.closest<HTMLElement>('.reveal-indicator, .gm-audio-strip'))
 
   render(): React.JSX.Element {
-    const { compactLive, imageViewer, fallbackFocus } = this.props
-    return <div ref={this.group} className="app-header__live" onClick={imageViewer ? fallbackFocus : undefined}>
+    const { compactLive, imageViewer, fallbackFocus, tableStopInDialog } = this.props
+    return <div ref={this.group} className="app-header__live" inert={tableStopInDialog || undefined}
+      onClick={imageViewer ? fallbackFocus : undefined}>
       <RevealIndicator namedItemRef={this.namedItemRef} fallbackFocus={this.handleControlRemoval}
         compactLive={compactLive} imageOpen={imageViewer !== null} />
       {!compactLive && !imageViewer && <LiveCueControls namedItemRef={this.namedItemRef} ref={this.audioRegionRef} />}
@@ -118,7 +121,9 @@ class HeaderLiveControls extends React.Component<HeaderLiveProps, object, Elemen
   }
 }
 
-export function AppHeader({ showSettings = true, inert = false, compactLive = false, imageViewer = null }: AppHeaderProps): React.JSX.Element {
+export function AppHeader({
+  showSettings = true, inert = false, compactLive = false, imageViewer = null, tableStopInDialog = false,
+}: AppHeaderProps): React.JSX.Element {
   const { mode } = useAppNav()
   const switchChannel = useChannelSwitch()
   const { user } = useCurrentUser()
@@ -184,7 +189,7 @@ export function AppHeader({ showSettings = true, inert = false, compactLive = fa
         </div>
       </div>
 
-      <HeaderLiveControls compactLive={compactLive} modalOpen={inert || imageViewer !== null}
+      <HeaderLiveControls compactLive={compactLive} modalOpen={inert || imageViewer !== null} tableStopInDialog={tableStopInDialog}
         imageViewer={imageViewer} fallbackFocus={afterLiveControl} />
 
       {showSettings && (

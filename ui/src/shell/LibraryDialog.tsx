@@ -35,6 +35,8 @@ export interface LibraryDialogProps {
   /** A retry deadline can block confirmation while Cancel remains available. */
   confirmDisabled?: boolean
   allowDismissWhileBusy?: boolean
+  /** Keep a visible Stop action inside a scrollable dialog that owns the pointer and keyboard controls. */
+  showTableStop?: boolean
   destructive?: boolean
   /** Which control takes focus when the dialog opens: the field `fieldRef` names, or Cancel. */
   initialFocus: 'field' | 'cancel' | 'dialog'
@@ -48,7 +50,7 @@ export interface LibraryDialogProps {
 
 export function LibraryDialog({
   heading, body, children, confirmLabel, cancelLabel, busy, destructive = false, initialFocus, fieldRef,
-  error = null, returnFocus, onConfirm, onCancel, allowDismissWhileBusy = false, confirmDisabled = false,
+  error = null, returnFocus, onConfirm, onCancel, allowDismissWhileBusy = false, confirmDisabled = false, showTableStop = false,
 }: LibraryDialogProps): React.JSX.Element {
   const id = React.useId()
   const headingId = `${id}-heading`
@@ -90,7 +92,7 @@ export function LibraryDialog({
         className="library-dialog"
         onKeyDown={handleKeyDown}
       >
-        <DialogTableStop />
+        <DialogTableStop visible={showTableStop} />
         <form
           className="library-dialog__form"
           noValidate
