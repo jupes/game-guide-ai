@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .metrics import (
     BooleanMetricPoint,
@@ -74,13 +75,30 @@ def _chat_error_category(status_code: int) -> str:
     return "unknown"
 
 
-async def capture_chat_metrics(request: Request, call_next):
-    if request.url.path != "/chat":
-        return await call_next(request)
+class ChatMetricsMiddleware:
+    """Measure chat responses from their first headers."""
 
-    started_at = time.perf_counter()
-    response = await call_next(request)
-    sink = await get_metrics_sink(request)
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] != "/chat":
+            await self._app(scope, receive, send)
+            return
+
+        started_at = time.perf_counter()
+
+        async def record_then_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                duration_ms = (time.perf_counter() - started_at) * 1000
+                sink = await get_metrics_sink(Request(scope))
+                _record_chat_response(sink, message["status"], duration_ms)
+            await send(message)
+
+        await self._app(scope, receive, record_then_send)
+
+
+def _record_chat_response(sink: MetricsSink, status_code: int, duration_ms: float) -> None:
     labels = MetricLabels(route_template="/chat")
     record_safely(
         sink,
@@ -88,11 +106,11 @@ async def capture_chat_metrics(request: Request, call_next):
             name="service.chat.duration_ms",
             kind="numeric",
             unit="ms",
-            value=(time.perf_counter() - started_at) * 1000,
+            value=duration_ms,
             labels=labels,
         ),
     )
-    is_error = response.status_code >= 400
+    is_error = status_code >= 400
     record_safely(
         sink,
         BooleanMetricPoint(
@@ -110,8 +128,7 @@ async def capture_chat_metrics(request: Request, call_next):
                 name="service.chat.error_category",
                 kind="categorical",
                 unit="category",
-                value=_chat_error_category(response.status_code),
+                value=_chat_error_category(status_code),
                 labels=labels,
             ),
         )
-    return response

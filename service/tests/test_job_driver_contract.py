@@ -5,8 +5,8 @@ A separate file because other beads edit `test_job_driver.py`; nothing here
 imports its helpers, so neither file's edits can break the other.
 
 - **Nothing existing changed.** The routes declared before the job runner
-  arrived, the middleware stack and `capture_chat_metrics` are pinned exactly as
-  they were at `a9ebf63`, the integration head before 1kg.2.7 merged. This is a
+  arrived, the middleware stack and chat response metrics are characterized from
+  `a9ebf63`, the integration head before 1kg.2.7 merged. This is a
   characterization pin, not a must-stay-green suite: a later, reviewed bead that
   deliberately changes a pinned declaration updates its row in the same commit
   and says why.
@@ -42,7 +42,6 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from psycopg_pool import PoolTimeout
-from starlette.middleware.base import BaseHTTPMiddleware
 
 import service.app as appmod
 from service import job_driver, jobs, service_runtime
@@ -60,6 +59,7 @@ from service.job_driver import (
 )
 from service.jobs import LEASE_SECONDS, InMemoryJobQueue, Job, JobContext, JobHandler, JobRunner, JobRunResult
 from service.migrations import Report
+from service.platform_api import ChatMetricsMiddleware, _record_chat_response
 from service.route_errors import RouteErrors
 from service.security_headers import SecurityHeadersMiddleware
 from service.workbench_api import api_route_dependants, install_workbench
@@ -212,9 +212,9 @@ _PRE_BEAD: dict[tuple[str, str], _Row] = {
         "WorkbenchRoute", "conversation_timeline", "TimelinePage", None, True, None),
 }
 
-#: Since the original pin on a9ebf63, the sink lookup gained an await and the
-#: decorator moved to app assembly. The stack assertion pins registration.
-CAPTURE_CHAT_METRICS_FINGERPRINT = "1fe7e3e78750f380444de577a453270cbd9c07a214f43c085ac13538f8fbc153"
+#: Chat metrics now observe ASGI response headers so a disconnected request can finish silently.
+CHAT_METRICS_MIDDLEWARE_FINGERPRINT = "5ce4701a84b6483973491480c3cc28f1f70f86dba6045a7662762665901ff7ab"
+CHAT_METRICS_RECORD_FINGERPRINT = "36d312df35940f7ebe76bea4a38b7bdc6ef839ab91fdcae1e8d27605991714a2"
 
 _LAYOUT = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
            tokenize.ENCODING, tokenize.ENDMARKER}
@@ -260,14 +260,15 @@ def test_every_declaration_that_existed_before_the_job_runner_is_unchanged() -> 
         (SecurityHeadersMiddleware, None),  # 1gnb: response-start defaults only
         (BodyLimitMiddleware, None),  # agent-forge-harness-ust7
         (JobHookMiddleware, None),
-        (BaseHTTPMiddleware, appmod.capture_chat_metrics),
+        (ChatMetricsMiddleware, None),
         (RouteErrors, None),
     ]
     assert len(stack) == len(expected), stack
     for (cls, dispatch), (want_cls, want_dispatch) in zip(stack, expected, strict=True):
         assert cls is want_cls and dispatch is want_dispatch, stack
 
-    assert _fingerprint(appmod.capture_chat_metrics) == CAPTURE_CHAT_METRICS_FINGERPRINT
+    assert _fingerprint(ChatMetricsMiddleware.__call__) == CHAT_METRICS_MIDDLEWARE_FINGERPRINT
+    assert _fingerprint(_record_chat_response) == CHAT_METRICS_RECORD_FINGERPRINT
 
 
 # ── While a job runs, every other driver returns at once (G2) ────────────────

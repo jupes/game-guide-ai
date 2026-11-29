@@ -9,6 +9,7 @@ from traceback import walk_tb
 
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -50,6 +51,9 @@ class RouteErrors:
             await self._app(scope, receive, sending)
         except BodyTooLarge:
             raise
+        except ClientDisconnect:
+            # The receive channel already reported that the client left.
+            return
         except Exception as exc:
             if started:
                 # The server must terminate an incomplete response. Its log

@@ -18,15 +18,17 @@ from __future__ import annotations
 import asyncio
 import tempfile
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
-from fastapi import Response
+from fastapi import Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
 from service.app import app, get_auth_store
 from service.auth_store import InMemoryAuthStore
+from service.platform_api import ChatMetricsMiddleware
 from service.route_errors import RouteErrors
 from service.security_headers import (
     CONTENT_SECURITY_POLICY,
@@ -38,6 +40,7 @@ from service.security_headers import (
     SecurityHeadersMiddleware,
 )
 from service.spa_fallback import SPA_MOUNT_NAME, SPA_ROUTE_PREFIX
+from service.workbench_api import body_reader
 
 # y58 — the four headers this bead added, keyed by the response header name
 # `TestClient` hands back (lower-cased, like the CSP checks above already do),
@@ -130,6 +133,38 @@ def test_unexpected_route_failure_is_generic_and_logs_only_stack_locations(
     assert "<generated>, line 1" in reports[0].getMessage()
     assert reports[0].exc_info is None
     assert all(canary not in response.text and canary not in caplog.text for canary in canaries)
+
+
+@pytest.mark.parametrize("path", ["/chat", "/table/presence"])
+@pytest.mark.parametrize("partial", [None, b'{"schema_version":'], ids=["before-body", "partial-body"])
+def test_disconnected_request_body_ends_without_response_or_error_log(
+    path: str, partial: bytes | None, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incoming: list[Message] = []
+    if partial is not None:
+        incoming.append({"type": "http.request", "body": partial, "more_body": True})
+    incoming.append({"type": "http.disconnect"})
+    received = iter(incoming)
+    sent: list[Message] = []
+    read = body_reader(128)
+    sink = Mock()
+    monkeypatch.setattr(app.state, "metrics_sink", sink, raising=False)
+
+    async def receive() -> Message:
+        return next(received)
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    async def route(scope: Scope, receive: Receive, send: Send) -> None:
+        await read(Request(scope, receive))
+        raise AssertionError("an interrupted body reached the route")
+
+    middleware = ChatMetricsMiddleware(RouteErrors(route))
+    asyncio.run(middleware({"type": "http", "path": path, "headers": [], "app": app}, receive, send))
+    assert sent == []
+    assert all(record.name != "service.route_errors" for record in caplog.records)
+    sink.record.assert_not_called()
 
 
 def test_started_response_gets_no_second_headers_or_private_transport_error() -> None:

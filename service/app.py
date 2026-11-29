@@ -51,7 +51,7 @@ from . import (
     tool_invocations_api,
 )
 from .auth_store import AuthStore
-from .platform_api import capture_chat_metrics, get_metrics_sink
+from .platform_api import ChatMetricsMiddleware, get_metrics_sink
 from .route_errors import RouteErrors, require_json
 from .security_headers import SecurityHeadersMiddleware
 from .service_dependencies import ServiceDependencies
@@ -119,10 +119,10 @@ def require_session(
 # Convert unhandled route and dependency errors before chat metrics and the
 # security-header layer see the response.
 app.add_middleware(RouteErrors)
-app.middleware("http")(capture_chat_metrics)
+app.add_middleware(ChatMetricsMiddleware)
 
 
-# The job hook wraps capture_chat_metrics so job time stays outside chat duration.
+# The job hook wraps chat metrics so job time stays outside chat duration.
 app.add_middleware(job_driver.JobHookMiddleware, driver=lambda: _state.get("jobs"))
 
 # The body ceiling (agent-forge-harness-ust7, release review S1): declared after
