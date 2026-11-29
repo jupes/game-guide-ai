@@ -119,6 +119,9 @@ class World:
     def selected(self) -> dict[str, Any]:
         return {"kind": "selection", "field": "wants", "start": 4, "end": 16, "text": INITIAL[4:16]}
 
+    def retry_body(self, attempt: int = 1) -> dict[str, Any]:
+        return {"schema_version": 1, "conversation_id": self.conversation, "attempt": attempt}
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
@@ -159,8 +162,9 @@ def test_edit_refuses_non_owner_before_the_switch_and_uses_the_one_404(
     refused = world.web.post(world.path, json=world.body())
     status = world.web.get(f"{world.path}/{KEY}")
     cancelled = world.web.post(f"{world.path}/{KEY}/cancel")
-    assert refused.status_code == status.status_code == cancelled.status_code == 404
-    assert refused.content == status.content == cancelled.content
+    retry = world.web.post(f"{world.path}/{KEY}/retry", json=world.retry_body())
+    assert refused.status_code == status.status_code == cancelled.status_code == retry.status_code == 404
+    assert refused.content == status.content == cancelled.content == retry.content
     assert world.spent == world.provider.calls == world.ledger.count_reads == []
 
 
@@ -169,12 +173,14 @@ def test_edit_routes_require_the_gm_role_and_same_origin_for_writes(world: World
     for denied in (
         world.web.post(world.path, json=world.body(), headers=origin),
         world.web.post(f"{world.path}/{KEY}/cancel", headers=origin),
+        world.web.post(f"{world.path}/{KEY}/retry", json=world.retry_body(), headers=origin),
     ):
         assert denied.status_code == 403 and denied.json()["detail"] == dict(FORBIDDEN_ORIGIN_DETAIL)
     app.dependency_overrides[require_session] = lambda: SessionData(user_id=world.who, role="player")
     responses = [
         world.web.post(world.path, json=world.body()), world.web.get(f"{world.path}/{KEY}"),
         world.web.post(f"{world.path}/{KEY}/cancel"),
+        world.web.post(f"{world.path}/{KEY}/retry", json=world.retry_body()),
     ]
     for response in responses:
         assert response.status_code == 403 and response.json()["detail"]["code"] == "forbidden"
@@ -257,6 +263,54 @@ def test_same_field_concurrent_change_is_conflict_and_retry_keeps_original_scope
     assert world.record().data["voice"] == "Firm"
     assert world.record().data["wants"] == "Find the missing key."
     assert "Ignored revision instruction" not in world.provider.calls[-1][1].content
+
+
+def test_retry_only_refuses_a_missing_id_and_reuses_the_saved_private_scope(world: World) -> None:
+    path = f"{world.path}/{KEY}/retry"
+    missing = world.web.post(path, json=world.retry_body())
+    assert missing.status_code == 404 and world.provider.calls == []
+    assert world.record().write_revision == 1
+
+    selection = world.selected()
+    world.provider.response = fx.replacement_envelope("a lantern")
+    edit = world.body(scope=selection, instruction={"kind": "action", "action": "rewrite"})
+    newer = INITIAL + " The GM added a sentence."
+    world.provider.inside_call = lambda: world.patch(wants=newer)
+    failed = world.web.post(world.path, json=edit).json()
+    assert (failed["status"], failed["error"]["code"]) == ("failed", "conflict")
+    world.patch(voice="Firm")
+    world.provider.inside_call = lambda: None
+
+    retry = world.web.post(path, json=world.retry_body())
+    assert retry.status_code == 200
+    done = retry.json()
+    assert selection["text"] not in retry.text
+    assert (done["status"], done["attempt"], done["invocation_id"]) == ("done", 2, KEY)
+    assert world.web.post(path, json=world.retry_body()).json() == done
+    assert world.record().data["wants"] == newer[:selection["start"]] + "a lantern" + newer[selection["end"]:]
+    assert world.record().data["voice"] == "Firm"
+    assert len(world.provider.calls) == 2
+    with world.db.transaction() as unit:
+        [entry] = read_page(world.stores.timeline, unit, world.conversation, limit=10, cursor=None).items
+    assert isinstance(entry, EditEntry)
+    assert entry.scope.model_dump() == {"kind": "selection", "field": "wants"}
+    assert entry.invocation.model_dump(mode="json") == done
+
+
+def test_retry_only_ignores_a_duplicate_click_after_another_conflict_and_refuses_moved_text(world: World) -> None:
+    path = f"{world.path}/{KEY}/retry"
+    edit = world.body(scope=world.selected(), instruction={"kind": "action", "action": "rewrite"})
+    world.provider.response = fx.replacement_envelope("a lantern")
+    world.provider.inside_call = lambda: world.patch(wants=INITIAL + " More.")
+    assert world.web.post(world.path, json=edit).json()["error"]["code"] == "conflict"
+    world.provider.inside_call = lambda: world.patch(wants="The selection has been removed.")
+    failed = world.web.post(path, json=world.retry_body()).json()
+    assert (failed["attempt"], failed["error"]["code"]) == (2, "conflict")
+    assert world.web.post(path, json=world.retry_body()).json() == failed
+    refused = world.web.post(path, json=world.retry_body(2))
+    assert (refused.status_code, refused.json()["detail"]["message"]) == (409, document_edits.SELECTION_MOVED)
+    assert world.web.get(f"{world.path}/{KEY}").json() == failed
+    assert len(world.ledger.rows) == len(world.provider.calls) == 2
 
 
 def test_invalid_provider_patch_is_retryable_and_no_change_creates_no_revision(world: World) -> None:

@@ -1,0 +1,33 @@
+{
+  "schema": "EditRetryRequest",
+  "direction": "request",
+  "note": "CANVAS-25: retry the existing invocation with its stored scope, stored instruction, and current document revision.",
+  "valid": [
+    {
+      "name": "retry the first attempt",
+      "value": { "schema_version": 1, "conversation_id": "cnv_4b1d9e7a", "attempt": 1 }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "the retry carries new instructions",
+      "why": "Only the stored instruction may be applied to the existing invocation",
+      "value": {
+        "schema_version": 1,
+        "conversation_id": "cnv_4b1d9e7a",
+        "attempt": 1,
+        "instruction": { "kind": "text", "text": "change an unrelated field" }
+      }
+    },
+    {
+      "name": "the retry omits the observed attempt",
+      "why": "A replay of a previous attempt must not start additional provider work",
+      "value": { "schema_version": 1, "conversation_id": "cnv_4b1d9e7a" }
+    },
+    {
+      "name": "the retry uses a Boolean as its attempt",
+      "why": "Attempt numbers are integers",
+      "value": { "schema_version": 1, "conversation_id": "cnv_4b1d9e7a", "attempt": true }
+    }
+  ]
+}

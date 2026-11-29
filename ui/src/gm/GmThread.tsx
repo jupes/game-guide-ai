@@ -96,6 +96,7 @@ export interface GmThreadProps {
   onOpenDocument?: (link: DocumentLink) => void
   onEditStatus?: (invocation: EditInvocation) => void
   editAgain?: { documentId: string; onPress: () => void }
+  onRetryEdit?: (turn: Extract<ExchangeTurn, { kind: 'edit' }>) => Promise<string | null>
   toolLaneProps?: (turn: Extract<GmTurn, { kind: 'tool' }>) => Partial<Pick<AssistantLaneProps,
     'onArmSuggestion' | 'onRetry' | 'onCancel' | 'onCheckAgain' | 'onEditBrief' | 'onRunAgain' | 'availability'
     | 'campaignId' | 'bestiary'>>
@@ -119,6 +120,7 @@ export function GmThread({
   onOpenDocument,
   onEditStatus,
   editAgain,
+  onRetryEdit,
   toolLaneProps,
   hasEarlier = false,
   loadingEarlier = false,
@@ -193,7 +195,7 @@ export function GmThread({
           >
             <Narration turn={turn} />
             <Outcome turn={turn} onOpenDocument={onOpenDocument} onEditStatus={onEditStatus} editAgain={editAgain}
-              toolLaneProps={toolLaneProps} campaignId={campaignId} mediaScope={mediaScope} />
+              onRetryEdit={onRetryEdit} toolLaneProps={toolLaneProps} campaignId={campaignId} mediaScope={mediaScope} />
           </div>
         ),
       )}
@@ -304,6 +306,7 @@ function Outcome({
   onOpenDocument,
   onEditStatus,
   editAgain,
+  onRetryEdit,
   toolLaneProps,
   campaignId,
   mediaScope,
@@ -312,6 +315,7 @@ function Outcome({
   onOpenDocument?: (link: DocumentLink) => void
   onEditStatus?: (invocation: EditInvocation) => void
   editAgain?: GmThreadProps['editAgain']
+  onRetryEdit?: GmThreadProps['onRetryEdit']
   toolLaneProps?: GmThreadProps['toolLaneProps']
   campaignId?: string
   mediaScope?: AssistantLaneProps['mediaScope']
@@ -339,6 +343,7 @@ function Outcome({
     case 'edit':
       return <EditOutcome key={`${campaignId ?? ''}:${turn.invocation.invocation_id}`}
         turn={turn} campaignId={campaignId} onOpenDocument={onOpenDocument} onEditStatus={onEditStatus}
+        onRetryEdit={onRetryEdit}
         onEditAgain={editAgain?.documentId === turn.document.document_id ? editAgain.onPress : undefined} />
     case 'attached_image':
       return <ChatMessage role="dm" author="You · attached">
@@ -374,23 +379,29 @@ function savedEditStatus(invocation: EditInvocation): { state: string; message: 
   }
 }
 
-function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus, onEditAgain }: {
+function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus, onEditAgain, onRetryEdit }: {
   turn: Extract<ExchangeTurn, { kind: 'edit' }>
   campaignId?: string
   onOpenDocument?: (link: DocumentLink) => void
   onEditStatus?: (invocation: EditInvocation) => void
   onEditAgain?: () => void
+  onRetryEdit?: GmThreadProps['onRetryEdit']
 }): React.JSX.Element {
   const [checked, setChecked] = React.useState<EditInvocation | null>(null)
   const [workingAction, setWorkingAction] = React.useState<'check' | 'cancel' | null>(null)
   const [feedback, setFeedback] = React.useState<string | null>(null)
+  const [retrying, setRetrying] = React.useState(false)
+  const [retryFeedback, setRetryFeedback] = React.useState<string | null>(null)
   const request = React.useRef<AbortController | null>(null)
   const actionGroup = React.useRef<HTMLDivElement>(null)
   const cancelButton = React.useRef<HTMLButtonElement>(null)
   const heading = React.useRef<HTMLDivElement>(null)
   const recoverFocus = React.useRef(false)
+  const retryPending = React.useRef(false)
+  const retryFocus = React.useRef<{ origin: Element | null; owned: boolean } | null>(null)
 
-  const invocation = turn.invocation.status === 'working' ? checked ?? turn.invocation : turn.invocation
+  const invocation = turn.invocation.status === 'working' && checked !== null && checked.attempt >= turn.invocation.attempt
+    ? checked : turn.invocation
   const allowRecovery = campaignId !== undefined && turn.invocation.status === 'working'
   const changed = invocation.result?.outcome === 'changed' ? invocation.result : null
   const { state, message } = savedEditStatus(invocation)
@@ -405,9 +416,33 @@ function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus, onEditAga
   React.useEffect(() => () => request.current?.abort(), [])
   React.useLayoutEffect(() => {
     const active = document.activeElement
-    if (recoverFocus.current && (active === null || active === document.body)) heading.current?.focus()
+    const startedRetry = invocation.status === 'working' ? retryFocus.current : null
+    if (startedRetry !== null) {
+      retryFocus.current = null
+      if (active === null || active === document.body || active === startedRetry.origin) {
+        if (startedRetry.owned) heading.current?.focus({ preventScroll: true })
+        actionGroup.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      }
+    } else if (recoverFocus.current && (active === null || active === document.body)) heading.current?.focus()
     recoverFocus.current = false
   })
+
+  async function retry(): Promise<void> {
+    if (onRetryEdit === undefined || retryPending.current) return
+    retryPending.current = true
+    const origin = document.activeElement
+    retryFocus.current = { origin, owned: actionGroup.current?.contains(origin) === true }
+    setRetrying(true)
+    setRetryFeedback(null)
+    setFeedback(null)
+    try {
+      setRetryFeedback(await onRetryEdit({ ...turn, invocation }))
+    } finally {
+      retryPending.current = false
+      retryFocus.current = null
+      setRetrying(false)
+    }
+  }
 
   async function recover(action: 'check' | 'cancel'): Promise<void> {
     if (!campaignId || request.current || invocation.status !== 'working'
@@ -434,6 +469,10 @@ function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus, onEditAga
     }
     const active = document.activeElement
     const next = result.invocation
+    if (next.attempt < invocation.attempt && turn.transport === 'sending') {
+      setFeedback('The retry has not been confirmed yet. Check again.')
+      return
+    }
     recoverFocus.current = next.status !== 'working'
       ? actionGroup.current?.contains(active) === true
       : next.cancel_requested && active === cancelButton.current
@@ -478,6 +517,14 @@ function EditOutcome({ turn, campaignId, onOpenDocument, onEditStatus, onEditAga
       {invocation.status === 'done' && onEditAgain && (
         <div className="assistant-lane__actions">
           <Button variant="text" size="small" onClick={onEditAgain}>Edit again</Button>
+        </div>
+      )}
+      {invocation.status === 'failed' && invocation.error?.code === 'conflict' && invocation.error.retryable && onRetryEdit && (
+        <div className="assistant-lane__actions" ref={actionGroup}>
+          <Button variant="text" size="small" aria-disabled={retrying} onClick={() => void retry()}>
+            {retrying ? 'Preparing retry…' : 'Try again'}
+          </Button>
+          {retryFeedback && <p role="status" className="assistant-lane__status-text">{retryFeedback}</p>}
         </div>
       )}
     </LaneFrame>

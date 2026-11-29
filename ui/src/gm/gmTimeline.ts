@@ -32,7 +32,7 @@ import type { ChatMode, ChatResponse, TimelinePageResult } from '../api'
 import type { Exchange } from '../useChat'
 import { TIMELINE_PAGE_MAX_ITEMS } from './contracts'
 import type { AttachedCueEntry, AttachedImageEntry, ChatAnswer, DocumentLink, EditInstruction, EditInvocation,
-  ImageUse, TimelineItem, ToolInvocation } from './contracts'
+  ImageUse, TimelineEntry, TimelineItem, ToolInvocation } from './contracts'
 
 export type LoadTimelinePageFn = (conversationId: string, cursor: string | null) => Promise<TimelinePageResult>
 
@@ -85,6 +85,7 @@ export type GmTurn =
   | { kind: 'unreadable'; key: string }
   | {
       kind: 'edit'; key: string; document: DocumentLink; instruction: EditInstruction; invocation: EditInvocation
+      scope: Extract<TimelineEntry, { entry_kind: 'edit' }>['scope']
       transport?: 'sending' | 'lost'
     }
   | { kind: 'attached_cue'; key: string; cueId: string }
@@ -183,7 +184,8 @@ export function turnsFromTimeline(items: readonly TimelineItem[]): GmTurn[] {
         turns.push({ kind: 'tool', key, entryId: entry.entry_id, brief: entry.brief, invocation: entry.invocation })
         return
       case 'edit':
-        turns.push({ kind: 'edit', key, document: entry.document, instruction: entry.instruction, invocation: entry.invocation })
+        turns.push({ kind: 'edit', key, document: entry.document, instruction: entry.instruction,
+          invocation: entry.invocation, scope: entry.scope })
         return
       case 'attached_cue':
       case 'attached_image':

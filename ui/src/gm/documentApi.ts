@@ -40,6 +40,7 @@ import {
   DocumentVersionSnapshotSchema,
   EditInvocationSchema,
   EditRequestSchema,
+  EditRetryRequestSchema,
   ErrorBodySchema,
   FieldPatchRequestSchema,
   InvocationIdSchema,
@@ -209,10 +210,32 @@ export async function submitAssistantEdit(
   const parsed = EditRequestSchema.safeParse(request)
   if (!parsed.success) return { kind: 'refused', message: 'Check the edit instruction and try again.' }
   const { campaign_id, document_id, invocation_id } = parsed.data
-  const response = await send(fetchImpl, `${documentPath(campaign_id, document_id)}/edits`, {
+  return postAssistantEdit(`${documentPath(campaign_id, document_id)}/edits`, document_id, invocation_id, parsed.data, fetchImpl)
+}
+
+export async function retryAssistantEdit(
+  campaignId: string,
+  conversationId: string,
+  invocation: EditInvocation,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AssistantEditSubmission> {
+  const { document_id: documentId, invocation_id: id, attempt } = invocation
+  if (!isOpaqueId(campaignId) || !isOpaqueId(documentId) || !InvocationIdSchema.safeParse(id).success) {
+    return { kind: 'unavailable' }
+  }
+  const body = EditRetryRequestSchema.safeParse({ schema_version: CONTRACT_VERSION, conversation_id: conversationId, attempt })
+  if (!body.success) return { kind: 'unavailable' }
+  const path = `${documentPath(campaignId, documentId)}/edits/${encodeURIComponent(id)}/retry`
+  return postAssistantEdit(path, documentId, id, body.data, fetchImpl)
+}
+
+async function postAssistantEdit(
+  path: string, documentId: string, id: string, payload: unknown, fetchImpl: typeof fetch,
+): Promise<AssistantEditSubmission> {
+  const response = await send(fetchImpl, path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(parsed.data),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(120_000),
   })
   if (response === null || response.status >= 500) return { kind: 'lost' }
@@ -222,7 +245,7 @@ export async function submitAssistantEdit(
   }
   if (response.status === FORBIDDEN || response.status === NOT_FOUND) return { kind: 'unavailable' }
   const body = await bodyOf(response)
-  if (response.ok) return readEditStatus(body, document_id, invocation_id)
+  if (response.ok) return readEditStatus(body, documentId, id)
   const error = ErrorBodySchema.safeParse(body)
   return { kind: 'refused', message: error.success ? error.data.detail.message : 'The edit could not start. Try again.' }
 }

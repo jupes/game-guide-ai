@@ -253,14 +253,16 @@ describe('turnsFromTimeline — one turn per exchange, in order', () => {
     if (turn.kind === 'tool') expect(turn.invocation.tool_id).toBe('monster')
   })
 
-  it('keeps the saved edit outcome and link without carrying the selection into the turn', () => {
-    const [turn] = turnsFromTimeline([EDIT_ENTRY])
+  it('keeps only the saved edit scope summary for the lane', () => {
+    if (EDIT_ENTRY.kind !== 'ok' || EDIT_ENTRY.value.entry_kind !== 'edit') throw new Error('expected an edit entry')
+    const scope = { kind: 'selection', field: 'wants' } as const
+    const [turn] = turnsFromTimeline([{ ...EDIT_ENTRY, value: { ...EDIT_ENTRY.value, scope } }])
     expect(turn).toMatchObject({
       kind: 'edit',
       document: { document_id: 'doc_9k2f7a1c', title: 'Sister Ondrey Vashe' },
       invocation: { result: { outcome: 'changed', version_number: 3 } },
     })
-    expect(turn).not.toHaveProperty('scope')
+    expect(turn).toHaveProperty('scope', scope)
   })
 })
 

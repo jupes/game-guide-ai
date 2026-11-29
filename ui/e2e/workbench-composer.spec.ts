@@ -445,6 +445,102 @@ test('a phone edits only Voice while a manual change to Wants is saved independe
   await checkAssistantEdit(page, 'field')
 })
 
+test('a phone retries a saved selection conflict in place', async ({ page }) => {
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const id = 'inv_e2eRetryEdit000001'
+  const campaign = `/campaigns/${CAMPAIGN_ID}`
+  const documentPath = `${campaign}/documents/${DOCUMENT_ID}`
+  const editPath = `${documentPath}/edits/${id}`
+  const created_at = '2026-09-18T12:00:00Z'
+  let document = DocumentSchema.parse(DOCUMENT)
+  const failed = {
+    schema_version: 1, invocation_id: id, document_id: DOCUMENT_ID, status: 'failed',
+    attempt: 1, cancel_requested: false, created_at, updated_at: created_at, result: null,
+    error: { code: 'conflict', retryable: true, message: 'The document changed while the assistant was working. Nothing was overwritten.',
+      conflict: { write_revision: 4, fields: ['wants'] } },
+  } as const
+  const working = { ...failed, status: 'working', attempt: 2, error: null } as const
+  const done = { ...working, status: 'done', cancel_requested: true, result: {
+    outcome: 'changed', prose: '', suggestions: [], version_number: 4, write_revision: 5, changed_fields: ['wants'],
+  } } as const
+  let invocation: typeof failed | typeof working | typeof done = failed
+  let accept = false
+  let released = () => {}
+  const finish = new Promise<void>((resolve) => { released = resolve })
+  const retryBodies: unknown[] = []
+  let cancelled = 0
+  let newEdits = 0
+  await page.route((url) => url.pathname === `${campaign}/document-edit-capability`, (route) => route.fulfill({ status: 204 }))
+  await page.route((url) => url.pathname === `${campaign}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((tool) => [tool, null])) }))
+  await page.route((url) => url.pathname === documentPath, (route) => route.fulfill({ json: document }))
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [{
+      schema_version: 1, entry_id: ENTRY, entry_kind: 'edit', created_at,
+      document: { title: DOCUMENT_TITLE, document_id: DOCUMENT_ID, type: 'npc', library_category: 'npcs' },
+      scope: { kind: 'selection', field: 'wants' }, instruction: { kind: 'action', action: 'shorter' }, invocation,
+    }],
+  } }))
+  await page.route((url) => url.pathname === `${documentPath}/edits`, (route) => {
+    newEdits += 1
+    return route.fulfill({ status: 500, json: {} })
+  })
+  await page.route((url) => url.pathname === editPath, (route) => route.fulfill({ json: invocation }))
+  await page.route((url) => url.pathname === `${editPath}/cancel`, (route) => {
+    cancelled += 1
+    return route.fulfill({ json: { ...working, cancel_requested: true } })
+  })
+  await page.route((url) => url.pathname === `${editPath}/retry`, async (route) => {
+    retryBodies.push(route.request().postDataJSON())
+    if (!accept) return route.fulfill({ status: 409, json: {
+      detail: { code: 'conflict', retryable: true, message: 'The selected text has changed. Select it again.' },
+    } })
+    await finish
+    invocation = done
+    document = { ...document, data: { ...document.data, wants: 'Find the key in the old tower' }, write_revision: 5,
+      version: { ...document.version, number: 4, author: 'assistant', changed_fields: ['wants'] } }
+    return route.fulfill({ json: done })
+  })
+
+  await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
+  const chat = page.getByRole('button', { name: 'Chat', exact: true })
+  await chat.tap()
+  const message = page.getByRole('textbox', { name: 'Message', exact: true })
+  await message.fill('Preserve this ordinary draft')
+  const retry = page.getByRole('button', { name: 'Try again', exact: true })
+  await retry.tap()
+  await expect(page.getByText('The selected text has changed. Select it again.', { exact: true })).toBeVisible()
+  await expect(retry).toBeEnabled()
+  accept = true
+  await retry.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.assistant-lane__status-text')).toHaveText('Assistant is editing…')
+  const check = page.getByRole('button', { name: 'Check again', exact: true })
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+  await expect(page.locator('.assistant-lane__status-text')).toBeInViewport()
+  await expect(check).toBeInViewport({ ratio: 1 })
+  await expect(cancel).toBeInViewport({ ratio: 1 })
+  await check.tap()
+  await expect(page.locator('.assistant-lane__status-text')).toHaveText('The retry has not been confirmed yet. Check again.')
+  invocation = working
+  await cancel.tap()
+  await expect(page.locator('.assistant-lane__status-text')).toHaveText('Cancellation requested.')
+  released()
+  await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+  await expect(page.locator('.gm-thread__exchange').filter({ hasText: 'Shorten selected text' })).toHaveCount(1)
+  await expect(message).toHaveValue('Preserve this ordinary draft')
+  const body = { schema_version: 1, conversation_id: THREAD, attempt: 1 }
+  expect(retryBodies).toEqual([body, body])
+  expect(newEdits).toBe(0)
+  expect(cancelled).toBe(1)
+  await page.reload()
+  await chat.tap()
+  await expect(page.getByText('EDIT · v4', { exact: true })).toHaveCount(1)
+  await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
+  await expect(page.getByText('Find the key in the old tower', { exact: true })).toBeVisible()
+})
+
 test('a phone shortens only selected prose and keeps its chat draft', async ({ page }) => {
   await prepWorkbench(page)
   await page.setViewportSize({ width: 320, height: 700 })

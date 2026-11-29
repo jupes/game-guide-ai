@@ -1092,8 +1092,7 @@ const actionNeedsSelection = {
   issue: { path: ['instruction', 'action'], message: 'a SelectionBar action is scoped to a selection' },
 }
 
-/** CANVAS-21 to CANVAS-25. The same lifecycle and cap as a tool (X-5). After a
- * conflict, Try again re-sends the same `invocation_id` with a fresh base. */
+/** CANVAS-21 to CANVAS-25. The same lifecycle and cap as a tool (X-5). */
 export const EditRequestSchema = refusingProtoKeys(
   z
     .strictObject({
@@ -1109,6 +1108,13 @@ export const EditRequestSchema = refusingProtoKeys(
     .refine(actionNeedsSelection.check, actionNeedsSelection.issue),
 )
 export type EditRequest = z.infer<typeof EditRequestSchema>
+
+/** Retry an existing edit, identified by its route and the attempt last shown. */
+export const EditRetryRequestSchema = refusingProtoKeys(z.strictObject({
+  schema_version: z.literal(CONTRACT_VERSION),
+  conversation_id: OpaqueIdSchema,
+  attempt: z.number().int().min(1).max(100),
+}))
 
 const editResultBase = {
   prose: text(0, PROSE_MAX_CHARS),
@@ -2942,6 +2948,7 @@ export const CONTRACT_SCHEMAS: Record<string, ZodType> = {
   DocumentDeleteRequest: DocumentDeleteRequestSchema,
   CampaignDeleteRequest: CampaignDeleteRequestSchema,
   EditRequest: EditRequestSchema,
+  EditRetryRequest: EditRetryRequestSchema,
   EditInvocation: EditInvocationSchema,
   LibraryQuery: LibraryQuerySchema,
   LibraryPage: LibraryPageSchema,

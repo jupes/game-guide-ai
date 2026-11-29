@@ -377,7 +377,7 @@ function ChatPaneBody({
   // half above the other.
   const timeline = useGmTimeline(conversationId, gm, loadTimeline)
   const [focusRequest, bumpFocusRequest] = React.useReducer((count: number) => count + 1, 0)
-  const { runs: documentEdits, editTarget, editIssue, editAgain, clear: clearEditTarget, onEditStatus } = useDocumentEditComposer({
+  const { runs: documentEdits, editTarget, editIssue, editAgain, retryEdit, clear: clearEditTarget, onEditStatus } = useDocumentEditComposer({
     active: gm && destination === 'gm' && selection.kind === 'selected', conversationId, drafts,
     focus: bumpFocusRequest, notice: setArrival,
   })
@@ -396,15 +396,17 @@ function ChatPaneBody({
       const id = turn.invocation.invocation_id
       savedEdits.add(id)
       const local = documentEdits.get(id)
-      return local !== undefined && turn.invocation.status === 'working'
+      const stored = turn.invocation
+      return local !== undefined && (local.invocation.attempt > stored.attempt ||
+        (local.invocation.attempt === stored.attempt && stored.status === 'working'))
         ? { ...turn, invocation: local.invocation, transport: local.transport } : turn
     })
     const liveEdits = [...documentEdits.values()]
       .filter(({ conversationId: thread, invocation }) => thread === conversationId && !savedEdits.has(invocation.invocation_id))
-      .map(({ invocation, instruction, link, transport }) => ({
+      .map(({ invocation, instruction, link, transport, scope: editScope }) => ({
         turn: {
           kind: 'edit' as const, key: `live:${invocation.invocation_id}`, document: link,
-          instruction, invocation, transport,
+          instruction, invocation, transport, scope: editScope,
         },
         submittedAt: Date.parse(invocation.created_at),
       }))
@@ -965,6 +967,7 @@ function ChatPaneBody({
           <GmThread
             onEditStatus={onEditStatus}
             editAgain={editAgain}
+            onRetryEdit={retryEdit}
             turns={gmTurns}
             campaignId={scope?.campaignId}
             mediaScope={mediaScope}

@@ -1,7 +1,7 @@
 {
   "schema": "EditRequest",
   "direction": "request",
-  "note": "CANVAS-21 to CANVAS-25: asking the assistant to edit a document. It has an invocation id and the same lifecycle as a tool (RAIL-15 to RAIL-27), and counts under the same cap (X-5). The scope is a server-side guarantee, not a prompt suggestion (1kg.5.5): a selection names its field, its span in CODE POINTS and the exact text the GM saw, so the server can refuse a span that no longer matches before any provider work. After a conflict, Try again re-sends the same invocation id with a fresh base (CANVAS-25).",
+  "note": "CANVAS-21 to CANVAS-25: asking the assistant to edit a document. It has an invocation id and the same lifecycle as a tool (RAIL-15 to RAIL-27), and counts under the same cap (X-5). The scope is a server-side guarantee, not a prompt suggestion (1kg.5.5): a selection names its field, its span in CODE POINTS and the exact text the GM saw, so the server can refuse a span that no longer matches before any provider work. After a conflict, Try again uses EditRetryRequest (CANVAS-25).",
   "valid": [
     {
       "name": "the whole document, in the GM's words",

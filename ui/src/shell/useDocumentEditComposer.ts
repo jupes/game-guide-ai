@@ -1,9 +1,10 @@
 import * as React from 'react'
 import { CONTRACT_VERSION, type EditInstruction, type EditInvocation, type EditRequest } from '../gm/contracts'
-import { getDocument, submitAssistantEdit } from '../gm/documentApi'
+import { getDocument, retryAssistantEdit, submitAssistantEdit } from '../gm/documentApi'
 import { assistantCanEdit, documentFieldReads } from '../gm/documentFields'
 import { documentTitle } from '../gm/documentTitle'
 import type { DraftStore } from '../gm/drafts'
+import type { GmTurn } from '../gm/gmTimeline'
 import { documentTypeById } from '../gm/registry'
 import type { DocumentSelection, EditAction } from '../gm/SelectionBar'
 import { parseDraft } from '../gm/slash'
@@ -41,15 +42,17 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
   const [preparing, setPreparing] = React.useState(false)
   const [issue, setIssue] = React.useState<{ thread: string | null; draft: string; message: string } | null>(null)
   const preparingRef = React.useRef(false)
-  const session = React.useRef<{ conversationId: string | null; draft: string } | null>(null)
+  const visit = React.useMemo(() => ({ active, mode, conversationId, scopeKey: scope?.key }),
+    [active, mode, conversationId, scope?.key])
+  const session = React.useRef<{ conversationId: string | null; draft: string; visit: typeof visit } | null>(null)
   const startSelection = React.useRef<(id: string, action: EditAction, span: DocumentSelection) => Promise<string | null>>(
     () => Promise.resolve(null),
   )
 
   React.useLayoutEffect(() => {
-    session.current = active && mode === 'gm' ? { conversationId, draft: drafts.draft } : null
+    session.current = active && mode === 'gm' ? { conversationId, draft: drafts.draft, visit } : null
     return () => { session.current = null }
-  }, [active, mode, conversationId, drafts.draft])
+  }, [active, mode, conversationId, drafts.draft, visit])
 
   React.useLayoutEffect(() => {
     if (!active || mode !== 'gm') return
@@ -131,6 +134,41 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
     return null
   }
 
+  async function retry(turn: Extract<GmTurn, { kind: 'edit' }>): Promise<string | null> {
+    if (scope === null || conversationId === null || session.current?.visit !== visit || preparingRef.current) return null
+    const { invocation, document, instruction, scope: editScope } = turn
+    const id = invocation.invocation_id
+    const previous = assistantRuns.get(id)
+    if ([...assistantRuns.values()].some(({ invocation: held }) =>
+      held.document_id === invocation.document_id && held.status === 'working')) return null
+    const stillCurrent = () => isCurrentScope(scope.key) && session.current?.visit === visit
+    preparingRef.current = true
+    try {
+      if (readOpenDocument()?.document_id === invocation.document_id && !(await flushBeforeLeaving())) return null
+      if (!stillCurrent()) return null
+      const working: EditInvocation = {
+        ...invocation, attempt: invocation.attempt + 1, status: 'working', cancel_requested: false, result: null, error: null,
+      }
+      setAssistantRun(id, { conversationId, link: document, instruction, invocation: working, scope: editScope, transport: 'sending' })
+      if (readOpenDocument()?.document_id === invocation.document_id) setAssistantChange(null)
+      const response = await retryAssistantEdit(scope.campaignId, conversationId, invocation)
+      if (!isCurrentScope(scope.key)) return null
+      if (response.kind === 'ok') {
+        await acceptInvocation(response.invocation)
+        return null
+      }
+      if (response.kind === 'lost') {
+        finishAssistantRun(id, working, 'lost')
+        return null
+      }
+      setAssistantRun(id, previous)
+      return response.kind === 'refused' ? response.message
+        : response.kind === 'unavailable' ? 'This edit is unavailable.' : null
+    } finally {
+      preparingRef.current = false
+    }
+  }
+
   async function submit(instruction: EditInstruction, selected?: SelectedProse): Promise<string | null> {
     const documentId = selected?.documentId ?? target?.documentId
     if (scope === null || documentId === undefined || preparingRef.current) return null
@@ -202,6 +240,7 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
       documentId: assistantEditableDocumentId,
       onPress: () => requestAssistantArm(undefined, assistantEditableDocumentId),
     } : undefined,
+    retryEdit: active && scope !== null && conversationId !== null ? retry : undefined,
     editTarget: target && {
       title: target.title, field: target.field?.label, preparing, documentBusy,
       onSubmit: (text: string) => void submit({ kind: 'text', text }), onClear: clear,
