@@ -35,6 +35,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.chat.error` | boolean | `boolean` | `/chat` middleware |
 | `service.chat.error_category` | categorical | `validation`, `dependency`, `handler`, `unknown` | `/chat` middleware |
 | `service.workbench.document_version_action` | categorical | `fields_saved`, `field_conflict`, `version_restored`, `version_sealed` | GM document routes |
+| `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
 | `ui.web_vital.ttfb_ms` | numeric | `ms` | browser |
 | `ui.web_vital.fcp_ms` | numeric | `ms` | browser |
 | `ui.web_vital.lcp_ms` | numeric | `ms` | browser |
@@ -74,6 +75,12 @@ restore, and seal routes emit after a change commits. A rejected overlapping fie
 `field_conflict` after the transaction rolls back. A retry that leaves the document unchanged
 produces no point. These counts cover the three direct document routes. See the
 [usage ledger](../runbooks/usage-capture.md) for provider calls made during AI edits.
+
+A table transition point carries only the action. Sessions emit when a start, end, expiry,
+or rotation commits. A reveal update emits once, and replacing a disclosure can produce one
+stop point alongside the new display point. Stop-all can end several disclosures in one
+transaction. An empty Stop remains in the audit ledger as an authorized request and produces
+no transition point. Session closure records the session action for its implicit cleanup.
 
 ## Transport, storage, and failure behavior
 

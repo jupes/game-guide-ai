@@ -86,6 +86,7 @@ from .audit_log import ActorKind, AuditAction, AuditLog, Decision, DetailValue, 
 from .campaign_store import CampaignStore, aware
 from .db import CampaignAuthzMissing, TransactionalDatabase, UnitOfWork
 from .document_store import DocumentStore
+from .metrics import MetricsSink, NoopMetricsSink, record_table_transition
 from .reconciliation import SlotReconcile
 from .reveal_scope import (
     TABLE,
@@ -306,6 +307,7 @@ class Reveals:
         documents: DocumentStore,
         audit: AuditLog,
         attempts: int = DEADLOCK_ATTEMPTS,
+        metrics: MetricsSink = NoopMetricsSink(),
     ) -> None:
         if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
             raise ValueError("a reveal is tried at least once")
@@ -316,6 +318,7 @@ class Reveals:
         self._documents = documents
         self._audit = audit
         self._attempts = attempts
+        self._metrics = metrics
 
     # ── Confirm ──────────────────────────────────────────────────────────────
 
@@ -382,15 +385,17 @@ class Reveals:
         for change in written.taken:
             self._record_stop(unit, after, owner_id, command.command_id, change, moment)
         shown = written.disclosure
+        action = AuditAction.REVEAL_UPDATED if written.kind == "updated" else AuditAction.REVEAL_DISPLAYED
         self._record(
             unit,
             after,
             owner_id,
-            AuditAction.REVEAL_UPDATED if written.kind == "updated" else AuditAction.REVEAL_DISPLAYED,
+            action,
             _detail(after, command.command_id, shown, _targets_of(targets)),
             None,
             moment,
         )
+        unit.on_commit(lambda: record_table_transition(self._metrics, action))
         # 11. The picture, in the same transaction.
         picture = self._reveals.picture(unit, campaign_id, owner_id=owner_id, now=moment)
         if picture is None:
@@ -648,6 +653,7 @@ class Reveals:
             change.reason.value,
             moment,
         )
+        unit.on_commit(lambda: record_table_transition(self._metrics, AuditAction.REVEAL_STOPPED))
 
 
 def _targets_of(targets: Targets) -> tuple[str, ...]:

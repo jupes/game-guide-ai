@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from .audit_log import AuditAction
 from .workbench_contracts import DocumentTypeId
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,10 @@ _UI_LABELS = frozenset(
 _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
 _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
+_TABLE_TRANSITIONS = frozenset({
+    AuditAction.SESSION_STARTED, AuditAction.SESSION_ENDED, AuditAction.SESSION_EXPIRED, AuditAction.SESSION_ROTATED,
+    AuditAction.REVEAL_DISPLAYED, AuditAction.REVEAL_UPDATED, AuditAction.REVEAL_STOPPED,
+})
 
 _CATALOG = {
     "service.chat.duration_ms": {
@@ -110,6 +115,13 @@ _CATALOG = {
         "labels": _DOCUMENT_TYPE_LABEL,
         "required_labels": _DOCUMENT_TYPE_LABEL,
         "categories": frozenset(get_args(DocumentVersionAction)),
+    },
+    "service.workbench.table_transition": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": frozenset(),
+        "required_labels": frozenset(),
+        "categories": frozenset(action.value for action in _TABLE_TRANSITIONS),
     },
 }
 
@@ -293,4 +305,10 @@ def record_document_version_action(
     record_safely(sink, CategoricalMetricPoint(
         name="service.workbench.document_version_action", kind="categorical", unit="category",
         value=action, labels=MetricLabels(document_type=document_type),
+    ))
+
+
+def record_table_transition(sink: MetricsSink, action: AuditAction) -> None:
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.table_transition", kind="categorical", unit="category", value=action.value,
     ))

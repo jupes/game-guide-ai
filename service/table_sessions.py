@@ -82,6 +82,7 @@ from .audit_log import ActorKind, AuditAction, AuditLog, Decision, ObjectKind
 from .campaign_store import CampaignStore, MissingParent, NotLive, aware
 from .db import CampaignAuthzMissing, TransactionalDatabase, UnitOfWork
 from .jobs import Job, JobContext, JobHandler, JobQueue
+from .metrics import MetricsSink, NoopMetricsSink, record_table_transition
 from .table_session_store import (
     ENDED,
     EXPIRED,
@@ -237,6 +238,7 @@ class TableSessions:
         reconcile: EnqueueReconcile,
         clock: Callable[[], datetime] | None = None,
         dividers: EnqueueDivider | None = None,
+        metrics: MetricsSink = NoopMetricsSink(),
     ) -> None:
         self._db = db
         self._campaigns = campaigns
@@ -246,6 +248,7 @@ class TableSessions:
         self._reconcile = reconcile
         self._clock = clock if clock is not None else (lambda: datetime.now(UTC))
         self._dividers = dividers
+        self._metrics = metrics
 
     def _now(self, now: datetime | None) -> datetime:
         """The request's one clock: the caller's, or this service's, captured once."""
@@ -326,6 +329,7 @@ class TableSessions:
             detail={"session_id": session.id, "generation": session.link_generation},
             now=moment,
         )
+        unit.on_commit(lambda: record_table_transition(self._metrics, AuditAction.SESSION_STARTED))
         self._jobs.enqueue(
             unit,
             EXPIRE_KIND,
@@ -459,6 +463,7 @@ class TableSessions:
             },
             now=moment,
         )
+        unit.on_commit(lambda: record_table_transition(self._metrics, action))
 
     def _check_bound(self, unit: UnitOfWork, campaign_id: str, moment: datetime) -> None:
         seen = self._audit.count_since(

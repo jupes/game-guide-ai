@@ -38,6 +38,7 @@ from service.app import app, require_session
 from service.auth_store import User
 from service.document_store import InMemoryDocumentStore
 from service.invites import Role
+from service.metrics import MetricPoint, MetricsSink, NoopMetricsSink
 from service.participant_store import InMemoryParticipantStore
 from service.ratelimit import SlidingWindowLimiter
 from service.reveal_scope import ParticipantsAudience, TableAudience
@@ -81,6 +82,8 @@ class Rig:
         self,
         rows_type: type[InMemoryRevealStore] = InMemoryRevealStore,
         service_type: type[Reveals] = Reveals,
+        *,
+        metrics: MetricsSink = NoopMetricsSink(),
     ) -> None:
         self.twin: Twin
         self.twin, self.rows = _twin(rows_type)
@@ -93,6 +96,7 @@ class Rig:
             reveals=self.rows,
             documents=self.twin.documents,
             audit=self.twin.audit,
+            metrics=metrics,
         )
 
     @property
@@ -393,6 +397,54 @@ def test_a3_confirm_to_the_table_and_its_replay_write_nothing_twice(rig: Rig, cl
     assert replay.status_code == 200 and replay.json() == first.json()
     assert rig.actions() == ["reveal.displayed"], "a replay writes nothing"
     assert rig.twin.epoch() == before + 1
+
+
+def test_reveal_metrics_count_changes_and_exclude_empty_stops(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    points: list[MetricPoint] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+
+    rig = Rig(metrics=Sink())
+    _use(rig)
+    initial = rig.twin.epoch()
+    with monkeypatch.context() as m:
+        m.setattr(rig.rows, "picture", lambda *args, **kwargs: None)
+        assert _confirm(client, rig.campaign, rig.body()).status_code == 409
+    assert rig.twin.epoch() == initial
+    assert rig.actions() == []
+    assert points == []
+
+    original = rig.body()
+    assert _confirm(client, rig.campaign, original).status_code == 200
+    assert _confirm(client, rig.campaign, original).status_code == 200
+    assert _confirm(client, rig.campaign, rig.body(epoch=initial)).status_code == 409
+    assert _confirm(client, rig.campaign, rig.body(mask=["qualifier"])).status_code == 200
+    replacement = rig.new_document({"name": "A second dossier"})
+    assert _confirm(client, rig.campaign, rig.body(document=replacement)).status_code == 200
+    seat = rig.seat("confirmed", PLAYER)
+    private = rig.body(audience={"kind": "participants", "participant_ids": [seat]})
+    assert _confirm(client, rig.campaign, private).status_code == 200
+
+    stop = secrets.token_urlsafe(16)
+    assert _stop(client, rig.campaign, command=stop).status_code == 200
+    assert _stop(client, rig.campaign, command=stop).status_code == 200
+    assert _stop(client, rig.campaign).status_code == 200
+    _as(GM_B)
+    assert _confirm(client, rig.campaign, rig.body()).status_code == 404
+    assert [point.model_dump(mode="json", exclude_none=True) for point in points] == [
+        {"name": "service.workbench.table_transition", "kind": "categorical", "unit": "category",
+         "value": action, "labels": {}}
+        for action in (
+            "reveal.displayed", "reveal.updated", "reveal.stopped", "reveal.displayed", "reveal.displayed",
+            "reveal.stopped", "reveal.stopped",
+        )
+    ]
+    # An empty Stop still leaves an audit row.
+    assert rig.actions() == [point.value for point in points] + ["reveal.stopped"]
 
 
 # ── A4: stale epochs ─────────────────────────────────────────────────────────
