@@ -126,19 +126,25 @@ export function TextField({
   React.useLayoutEffect(sizeToDraft, [sizeToDraft, value])
 
   // A pane switch or rotation can change line wrapping without editing the draft.
-  // Observe the row's width only so adjusting the field height cannot feed back.
+  // Respond to width changes on the next frame. Changing the child's height
+  // during observer delivery can resize the same row and other observed panes.
   React.useEffect(() => {
     const row = textareaRef.current?.parentElement
     if (!autoGrow || !multiline || !row || typeof ResizeObserver === 'undefined') return
     let width: number | undefined
+    let frame = 0
     const observer = new ResizeObserver(([entry]) => {
       const nextWidth = entry.contentRect.width
       if (nextWidth === width) return
       width = nextWidth
-      if (width > 0) sizeToDraft()
+      cancelAnimationFrame(frame)
+      if (width > 0) frame = requestAnimationFrame(sizeToDraft)
     })
     observer.observe(row)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
   }, [autoGrow, multiline, sizeToDraft])
   // Associate the label with its control so assistive tech (and getByLabelText)
   // can resolve it — password/email inputs have no implicit accessible name.

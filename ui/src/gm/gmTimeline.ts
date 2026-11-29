@@ -83,7 +83,10 @@ export type GmTurn =
     }
   /** An `opaque` entry or one this client cannot read: RAIL-24's placeholder (X-8). */
   | { kind: 'unreadable'; key: string }
-  | { kind: 'edit'; key: string; document: DocumentLink; instruction: EditInstruction; invocation: EditInvocation }
+  | {
+      kind: 'edit'; key: string; document: DocumentLink; instruction: EditInstruction; invocation: EditInvocation
+      transport?: 'sending' | 'lost'
+    }
   | { kind: 'attached_cue'; key: string; cueId: string }
   | { kind: 'attached_image'; key: string; entryId: string; assetId: string; use: ImageUse }
   /** A session boundary (1kg.3.5): not an exchange, drawn between them. */

@@ -54,6 +54,19 @@
   font-size: 11px;
 }
 
+.gm-composer__edit-target {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--aether-space-2);
+  color: var(--md-sys-color-on-surface);
+}
+
+.gm-composer__edit-target > span {
+  overflow-wrap: anywhere;
+}
+
 /* RAIL-5, RAIL-6, SLASH-3, SLASH-4 — one inline line for every refusal. */
 .gm-composer__message {
   margin: 0;
@@ -84,6 +97,24 @@
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
+}
+
+@media (width <= 390px) {
+  .gm-composer__row:has(.gm-composer__edit-submit) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: end;
+  }
+
+  .gm-composer__row:has(.gm-composer__edit-submit) .gm-composer__combobox {
+    grid-column: 2;
+  }
+
+  .gm-composer__edit-submit {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+  }
 }
 
 @media (height <= 460px) {

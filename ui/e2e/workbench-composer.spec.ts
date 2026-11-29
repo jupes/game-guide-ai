@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
-import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type FieldPatchRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
+import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, TOOL_IDS, type AssetRef, type EditRequest, type FieldPatchRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
 import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
 
 const THREAD = 'cnv_e2eWorkbenchThread00000001'
@@ -69,6 +69,9 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
   expect(scrollAfterManualMove).toBe(0)
 
   await page.setViewportSize({ width: 390, height: 844 })
+  // Keep the wide layout for a paint so the two viewport changes are delivered
+  // as separate observations, as they are when someone rotates the device.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
   await page.setViewportSize({ width: 320, height: 700 })
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
@@ -120,6 +123,152 @@ test('a GM can start and end the live table from the phone workspace', async ({ 
   await expect(controls.getByRole('button', { name: 'Start session' })).toBeVisible()
   expect(actions).toEqual(['start', 'end'])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('a phone starts an explicit one-shot document edit and records the result', async ({ page }) => {
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const campaign = `/campaigns/${CAMPAIGN_ID}`
+  const path = `${campaign}/documents/${DOCUMENT_ID}`
+  let enabled = false
+  let document = DocumentSchema.parse(DOCUMENT)
+  let item: TimelineEntry | null = null
+  const editRequests: EditRequest[] = []
+  const calls: string[] = []
+  const created_at = '2026-09-18T12:00:00Z'
+  let cancelRequested = false
+  let release = () => {}
+  const finish = new Promise<void>((resolve) => { release = resolve })
+  await page.route((url) => url.pathname === `${campaign}/document-edit-capability`,
+    (route) => route.fulfill({ status: enabled ? 204 : 404 }))
+  await page.route((url) => url.pathname === `${campaign}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: item === null ? [] : [item],
+  } }))
+  await page.route((url) => url.pathname === path, (route) => {
+    if (route.request().method() === 'PATCH') {
+      calls.push('autosave')
+      const patch = route.request().postDataJSON() as FieldPatchRequest
+      expect(patch).toMatchObject({ base_write_revision: 4, fields: { voice: 'A quiet warning' } })
+      document = { ...document, write_revision: 5, data: { ...document.data, ...patch.fields } }
+    }
+    return route.fulfill({ json: document })
+  })
+  await page.route((url) => url.pathname.startsWith(`${path}/edits/`) && url.pathname.endsWith('/cancel'), (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(new URL(route.request().url()).pathname).toBe(`${path}/edits/${editRequests[0].invocation_id}/cancel`)
+    cancelRequested = true
+    return route.fulfill({ json: {
+      schema_version: 1, invocation_id: editRequests[0].invocation_id, document_id: DOCUMENT_ID, status: 'working',
+      attempt: 1, cancel_requested: true, created_at, updated_at: created_at, result: null, error: null,
+    } })
+  })
+  await page.route((url) => url.pathname === `${path}/edits`, async (route) => {
+    calls.push('edit')
+    const request = route.request().postDataJSON() as EditRequest
+    editRequests.push(request)
+    expect(request).toMatchObject({
+      campaign_id: CAMPAIGN_ID, conversation_id: THREAD, document_id: DOCUMENT_ID,
+      base_write_revision: 5, scope: { kind: 'document' }, instruction: { kind: 'text', text: 'Make her voice urgent' },
+    })
+    await finish
+    const invocation = {
+      schema_version: 1, invocation_id: request.invocation_id, document_id: DOCUMENT_ID,
+      status: 'done', attempt: 1, cancel_requested: cancelRequested, created_at, updated_at: created_at,
+      result: { outcome: 'changed', prose: '', suggestions: [], version_number: 4, write_revision: 6, changed_fields: ['voice'] },
+      error: null,
+    } as const
+    item = {
+      schema_version: 1, entry_id: ENTRY, entry_kind: 'edit', created_at,
+      document: { title: DOCUMENT_TITLE, document_id: DOCUMENT_ID, type: 'npc', library_category: 'npcs' },
+      scope: request.scope, instruction: request.instruction, invocation: { ...invocation,
+        result: { ...invocation.result, suggestions: [], changed_fields: ['voice'] },
+      },
+    }
+    document = {
+      ...document, write_revision: 6, data: { ...document.data, voice: 'Every word is urgent' },
+      version: { ...document.version, number: 4, author: 'assistant', changed_fields: ['voice'] },
+    }
+    return route.fulfill({ json: invocation })
+  })
+  await page.route('**/chat', (route) => route.fulfill({ json: {
+    answer: 'The southern gate is open.', sources: [], answerable: true, mode: 'gm', conversation_id: THREAD,
+  } }))
+
+  await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
+  const canvas = page.getByRole('region', { name: DOCUMENT_TITLE })
+  const more = canvas.getByRole('button', { name: 'More canvas actions' })
+  const arm = canvas.getByRole('menuitem', { name: 'Edit with assistant' })
+  const chat = page.getByRole('button', { name: 'Chat', exact: true })
+  const showCanvas = page.getByRole('button', { name: 'Canvas', exact: true })
+  const message = page.getByRole('textbox', { name: 'Message', exact: true })
+  const send = page.getByRole('button', { name: 'Edit document', exact: true })
+  await more.tap()
+  await expect(canvas.getByRole('menuitem', { name: 'Version history' })).toBeVisible()
+  await expect(arm).toHaveCount(0)
+  enabled = true
+  await page.reload()
+  await chat.tap()
+  await message.fill('/npc an existing tool brief')
+  await showCanvas.tap()
+  await more.tap()
+  await arm.tap()
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('/npc an existing tool brief')
+  await expect(message).toHaveAccessibleDescription('Clear the /command first')
+  await expect(page.locator('.gm-composer__message')).toHaveText('Clear the /command first')
+  await expect(send).toHaveCount(0)
+
+  await message.fill('Keep this instruction')
+  await showCanvas.tap()
+  await more.tap()
+  await arm.tap()
+  await expect(message).toBeFocused()
+  await expect(page.locator('.gm-composer__edit-target')).toContainText(`Editing ${DOCUMENT_TITLE} · whole document`)
+  await expect(page.getByRole('combobox', { name: 'Message', exact: true })).toHaveCount(0)
+  expect((await message.boundingBox())?.width).toBeGreaterThanOrEqual(160)
+  await expect(send).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(send).toHaveCount(0)
+  await expect(message).toHaveValue('Keep this instruction')
+  expect(calls).toEqual([])
+
+  await showCanvas.tap()
+  await more.tap()
+  await arm.tap()
+  await page.getByRole('group', { name: 'GM tools' }).getByRole('button', { name: 'NPC', exact: true }).tap()
+  await expect(message).toHaveValue('/npc Keep this instruction')
+  await expect(send).toHaveCount(0)
+  await message.fill('')
+
+  await showCanvas.tap()
+  await canvas.getByRole('button', { name: 'Edit Voice' }).tap()
+  await canvas.getByRole('textbox', { name: 'Voice', exact: true }).fill('A quiet warning')
+  await more.tap()
+  await arm.tap()
+  await message.fill('Make her voice urgent')
+  await send.tap()
+  await expect.poll(() => calls).toEqual(['autosave', 'edit'])
+  await expect(page.locator('.assistant-lane__status-text')).toHaveText('Assistant is editing…')
+  await page.getByRole('button', { name: 'Cancel', exact: true }).tap()
+  await expect(page.locator('.assistant-lane__status-text')).toHaveText('Cancellation requested.')
+  await showCanvas.tap()
+  await expect(canvas.getByRole('button', { name: 'Edit Voice' })).toHaveCount(0)
+  await expect(canvas.getByRole('button', { name: 'Edit Tags' })).toBeVisible()
+  release()
+  await expect(canvas.getByText('Every word is urgent', { exact: true })).toBeVisible()
+  await expect(canvas.getByRole('button', { name: 'Got it' })).toBeVisible()
+  await chat.tap()
+  await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+  await expect(send).toHaveCount(0)
+  await message.fill('Which gate is open?')
+  await page.getByRole('button', { name: 'Send message', exact: true }).tap()
+  await expect(page.getByText('The southern gate is open.', { exact: true })).toBeVisible()
+  expect(editRequests).toHaveLength(1)
+  await page.reload()
+  await chat.tap()
+  await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
 })
 
 test('a phone keeps the GM draft, runs from Send, and restores the result after reload', async ({ page }) => {

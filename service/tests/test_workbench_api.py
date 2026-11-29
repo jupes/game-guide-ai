@@ -1030,6 +1030,7 @@ EXPECTED_WORKBENCH_ROUTES = {
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/seal"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/archive"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/unarchive"),
+    ("GET", "/campaigns/{campaign_id}/document-edit-capability"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/edits"),
     ("GET", "/campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}"),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}/cancel"),

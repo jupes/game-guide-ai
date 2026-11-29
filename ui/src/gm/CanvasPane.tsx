@@ -104,6 +104,8 @@ export interface CanvasPaneProps {
   onStopReveal?: () => void
   /** EXPORT-1: opens the export menu (1kg.6.6). It never downloads by itself. */
   onExport?: () => void
+  /** CANVAS-21: fills the composer target. Submitting is a separate gesture. */
+  onArmAssistantEdit?: () => void
   /** CANVAS-27's disclosure state. @default false */
   historyOpen?: boolean
   onToggleHistory?: () => void
@@ -151,6 +153,7 @@ export function CanvasPane({
   onReveal,
   onStopReveal,
   onExport,
+  onArmAssistantEdit,
   historyOpen = false,
   onToggleHistory,
   history,
@@ -183,7 +186,8 @@ export function CanvasPane({
   const editedAt = updatedAt === null ? null : formatTimestamp(updatedAt, locale)
   const full = layout === 'fullScreen'
   const compact = layout === 'compact'
-  const inMenu = full && (onExport !== undefined || (versionNumber !== null && onToggleHistory !== undefined))
+  const inMenu = full && (onArmAssistantEdit !== undefined || onExport !== undefined ||
+    (versionNumber !== null && onToggleHistory !== undefined))
 
   // ── CANVAS-32 ──────────────────────────────────────────────────────────────
   // Both targets arrive as refs. A control that has been removed from the
@@ -343,6 +347,11 @@ export function CanvasPane({
           </Button>
         )}
 
+        {!full && onArmAssistantEdit !== undefined && (
+          <Button variant="text" size="small" icon="auto_awesome" onClick={onArmAssistantEdit}>
+            Edit with assistant
+          </Button>
+        )}
         {!full && historyDisclosure}
         {!full && exportControl}
 
@@ -364,6 +373,15 @@ export function CanvasPane({
             </button>
             {menuOpen && (
               <div className="gm-canvas__menu" role="menu" id={menuId} ref={menuRef} aria-label="Canvas actions">
+                {onArmAssistantEdit !== undefined && (
+                  <button type="button" role="menuitem" className="gm-canvas__menu-item" onClick={() => {
+                    closeMenu(false)
+                    onArmAssistantEdit()
+                  }}>
+                    <span className="material-symbols-rounded" aria-hidden="true">auto_awesome</span>
+                    Edit with assistant
+                  </button>
+                )}
                 {versionNumber !== null && onToggleHistory !== undefined && (
                   <button
                     type="button"

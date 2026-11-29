@@ -15,9 +15,10 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '../ds/Button'
 import { IconButton } from '../ds/IconButton'
 import { TextField } from '../ds/TextField'
-import { BRIEF_MAX_CHARS, CHAT_TEXT_MAX_CHARS, codePointLength } from './contracts'
+import { BRIEF_MAX_CHARS, CHAT_TEXT_MAX_CHARS, codePointLength, trimWire } from './contracts'
 import type { ToolId } from './contracts'
 import type { Tool, ToolAvailability } from './registry'
 import { CustomiseRailDialog } from './CustomiseRailDialog'
@@ -68,6 +69,8 @@ export interface ToolComposerProps {
   workbenchBusy?: boolean
   /** CANVAS-22: slash parsing is off while an edit is armed. */
   slashEnabled?: boolean
+  editTarget?: { title: string; preparing: boolean; onSubmit: (instruction: string) => void; onClear: () => void }
+  editIssue?: string
   placeholder?: string
   hint?: string | null
   /** SLASH-12: the live region is debounced so arrowing does not flood it. */
@@ -95,6 +98,8 @@ export function ToolComposer({
   chatPending = false,
   workbenchBusy = false,
   slashEnabled = true,
+  editTarget,
+  editIssue,
   placeholder = 'Ask…',
   hint,
   announceDelayMs = 150,
@@ -123,7 +128,8 @@ export function ToolComposer({
 
   React.useEffect(() => () => onCustomiseOpenChange?.(false), [onCustomiseOpenChange])
 
-  const parse = React.useMemo(() => parseDraft(draft, { slashEnabled }), [draft, slashEnabled])
+  const parseSlash = slashEnabled && editTarget === undefined
+  const parse = React.useMemo(() => parseDraft(draft, { slashEnabled: parseSlash }), [draft, parseSlash])
   const armed = armedTool(parse)
 
   const setDraft = React.useCallback(
@@ -139,11 +145,12 @@ export function ToolComposer({
   /** RAIL-1 and table 3.2 — the one thing every surface does. */
   const arm = React.useCallback(
     (tool: Tool) => {
+      editTarget?.onClear()
       caretToEnd.current = true
       setDraft(armDraft(draft, tool))
       fieldRef.current?.focus()
     },
-    [draft, setDraft],
+    [draft, editTarget, setDraft],
   )
 
   const menu = useSlashMenu({ parse, availability, onAccept: arm, focused })
@@ -186,6 +193,13 @@ export function ToolComposer({
 
   const submit = React.useCallback(() => {
     if (chatPending || workbenchBusy) return
+    if (editTarget) {
+      const instruction = trimWire(draft)
+      if (!editTarget.preparing && instruction !== '' && codePointLength(instruction) <= BRIEF_MAX_CHARS) {
+        editTarget.onSubmit(instruction)
+      }
+      return
+    }
     const outcome = submitDraft(draft, { availability, campaignSelected, slashEnabled })
     switch (outcome.kind) {
       case 'none':
@@ -205,29 +219,34 @@ export function ToolComposer({
         // SLASH-4: the draft stays. Nothing is sent, and nothing is discarded.
         setBlocked(outcome)
     }
-  }, [availability, campaignSelected, chatPending, draft, onChat, onDraftChange, onInvoke, slashEnabled, workbenchBusy])
+  }, [availability, campaignSelected, chatPending, draft, editTarget, onChat, onDraftChange, onInvoke, slashEnabled, workbenchBusy])
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (menu.handleKeyDown(event)) return
       if (event.nativeEvent.isComposing) return
+      if (event.key === 'Escape' && editTarget) {
+        event.preventDefault()
+        editTarget.onClear()
+        return
+      }
       // Enter sends, Shift+Enter is a newline — today's composer contract.
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault()
         submit()
       }
     },
-    [menu, submit],
+    [editTarget, menu, submit],
   )
 
-  const length = briefLength(parse)
-  const plainLength = parse.kind === 'plain' || parse.kind === 'escaped' ? codePointLength(draft) : 0
+  const length = editTarget ? codePointLength(trimWire(draft)) : briefLength(parse)
+  const plainLength = editTarget === undefined && (parse.kind === 'plain' || parse.kind === 'escaped') ? codePointLength(draft) : 0
   const plainOverLength = plainLength > CHAT_TEXT_MAX_CHARS
   const overLength = length > BRIEF_MAX_CHARS || plainOverLength
-  const sendUnavailable = chatPending || workbenchBusy
-  const message = plainOverLength
+  const sendUnavailable = chatPending || workbenchBusy || editTarget?.preparing === true
+  const message = editIssue ?? (plainOverLength
     ? `${plainLength} of ${CHAT_TEXT_MAX_CHARS} characters — shorten your message to send it.`
-    : overLength ? briefCounterMessage(length) : workbenchBusy ? WAITING_MESSAGE : (blocked?.message ?? null)
+    : overLength ? briefCounterMessage(length) : workbenchBusy ? WAITING_MESSAGE : (blocked?.message ?? null))
   const dialog = (
     <CustomiseRailDialog
       open={customising}
@@ -284,15 +303,26 @@ export function ToolComposer({
           </div>
         )}
 
+        {editTarget && (
+          <div className="gm-composer__edit-target">
+            <span>Editing {editTarget.title} · whole document</span>
+            <IconButton icon="close" ariaLabel="Clear document edit target" onClick={() => {
+              editTarget.onClear()
+              fieldRef.current?.focus()
+            }} />
+          </div>
+        )}
+
         {message && (
-          <p className="gm-composer__message" id={messageId} role={plainOverLength ? undefined : 'status'}>
+          <p className="gm-composer__message" id={messageId} role={plainOverLength || editIssue ? undefined : 'status'}>
             {message}
           </p>
         )}
       </div>
       <div className="gm-composer__row">
         {attachmentControl}
-        {/* The composer IS a combobox — it has had `aria-autocomplete="list"`,
+        {/* With slash commands active the composer is a combobox — it has
+            `aria-autocomplete="list"`,
             an `aria-controls` popup and `aria-activedescendant` since 1kg.3.3 —
             but it never said so, so assistive tech was never told a popup
             existed or whether it was open. (SLASH-12's debounced live region
@@ -320,10 +350,10 @@ export function ToolComposer({
             both is what the ARIA 1.1 wrapper shape costs. Kept deliberately. */}
         <div
           className="gm-composer__combobox"
-          role="combobox"
-          aria-label="Message"
-          aria-expanded={menu.open}
-          aria-haspopup="listbox"
+          role={editTarget ? undefined : 'combobox'}
+          aria-label={editTarget ? undefined : 'Message'}
+          aria-expanded={editTarget ? undefined : menu.open}
+          aria-haspopup={editTarget ? undefined : 'listbox'}
           {...(menu.open ? { 'aria-controls': menu.listboxId } : {})}
         >
           <TextField
@@ -338,21 +368,24 @@ export function ToolComposer({
             onBlur={() => setFocused(false)}
             placeholder={placeholder}
             aria-label="Message"
-            aria-autocomplete="list"
+            aria-autocomplete={editTarget ? undefined : 'list'}
             {...(menu.open ? { 'aria-controls': menu.listboxId } : {})}
             {...(menu.activeOptionId ? { 'aria-activedescendant': menu.activeOptionId } : {})}
             aria-invalid={overLength || undefined}
-            aria-describedby={overLength ? messageId : undefined}
+            aria-describedby={overLength || editIssue ? messageId : undefined}
             ref={attachField}
           />
         </div>
-        <IconButton
+        {editTarget ? (
+          <Button variant="tonal" size="small" className="gm-composer__edit-submit" onClick={submit}
+            disabled={sendUnavailable || overLength || trimWire(draft) === ''}>Edit document</Button>
+        ) : <IconButton
           icon="send"
           // RAIL-3: the Send button says what it will run.
           ariaLabel={armed ? `Run ${armed.label} tool` : 'Send message'}
           onClick={submit}
           disabled={sendUnavailable || plainOverLength || draft.trim() === ''}
-        />
+        />}
       </div>
 
       {/* SLASH-12's live region. Polite, debounced, and the only thing that

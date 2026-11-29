@@ -181,6 +181,25 @@ def test_edit_routes_require_the_gm_role_and_same_origin_for_writes(world: World
         assert response.headers["Cache-Control"] == "no-store"
     assert world.spent == world.provider.calls == world.ledger.count_reads == []
 
+def test_edit_capability_checks_owner_flag_campaign_and_model(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = f"/campaigns/{world.campaign}/document-edit-capability"
+    allowed = world.web.get(path)
+    assert (allowed.status_code, allowed.content, allowed.headers["Cache-Control"]) == (204, b"", "no-store")
+    world.enabled = False
+    dark = world.web.get(path)
+    assert (dark.status_code, dark.headers["Cache-Control"]) == (404, "no-store")
+    world.enabled = True
+    world.who = 2
+    assert world.web.get(path).content == dark.content
+    world.who = 1
+    with monkeypatch.context() as scoped:
+        scoped.setattr(document_edits, "workbench_profile", lambda alias: None)
+        assert world.web.get(path).content == dark.content
+    with world.db.transaction() as unit:
+        assert world.stores.campaigns.set_archived(unit, world.campaign, owner_id=1, archived=True, now=world.now)
+    assert world.web.get(path).content == dark.content
+    assert world.spent == world.provider.calls == world.ledger.count_reads == []
+
 
 def test_selection_mismatch_is_free_and_leaves_the_gm_version_open(world: World) -> None:
     scope = {**world.selected(), "text": "x" * (world.selected()["end"] - world.selected()["start"])}

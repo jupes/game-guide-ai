@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import TypeAdapter, ValidationError
 
 import config
@@ -109,6 +109,25 @@ def build_router(
 ) -> APIRouter:
     router = workbench_router(gm)
     base = "/campaigns/{campaign_id}/documents/{document_id}/edits"
+
+    @router.get("/campaigns/{campaign_id}/document-edit-capability", status_code=204, include_in_schema=False)
+    def capability(
+        campaign_id: str, user: SessionData = Depends(gm), stores: EditStores = Depends(get_edit_stores),
+        enabled: bool = Depends(get_edit_settings), db: TransactionalDatabase | None = Depends(database),
+    ) -> Response:
+        if not ident.is_id(ident.CAMPAIGN, campaign_id) or not enabled or document_edits.edit_model(user) is None:
+            not_found()
+        if db is None:
+            raise _unavailable()
+
+        def check() -> Response:
+            with db.transaction() as unit:
+                campaign = stores.campaigns.get(unit, campaign_id, owner_id=user.user_id)
+                if campaign is None or campaign.is_archived:
+                    raise NotFound()
+            return Response(status_code=204)
+
+        return _answered(check)
 
     @router.post(base, response_model=EditInvocation)
     def create(

@@ -518,6 +518,27 @@ describe('closing and the view (T-5, C-5)', () => {
   })
 })
 
+describe('one-shot assistant targets (CANVAS-22)', () => {
+  it.each(['close', 'switch'] as const)('clears every conversation target after a canvas %s', async (leave) => {
+    await mountSelected()
+    await run(() => open('doc_a'))
+    const target = { documentId: 'doc_a', title: 'Ondrey' }
+    act(() => {
+      live.a.setAssistantTarget(null, target)
+      live.a.setAssistantTarget('cnv_a', target)
+      live.a.setAssistantTarget('cnv_b', target)
+      live.nav.setMode('sage')
+    })
+    expect(live.a.readAssistantTarget('cnv_a')).toBe(target)
+    act(() => live.nav.setMode('gm'))
+    expect(live.a.readAssistantTarget('cnv_b')).toBe(target)
+    if (leave === 'close') await run(() => live.a.closeDocument())
+    else await run(() => open('doc_b'))
+    await run(() => open('doc_a'))
+    for (const thread of [null, 'cnv_a', 'cnv_b']) expect(live.a.readAssistantTarget(thread)).toBeUndefined()
+  })
+})
+
 describe('hidden, not closed (CANVAS-9)', () => {
   it('a document stays open through Sage and returns with the GM channel (AE-73)', async () => {
     const { server } = await mountSelected()

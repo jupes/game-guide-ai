@@ -281,6 +281,12 @@ def _target(record: DocumentRecord, scope: EditScope, instruction: EditInstructi
     return target
 
 
+def edit_model(session: SessionData) -> str | None:
+    """The selected model alias when it supports assistant document edits."""
+    alias = resolve_tool_model(session)
+    return alias if workbench_profile(alias) is not None else None
+
+
 def _submit(
     db: TransactionalDatabase, stores: EditStores, session: SessionData, request: EditRequest, *,
     enabled: bool, clock: Clock, chat_turns_today: int | Callable[[UnitOfWork, datetime], int],
@@ -308,8 +314,8 @@ def _submit(
             raise Refused(409, ErrorCode.EDIT_DISABLED, DISABLED)
         if parent.archived_at is not None:
             raise Refused(409, ErrorCode.CAMPAIGN_ARCHIVED, ARCHIVED_MESSAGE)
-        alias = resolve_tool_model(session)
-        if workbench_profile(alias) is None:
+        alias = edit_model(session)
+        if alias is None:
             raise Refused(409, ErrorCode.EDIT_DISABLED, DISABLED)
         record = stores.documents.hold(unit, campaign, document)
         if record is None:
