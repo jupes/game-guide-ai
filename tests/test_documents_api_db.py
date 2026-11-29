@@ -80,7 +80,7 @@ from service.metrics import MetricPoint
 from service.reveal_scope import DocumentCopies, EndReason, TableTarget
 from service.session import SessionData, encode_session
 from service.table_session_store import PostgresTableSessionStore, TableSession, no_slots
-from service.tests.canary import CanaryWorld, Surface
+from service.tests.canary import Audience, CanarySet, CanaryWorld, LeakCapture, Surface
 from service.timeline_store import PostgresTimelineStore, new_entry_id
 from service.workbench_api import FORBIDDEN_ROLE_DETAIL, NOT_FOUND_DETAIL
 from service.workbench_contracts import (
@@ -1068,3 +1068,99 @@ def test_no_private_text_reaches_a_lifecycle_refusal_a_log_line_or_an_audit_row(
     assert len(rows) == 2 and all(CANARY.lower() not in row.lower() for row in rows), rows
     assert _count(dsn, "SELECT count(*) FROM campaign.documents WHERE id = %s AND archived_at IS NULL",
                   (other,)) == 1
+
+
+@pytest.mark.parametrize("document_type", list(DocumentTypeId))
+def test_every_signed_player_copy_keeps_unselected_fields_out_of_the_artifact(
+    leak_capture: LeakCapture, canary_world: CanaryWorld, dsn: str,
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, document_type: DocumentTypeId,
+) -> None:
+    """T-1 and EXPORT-9 through both installed player-copy paths."""
+    field, title = {
+        DocumentTypeId.NPC: ("voice", "NPC Dossier"),
+        DocumentTypeId.STATBLOCK: ("actions", "Stat Block"),
+        DocumentTypeId.HANDOUT: ("body", "Player Handout"),
+        DocumentTypeId.SESSION_NOTES: ("loose_threads", "Session Notes"),
+        DocumentTypeId.QUEST_LOG: ("open_threads", "Quest Log"),
+        DocumentTypeId.CHARACTER_SHEET: ("features", "Character Sheet"),
+        DocumentTypeId.LORE: ("summary", "Lore Entry"),
+        DocumentTypeId.ENCOUNTER: ("terrain", "Encounter"),
+    }[document_type]
+    private = canary_world.document(document_type)
+    chosen = private.field(field)
+    table_qualifier = private.field("qualifier")
+    assert chosen and table_qualifier and private.field("name")
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s)", (world.owner, world.other_owner))
+    campaign = _campaign(world)
+    session = _session(world, campaign)
+    data = dict(private.data)
+    portrait = data.get("portrait")
+    with world.db.transaction() as unit:
+        if isinstance(portrait, dict):
+            assets = PostgresAssetStore(PostgresJobQueue(world.db))
+            at = datetime.now(UTC)
+            image = assets.create(
+                unit, campaign, owner_id=world.owner, kind="image",
+                media_type="image/png", size_bytes=120, now=at, alt=portrait["alt"],
+            )
+            assets.start_processing(unit, campaign, image.id, owner_id=world.owner, now=at)
+            assets.mark_ready(
+                unit, campaign, image.id, owner_id=world.owner,
+                measured=Measured("image/png", 120, width=10, height=12), now=at,
+            )
+            data["portrait"] = {**portrait, "asset_id": image.id}
+        document = world.documents.create(
+            unit, campaign, doc_type=document_type, type_version=private.type_version, author=Author.GM, data=data,
+        ).id
+
+    secret = "signed-export-mask-canary-key-local-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    monkeypatch.setitem(appmod.app.dependency_overrides, appmod.get_auth_store, lambda: PostgresAuthStore(db=world.db))
+    monkeypatch.setitem(appmod.app.dependency_overrides, appmod.get_timeline_database, lambda: world.db)
+    missing = ident.new_id(ident.DOCUMENT)
+    visible: dict[str, CanarySet] = {}
+
+    with closing(TestClient(appmod.app, base_url="https://testserver")) as client:
+        def copy(document_id: str, account: int, source: dict[str, Any]) -> httpx.Response:
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return client.post(
+                f"/campaigns/{campaign}/documents/{document_id}/player-copy",
+                json={"schema_version": 1, "source": source},
+                headers={"cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "origin": "https://testserver"},
+            )
+
+        def check(label: str, source: dict[str, Any], allowed: CanarySet) -> None:
+            exported = copy(document, world.owner, source)
+            leak_capture.http(label, exported, audience=Audience.PLAYER)
+            assert exported.status_code == 200
+            artifact = exported.json()
+            assert artifact["source"] == source["kind"] and artifact["type"] == document_type.value
+            assert artifact["version_number"] == 1
+            assert artifact["markdown"].startswith(f"# {title}\n")
+            assert all(token in artifact["markdown"] for token in allowed.tokens)
+            assert artifact["filename"].startswith(f"nocturne-{title.lower().replace(' ', '-')}-players-")
+            assert artifact["filename"].endswith(".md")
+            assert all(token not in artifact["filename"] for token in allowed.tokens)
+            raw = exported.content + repr(exported.headers.multi_items()).encode()
+            ids = (campaign, session.id, document, source.get("disclosure_id", missing))
+            assert all(identifier.encode() not in raw for identifier in ids)
+            if isinstance(portrait, dict):
+                assert data["portrait"]["asset_id"].encode() not in raw
+            for header in exported.headers.values():
+                assert all(token not in header.lower() for token in allowed.tokens)
+            visible[label] = allowed
+            absent = copy(missing, world.other_owner, source)
+            denied = copy(document, world.other_owner, source)
+            assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            assert (denied.status_code, denied.content) == (absent.status_code, absent.content)
+            assert sorted(denied.headers.multi_items()) == sorted(absent.headers.multi_items())
+            leak_capture.http(f"{label}-denied", denied, audience=Audience.PLAYER)
+
+        check("current", {"kind": "current", "expected_version": 1, "mask": [field]}, chosen)
+        disclosed = _write(world, campaign, session.id, document, TableTarget(), mask=("qualifier",))
+        check("table", {"kind": "table", "disclosure_id": disclosed.disclosure.id}, table_qualifier)
+        leak_capture.assert_clean(visible=visible, must_see=visible)
