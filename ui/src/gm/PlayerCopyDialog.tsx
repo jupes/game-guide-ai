@@ -60,11 +60,13 @@ export function PlayerCopyDialog({
   const result = active !== null && prepared?.request === active ? prepared.result : null
   const copy = result?.kind === 'ok' ? result.copy : null
   const busy = active !== null && result === null
+  const currentChanged = result?.kind === 'changed' && source === 'current'
   const error = result?.kind === 'changed' ? (source === 'current'
     ? 'The saved version changed. Close this dialog and open it again to preview the latest version.'
     : 'What the table sees changed. Review the options and try again.')
-    : result?.kind === 'unavailable' ? 'This document is unavailable.'
-      : result?.kind === 'failed' ? 'Could not prepare the copy. Try again.' : null
+    : result?.kind === 'invalid' ? 'Some selected fields are unavailable. Review the selection and try again.'
+      : result?.kind === 'unavailable' ? 'This document is unavailable.'
+        : result?.kind === 'failed' ? 'Could not prepare the copy. Try again.' : null
 
   React.useEffect(() => {
     if (active === null) return
@@ -112,8 +114,10 @@ export function PlayerCopyDialog({
 
   return createPortal(
     <LibraryDialog heading="Player-safe copy" body="Review what the file includes before downloading."
-      initialFocus="dialog" returnFocus={returnFocus} allowDismissWhileBusy busy={busy} confirmDisabled={key === null}
-      confirmLabel={copy !== null ? 'Download Markdown' : busy ? 'Preparing preview…' : error ? 'Try again' : 'Preview copy'}
+      initialFocus="dialog" returnFocus={returnFocus} allowDismissWhileBusy busy={busy}
+      confirmDisabled={key === null || currentChanged}
+      confirmLabel={copy !== null ? 'Download Markdown' : busy ? 'Preparing preview…'
+        : error && !currentChanged ? 'Try again' : 'Preview copy'}
       cancelLabel="Cancel" error={error} onCancel={onClose} onConfirm={confirm}>
       <fieldset className="player-copy__options">
         <legend>Copy from</legend>

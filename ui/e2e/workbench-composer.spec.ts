@@ -327,6 +327,7 @@ test('a phone reviews the pinned player copy and downloads only the confirmed se
   const filename = 'the-drowned-coast-npc-dossier-players-20260916.md'
   const calls: PlayerDocumentCopyRequest['source'][] = []
   let seals = 0
+  let currentChanged = false
   let releaseObsolete = () => {}
   const obsolete = new Promise<void>((resolve) => { releaseObsolete = resolve })
   let downloads = 0
@@ -347,6 +348,7 @@ test('a phone reviews the pinned player copy and downloads only the confirmed se
     expect(seals).toBeGreaterThan(0)
     const { source } = PlayerDocumentCopyRequestSchema.parse(route.request().postDataJSON())
     calls.push(source)
+    if (source.kind === 'current' && currentChanged) return route.fulfill({ status: 409, json: {} })
     const order = calls.length
     if (order === 2) {
       await obsolete
@@ -410,7 +412,13 @@ test('a phone reviews the pinned player copy and downloads only the confirmed se
   await expect(dialog).toHaveCount(0)
   await expect(more).toBeFocused()
 
+  currentChanged = true
   await openCopy()
+  await dialog.getByRole('radio', { name: 'Current version' }).check()
+  await dialog.getByRole('button', { name: 'Preview copy' }).tap()
+  await expect(dialog.getByRole('alert')).toContainText('The saved version changed.')
+  await expect(dialog.getByRole('button', { name: 'Preview copy' })).toBeDisabled()
+  await expect(preview).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(more).toBeFocused()

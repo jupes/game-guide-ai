@@ -403,7 +403,7 @@ export async function sealDocument(
 
 export type PlayerCopyResult =
   | { kind: 'ok'; copy: PlayerDocumentCopy }
-  | { kind: 'unavailable' | 'changed' | 'failed' | 'unauthorized' }
+  | { kind: 'unavailable' | 'changed' | 'invalid' | 'failed' | 'unauthorized' }
 
 export async function preparePlayerCopy(
   campaignId: string, documentId: string, request: PlayerDocumentCopyRequest,
@@ -421,7 +421,8 @@ export async function preparePlayerCopy(
     return { kind: 'unauthorized' }
   }
   if (response.status === FORBIDDEN || response.status === NOT_FOUND) return { kind: 'unavailable' }
-  if (response.status === CONFLICT || response.status === UNPROCESSABLE) return { kind: 'changed' }
+  if (response.status === CONFLICT) return { kind: 'changed' }
+  if (response.status === UNPROCESSABLE) return { kind: 'invalid' }
   if (!response.ok) return { kind: 'failed' }
   const copy = PlayerDocumentCopySchema.safeParse(await bodyOf(response))
   return copy.success && copy.data.source === request.source.kind ? { kind: 'ok', copy: copy.data } : { kind: 'failed' }
