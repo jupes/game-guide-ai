@@ -67,6 +67,7 @@ Route = tuple[str, str, str, dict[str, object] | None]
 PROTECTED_ROUTES: list[Route] = [
     ("POST", "/chat", "/chat", {"prompt": "What is a Basilisk?"}),
     ("GET", "/auth/me", "/auth/me", None),
+    ("DELETE", "/conversations/{conversation_id}", "/conversations/abc", None),
     ("GET", "/conversations/{conversation_id}/messages",
      "/conversations/abc/messages", None),
     ("GET", "/conversations/{conversation_id}/timeline",

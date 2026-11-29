@@ -976,6 +976,7 @@ def test_the_spa_parity_walk_still_reserves_every_prefix_it_reserved_before() ->
 #: either posture, fails the census until its author says which it is.
 EXPECTED_LEGACY_ROUTES = {
     ("GET", "/healthz"), ("GET", "/models"), ("POST", "/chat"), ("POST", "/metrics/ui"),
+    ("DELETE", "/conversations/{conversation_id}"),
     ("GET", "/conversations/{conversation_id}/messages"),
     ("GET", "/conversations/{conversation_id}/attachments"),
     ("POST", "/conversations/{conversation_id}/attachments"),

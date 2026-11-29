@@ -95,6 +95,10 @@ class MessageStore(Protocol):
     def owner_of(self, conversation_id: str) -> int | None:
         ...  # pragma: no cover - structural type
 
+    def delete_owned(self, conversation_id: str, user_id: int) -> None:
+        """Delete and retire an owned conversation in one operation."""
+        ...  # pragma: no cover - structural type
+
     def claim_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None,
         catalog_revision: str,
@@ -150,37 +154,47 @@ class InMemoryMessageStore:
     _owners: dict[str, int] = field(default_factory=dict)
     _strategies: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     _revisions: dict[str, str] = field(default_factory=dict)
-    _message_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
-    _attachment_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _retired: set[str] = field(default_factory=set, init=False, repr=False)
+    _next_message_id: int = field(default=1, init=False, repr=False)
+    _next_attachment_id: int = field(default=1, init=False, repr=False)
+    _lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+
+    def _ensure_active(self, conversation_id: str) -> None:
+        if conversation_id in self._retired:
+            raise ConversationUnavailable
 
     def append(
         self, conversation_id: str, mode: str, role: str, content: str,
         suggestions: list[dict[str, Any]] | None = None,
     ) -> int | None:
-        with self._message_lock:
+        with self._lock:
+            self._ensure_active(conversation_id)
             row = _Row(
-                id=len(self._rows) + 1, conversation_id=conversation_id,
+                id=self._next_message_id, conversation_id=conversation_id,
                 mode=mode, role=role, content=content, suggestions=suggestions,
                 created_at=datetime.now(UTC),
             )
             self._rows.append(row)
+            self._next_message_id += 1
         return row.id
 
     def append_exchange(
         self, conversation_id: str, mode: str, prompt: str, answer: str,
         suggestions: list[dict[str, Any]] | None = None,
     ) -> tuple[int, int]:
-        with self._message_lock:
-            first = len(self._rows) + 1
+        with self._lock:
+            self._ensure_active(conversation_id)
+            first = self._next_message_id
             created = datetime.now(UTC)
             self._rows.extend((
                 _Row(first, conversation_id, mode, "user", prompt, None, created),
                 _Row(first + 1, conversation_id, mode, "assistant", answer, suggestions, created),
             ))
+            self._next_message_id += 2
         return first, first + 1
 
     def recent(self, conversation_id: str, limit: int) -> list[StoredMessage]:
-        with self._message_lock:
+        with self._lock:
             rows = [r for r in self._rows if r.conversation_id == conversation_id]
         return [_to_message(r) for r in rows[-limit:]]
 
@@ -188,59 +202,83 @@ class InMemoryMessageStore:
         self, conversation_id: str, filename: str, content_type: str, extracted_text: str,
     ) -> StoredAttachment:
         text = cap_text(extracted_text, max(0, config.ATTACHMENT_MAX_CHARS))
-        with self._attachment_lock:
+        with self._lock:
+            self._ensure_active(conversation_id)
             count = sum(a.conversation_id == conversation_id for a in self._attachments)
             if count >= MAX_CONVERSATION_ATTACHMENTS:
                 raise AttachmentLimitReached()
             att = StoredAttachment(
-                id=len(self._attachments) + 1, conversation_id=conversation_id,
+                id=self._next_attachment_id, conversation_id=conversation_id,
                 filename=filename, content_type=content_type, extracted_text=text,
                 created_at=datetime.now(UTC),
             )
             self._attachments.append(att)
+            self._next_attachment_id += 1
             return att
 
     def attachments_for(self, conversation_id: str) -> list[StoredAttachment]:
-        return [a for a in self._attachments if a.conversation_id == conversation_id]
+        with self._lock:
+            return [a for a in self._attachments if a.conversation_id == conversation_id]
 
     def attachment_summaries(self, conversation_id: str) -> list[Attachment]:
         return [attachment.summary() for attachment in self.attachments_for(conversation_id)]
 
     def claim_conversation(self, conversation_id: str, user_id: int) -> int:
-        return self._owners.setdefault(conversation_id, user_id)
+        with self._lock:
+            self._ensure_active(conversation_id)
+            return self._owners.setdefault(conversation_id, user_id)
+
+    def delete_owned(self, conversation_id: str, user_id: int) -> None:
+        with self._lock:
+            if self._owners.get(conversation_id) != user_id:
+                return
+            self._retired.add(conversation_id)
+            del self._owners[conversation_id]
+            self._strategies.pop(conversation_id, None)
+            self._revisions.pop(conversation_id, None)
+            self._rows[:] = [row for row in self._rows if row.conversation_id != conversation_id]
+            self._attachments[:] = [row for row in self._attachments if row.conversation_id != conversation_id]
 
     def claim_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None,
         catalog_revision: str,
     ) -> tuple[str, str | None]:
-        self._revisions.setdefault(conversation_id, catalog_revision)
-        return self._strategies.setdefault(conversation_id, (strategy, manual_alias))
+        with self._lock:
+            self._ensure_active(conversation_id)
+            self._revisions.setdefault(conversation_id, catalog_revision)
+            return self._strategies.setdefault(conversation_id, (strategy, manual_alias))
 
     def conversation_strategy(self, conversation_id: str) -> tuple[str, str | None] | None:
-        return self._strategies.get(conversation_id)
+        with self._lock:
+            return self._strategies.get(conversation_id)
 
     def conversation_binding(
         self, conversation_id: str,
     ) -> tuple[str, str | None, str | None] | None:
-        bound = self._strategies.get(conversation_id)
-        return None if bound is None else (*bound, self._revisions.get(conversation_id))
+        with self._lock:
+            bound = self._strategies.get(conversation_id)
+            return None if bound is None else (*bound, self._revisions.get(conversation_id))
 
     def rebind_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None,
         catalog_revision: str, require_existing: bool = False,
     ) -> None:
-        if require_existing and conversation_id not in self._owners:
-            raise ConversationUnavailable
-        self._strategies[conversation_id] = (strategy, manual_alias)
-        self._revisions[conversation_id] = catalog_revision
+        with self._lock:
+            self._ensure_active(conversation_id)
+            if require_existing and conversation_id not in self._owners:
+                raise ConversationUnavailable
+            self._strategies[conversation_id] = (strategy, manual_alias)
+            self._revisions[conversation_id] = catalog_revision
 
     def owner_of(self, conversation_id: str) -> int | None:
-        return self._owners.get(conversation_id)
+        with self._lock:
+            return self._owners.get(conversation_id)
 
     def has_content(self, conversation_id: str) -> bool:
-        return any(r.conversation_id == conversation_id for r in self._rows) or any(
-            a.conversation_id == conversation_id for a in self._attachments
-        )
+        with self._lock:
+            return any(r.conversation_id == conversation_id for r in self._rows) or any(
+                a.conversation_id == conversation_id for a in self._attachments
+            )
 
 
 def _to_message(r: _Row) -> StoredMessage:
@@ -420,6 +458,17 @@ class PostgresMessageStore:
         if row is None:  # deletion committed after the ownership conflict
             raise ConversationUnavailable
         return row[0]
+
+    def delete_owned(self, conversation_id: str, user_id: int) -> None:
+        # The existing trigger retires campaign-linked rows. An explicit delete
+        # retires a personal conversation too, in the transaction that cascades
+        # its history, so a claim waiting on the old key cannot win afterward.
+        with self._connect() as conn:
+            conn.execute("SET LOCAL chat.retire_owned_conversation = 'on'")
+            conn.execute(
+                "DELETE FROM chat.conversations WHERE conversation_id = %s AND user_id = %s",
+                (conversation_id, user_id),
+            )
 
     def claim_conversation_strategy(
         self, conversation_id: str, *, strategy: str, manual_alias: str | None,
