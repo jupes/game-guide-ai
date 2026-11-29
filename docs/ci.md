@@ -18,7 +18,7 @@ pull request / push to master
    ├─ ui-tests            typecheck · lint · vitest ───────────────────────────┤
    ├─ contract-parity     Pydantic vs Zod, differential fuzz                   │
    ├─ ui-e2e              production Compose + perf budgets                    │
-   │                      (runs alongside the other checks)                   │
+   ├─ release-image-security   table headers and cookies from Dockerfile.cloud │
    └─ retrieval-metrics   eval_golden vs live corpus DB → regression gate      │
           │                    (skips loudly until secrets are configured)     │
           ▼                                                                    ▼
@@ -43,7 +43,8 @@ On pull requests, `changes` compares the proposed merge with its base.
 - Documentation-only changes run the documentation check.
 - UI-only changes skip the two Python test jobs and the retrieval evaluation.
 - Python-only changes under `service/`, `tests/`, or `ingestion/`, or in
-  `config.py`, skip the UI unit suite. Browser E2E and contract parity still run.
+  `config.py`, skip the UI unit suite. Browser E2E, release-image security and
+  contract parity still run.
 - Workflow, shared contract, dependency manifest, lockfile, Dockerfile, mixed,
   and unrecognized changes run every quality gate. An unavailable diff does too.
 
@@ -62,6 +63,26 @@ disagreement is a screen that breaks after a deploy with nothing red anywhere.
 The fuzz is deterministic (fixed fixtures, a fixed replacement list), so the gate
 adds no flake. `force_deploy` does not waive it (agent-forge-harness-oe6). See
 [`workbench-wire-contract.md`](workbench-wire-contract.md).
+
+## Release-image table security
+
+`release-image-security` builds `Dockerfile.cloud` and starts it on the isolated
+Linux runner with temporary PostgreSQL and filesystem fixtures. The probe reads
+the built table shell and its script and stylesheet. It signs in, starts a
+seeded audio cue, mints a real screen grant, reads the live snapshot and verifies
+both a successful audio range and a refused anonymous range. It checks the
+security headers and the cookies that the image actually sends. The job gates
+deploy and needs no provider credentials. The deployed ingress and browser CSP
+events across a full table workflow are separate T-17 checks.
+
+To run the same probe on Linux, set `DATABASE_URL` to a disposable local
+PostgreSQL 17 database with a role that can create databases. Docker host
+networking connects the image to that database and to the probe on port 18081.
+
+```bash
+docker build --platform linux/amd64 -f Dockerfile.cloud -t game-guide-ai:release-policy .
+uv run --frozen --extra dev python tests/run_release_image_security.py --image game-guide-ai:release-policy
+```
 
 ## Static analysis gates
 
