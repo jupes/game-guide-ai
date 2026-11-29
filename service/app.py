@@ -1794,7 +1794,10 @@ if config.TABLE_STREAMS_ENABLED:
 app.include_router(document_lifecycle_api.build_router(WORKBENCH_GM, get_timeline_database, reauthenticator))
 app.include_router(assets_api.build_router(WORKBENCH_GM, get_timeline_database, _media, _media_enabled))
 app.include_router(
-    cues_api.build_router(WORKBENCH_GM, get_timeline_database, _media, _media_enabled, reauthenticator, _job_driver)
+    cues_api.build_router(
+        WORKBENCH_GM, get_timeline_database, _media, _media_enabled, reauthenticator, _job_driver,
+        metrics_sink=get_metrics_sink,
+    )
 )
 app.include_router(
     asset_serving_api.build_router(WORKBENCH_GM, get_timeline_database, _media, _media_enabled, _job_driver)

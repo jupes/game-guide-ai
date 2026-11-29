@@ -1,6 +1,6 @@
 """The owner-scoped Cues library. Media and waveform reads use the asset routes."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -21,6 +21,7 @@ from .campaign_store import pg
 from .campaigns_api import unavailable
 from .db import CampaignAuthzMissing, PgTransaction, TransactionalDatabase
 from .job_driver import JobDriver, run_after_response
+from .metrics import MetricsSink, NoopMetricsSink
 from .session import SessionData
 from .timeline_store import new_entry_id, validated_entry
 from .workbench_api import (
@@ -365,6 +366,7 @@ def build_router(
     enabled: Callable[[], bool],
     reauthenticate: Callable[..., Callable[[str], None]],
     driver: Callable[[], JobDriver | None],
+    *, metrics_sink: Callable[..., MetricsSink | Awaitable[MetricsSink]] = NoopMetricsSink,
 ) -> APIRouter:
     router = workbench_router(gm)
     router.route_class = media_route(enabled)
@@ -376,6 +378,7 @@ def build_router(
     Media = Annotated[MediaRuntime | None, Depends(media)]
     Body = Annotated[bytes, Depends(_BODY)]
     Clock = Annotated[Callable[[], datetime], Depends(get_clock)]
+    Metrics = Annotated[MetricsSink, Depends(metrics_sink)]
 
     @router.get(PLAYBACK, include_in_schema=False)
     def audio_state(
@@ -406,6 +409,7 @@ def build_router(
     @narrowing.post(f"{PLAYBACK}/settings", include_in_schema=False)
     def settings(
         campaign_id: str, session_id: str, raw: Body, user: User, db: DB, clock: Clock,
+        metrics: Metrics,
     ) -> AudioSettingsAnswer:
         if not ident.is_id(ident.CAMPAIGN, campaign_id) or not ident.is_id(ident.TABLE_SESSION, session_id):
             not_found()
@@ -417,21 +421,24 @@ def build_router(
                 _check_owner(transaction, campaign_id, user.user_id)
                 transaction.lock_campaign(campaign_id, shared=True)
                 _check_owner(transaction, campaign_id, user.user_id)
-            return cue_playback.settings(transaction, campaign_id, session_id, user.user_id, command, clock())
+            return cue_playback.settings(transaction, campaign_id, session_id, user.user_id, command, clock(),
+                                         metrics=metrics)
 
     @router.post(f"{PLAYBACK}/play", include_in_schema=False)
     def play(
         campaign_id: str, session_id: str, raw: Body, user: User, db: DB, runtime: Media, clock: Clock,
+        metrics: Metrics,
     ) -> tuple[GmAudioEvent, GmAudioEvent]:
         body = _parse(CuePlayRequest, raw)
         if not ident.is_id(ident.TABLE_SESSION, session_id) or not ident.is_id(ident.CUE, body.cue_id):
             not_found()
         with _playback_refusals(), _owned(db, runtime, campaign_id, user.user_id, lock="shared") as transaction:
-            return cue_playback.play(transaction, campaign_id, session_id, user.user_id, body, clock())
+            return cue_playback.play(transaction, campaign_id, session_id, user.user_id, body, clock(), metrics=metrics)
 
     @narrowing.post(f"{PLAYBACK}/stop", include_in_schema=False)
     def stop(
         campaign_id: str, session_id: str, raw: Body, user: User, db: DB, clock: Clock,
+        metrics: Metrics,
     ) -> tuple[GmAudioEvent, GmAudioEvent]:
         body = _parse(CueStopRequest, raw)
         if not ident.is_id(ident.CAMPAIGN, campaign_id) or not ident.is_id(ident.TABLE_SESSION, session_id):
@@ -439,7 +446,7 @@ def build_router(
         if body.cue_id is not None and not ident.is_id(ident.CUE, body.cue_id):
             not_found()
         with _playback_refusals(), _transaction(db) as transaction:
-            return cue_playback.stop(transaction, campaign_id, session_id, user.user_id, body, clock())
+            return cue_playback.stop(transaction, campaign_id, session_id, user.user_id, body, clock(), metrics=metrics)
 
     @router.get(f"{PREFIX}/capability", status_code=204, include_in_schema=False)
     def capability(campaign_id: str, user: User, db: DB, runtime: Media) -> Response:

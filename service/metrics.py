@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Annotated, Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, get_args
 
 from pydantic import (
     BaseModel,
@@ -15,8 +15,10 @@ from pydantic import (
     model_validator,
 )
 
-from .audit_log import AuditAction
 from .workbench_contracts import DocumentTypeId
+
+if TYPE_CHECKING:
+    from .audit_log import AuditAction
 
 log = logging.getLogger(__name__)
 
@@ -42,9 +44,10 @@ _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
 _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
 StreamAction = Literal["table.opened", "table.reconnect", "gm.opened", "gm.reconnect"]
+AudioCommandAction = Literal["enable", "disable", "play", "stop"]
 _TABLE_TRANSITIONS = frozenset({
-    AuditAction.SESSION_STARTED, AuditAction.SESSION_ENDED, AuditAction.SESSION_EXPIRED, AuditAction.SESSION_ROTATED,
-    AuditAction.REVEAL_DISPLAYED, AuditAction.REVEAL_UPDATED, AuditAction.REVEAL_STOPPED,
+    "session.started", "session.ended", "session.expired", "session.rotated",
+    "reveal.displayed", "reveal.updated", "reveal.stopped",
 })
 
 _CATALOG = {
@@ -122,7 +125,7 @@ _CATALOG = {
         "unit": "category",
         "labels": frozenset(),
         "required_labels": frozenset(),
-        "categories": frozenset(action.value for action in _TABLE_TRANSITIONS),
+        "categories": _TABLE_TRANSITIONS,
     },
     "service.workbench.stream_action": {
         "kind": "categorical",
@@ -130,6 +133,13 @@ _CATALOG = {
         "labels": frozenset(),
         "required_labels": frozenset(),
         "categories": frozenset(get_args(StreamAction)),
+    },
+    "service.workbench.audio_command": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": frozenset(),
+        "required_labels": frozenset(),
+        "categories": frozenset(get_args(AudioCommandAction)),
     },
 }
 
@@ -325,4 +335,10 @@ def record_table_transition(sink: MetricsSink, action: AuditAction) -> None:
 def record_stream_action(sink: MetricsSink, action: StreamAction) -> None:
     record_safely(sink, CategoricalMetricPoint(
         name="service.workbench.stream_action", kind="categorical", unit="category", value=action,
+    ))
+
+
+def record_audio_command(sink: MetricsSink, action: AudioCommandAction) -> None:
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.audio_command", kind="categorical", unit="category", value=action,
     ))

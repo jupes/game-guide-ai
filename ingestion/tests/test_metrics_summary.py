@@ -133,6 +133,7 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "service.chat.gate.answerable",
         "service.chat.error",
         "service.chat.error_category",
+        "service.workbench.audio_command",
         "service.workbench.document_version_action",
         "service.workbench.table_transition",
         "service.workbench.stream_action",

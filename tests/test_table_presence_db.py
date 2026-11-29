@@ -15,6 +15,7 @@ from service.campaign_store import pg
 from service.campaigns_api import archive_step_one, archive_step_two, restore
 from service.db import Database, PoolSettings
 from service.gm_stream_reads import GmReads, GmWatch
+from service.metrics import MetricPoint
 from service.table_reads import TableReads, TableStreamReads, TableStreamWatch
 from service.workbench_contracts import (
     AudioSettingsRequest,
@@ -199,6 +200,53 @@ def test_switch_is_idempotent_fences_old_widenings_and_never_restarts_a_sound(ta
     with pytest.raises(table_presence.PresenceInactive):
         _apply(table, world.owner, None, original, now)
     assert _opening(table, world.owner, None, now).context != original.context
+
+
+def test_audio_command_metrics_follow_only_new_committed_receipts(table, dsn):
+    world, campaign, session = table
+    now = datetime.now(UTC)
+    _, cue = _ready_ambience(dsn, campaign, world.owner)
+    points: list[MetricPoint] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+            raise RuntimeError("metrics unavailable")
+
+    sink = Sink()
+    play = CuePlayRequest(schema_version=1, command_id=_command(), cue_id=cue, audio_epoch=0, loop=False)
+    stop = CueStopRequest(schema_version=1, command_id=_command(), cue_id=None)
+    disable = AudioSettingsRequest(schema_version=1, command_id=_command(), enabled=False)
+    with world.db.transaction() as unit:
+        args = (pg(unit), campaign, session.id, world.owner)
+        with pytest.raises(cue_playback.NoSuchSession):
+            cue_playback.play(pg(unit), campaign, session.id, world.other_owner, play, now, metrics=sink)
+        played = cue_playback.play(*args, play, now, metrics=sink)
+        assert cue_playback.play(*args, play, now, metrics=sink) == played
+        with pytest.raises(cue_playback.Collision):
+            cue_playback.play(*args, play.model_copy(update={"loop": True}), now, metrics=sink)
+        assert cue_playback.stop(*args, stop, now, metrics=sink) == cue_playback.stop(*args, stop, now, metrics=sink)
+        disabled = cue_playback.settings(*args, disable, now, metrics=sink)
+        assert cue_playback.settings(*args, disable, now, metrics=sink) == disabled
+        enable = AudioSettingsRequest(schema_version=1, command_id=_command(), enabled=True,
+                                      audio_epoch=disabled.audio_epoch)
+        assert cue_playback.settings(*args, enable, now, metrics=sink).enabled
+        assert points == []
+
+    rolled_back = stop.model_copy(update={"command_id": _command()})
+    with pytest.raises(ValueError, match="abort transaction"), world.db.transaction() as unit:
+        cue_playback.stop(pg(unit), campaign, session.id, world.owner, rolled_back, now, metrics=sink)
+        raise ValueError("abort transaction")
+
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM campaign.audio_commands WHERE session_id = %s",
+                            (session.id,)).fetchone() == (4,)
+    assert [point.model_dump(mode="json", exclude_none=True) for point in points] == [
+        {"name": "service.workbench.audio_command", "kind": "categorical", "unit": "category",
+         "value": action, "labels": {}}
+        for action in ("play", "stop", "disable", "enable")
+    ]
+    assert _gm(table, now)[1] is True
 
 
 def test_seat_replacement_and_campaign_restore_require_fresh_context(table, dsn):
