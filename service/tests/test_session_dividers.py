@@ -20,7 +20,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from service import app as appmod
-from service import session_divider_store, session_dividers
+from service import service_runtime, session_divider_store, session_dividers
 from service.audit_log import InMemoryAuditLog
 from service.campaign_store import InMemoryCampaignStore
 from service.conversation_store import InMemoryConversationStore
@@ -129,7 +129,7 @@ def _built() -> Iterator[dict[str, Any]]:
     saved = dict(appmod._state)
     try:
         appmod._state.clear()
-        appmod._build_stores(appmod.Database("postgresql://nobody@127.0.0.1:1/none"))
+        service_runtime._build_stores(appmod.Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state)
         yield appmod._state
     finally:
         appmod._state.clear()

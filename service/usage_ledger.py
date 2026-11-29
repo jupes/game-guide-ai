@@ -659,7 +659,7 @@ class InMemoryUsageLedgerStore:
 
 class LedgerWriter:
     """One turn's rows, one short transaction. Built into the app's store
-    registry by `service.app._build_stores`, where the provider `service.app`
+    registry by `service.service_runtime._build_stores`, where the provider `service.service_runtime`
     registers with `usage_capture` finds it; `usage_capture.end_operation` calls
     `write` after the turn's last provider call and swallows what it raises."""
 
@@ -708,7 +708,7 @@ class UsageDay:
     """Both daily caps' counts (agent-forge-harness-u2uj), read from the rows
     the ledger already holds -- no count of its own to drift out of step with
     what was actually attempted. Built beside the `LedgerWriter` by
-    `service.app._build_stores`, with the opposite posture: the writer's
+    `service.service_runtime._build_stores`, with the opposite posture: the writer's
     failure is swallowed (a lost write is an uncounted turn, a follow-up's
     concern), a read failure raises, and the caller (`/chat`, the tool route)
     answers it 503 rather than let the turn through uncounted."""

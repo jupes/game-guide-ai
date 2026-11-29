@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ingestion import retrieval
-from service import admin_invites, auth_store, history
+from service import admin_invites, auth_store, history, service_runtime
 from service import app as appmod
 from service import migrations as mig
 from service.db import Database
@@ -29,7 +29,7 @@ def _clean_state(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none")
     for name in ("MIGRATIONS_MODE", "MIGRATIONS_DATABASE_URL", "DB_POOL_MAX", "DB_ASYNC_POOL_MAX", "DB_POOL_TIMEOUT_S"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(appmod, "_pause", lambda seconds: None)
+    monkeypatch.setattr(service_runtime, "_pause", lambda seconds: None)
     saved = dict(appmod._state)
     appmod._state.clear()
     yield
@@ -48,14 +48,14 @@ def _migrate_returning(monkeypatch, *outcomes):
             raise outcome
         return outcome
 
-    monkeypatch.setattr(appmod, "migrate", migrate)
+    monkeypatch.setattr(service_runtime, "migrate", migrate)
     return calls
 
 
 def test_a_migrated_database_gets_one_bounded_gate(monkeypatch):
     calls = _migrate_returning(monkeypatch, CURRENT)
     monkeypatch.setenv("DB_POOL_MAX", "3")
-    db = appmod.prepare_database()
+    db = service_runtime.prepare_database()
     assert calls == [Mode.APPLY]
     assert isinstance(db, Database) and db.settings.sync_max == 3
     assert appmod._state["migrations"] == "current"
@@ -63,7 +63,7 @@ def test_a_migrated_database_gets_one_bounded_gate(monkeypatch):
 
 def test_an_older_build_on_a_newer_schema_says_ahead(monkeypatch):
     _migrate_returning(monkeypatch, Report(applied=(), current=4, ahead=(4,)))
-    appmod.prepare_database()
+    service_runtime.prepare_database()
     assert appmod._state["migrations"] == "ahead"
 
 
@@ -76,19 +76,19 @@ OUTAGE = psycopg.OperationalError(
 def test_an_unreachable_database_degrades_as_it_always_has_after_a_few_tries(monkeypatch, caplog, outage):
     calls = _migrate_returning(monkeypatch, outage)
     pauses: list[float] = []
-    monkeypatch.setattr(appmod, "_pause", pauses.append)
+    monkeypatch.setattr(service_runtime, "_pause", pauses.append)
     with caplog.at_level(logging.WARNING, logger="service.app"):
-        db = appmod.prepare_database()
+        db = service_runtime.prepare_database()
     assert isinstance(db, Database), "retrieval must stay inside the connection budget even now"
     assert appmod._state["migrations"] == "unavailable"
-    assert len(calls) == appmod.STARTUP_CONNECT_ATTEMPTS == 3 and pauses == [2.0, 2.0]
+    assert len(calls) == service_runtime.STARTUP_CONNECT_ATTEMPTS == 3 and pauses == [2.0, 2.0]
     assert "database unavailable" in caplog.text and f"({type(outage).__name__})" in caplog.text
     assert "10.1.2.3" not in caplog.text and "rag" not in caplog.text, "the driver's text stays out of the log"
 
 
 def test_a_blip_at_cold_start_does_not_decide_the_instances_whole_life(monkeypatch):
     calls = _migrate_returning(monkeypatch, OUTAGE, CURRENT)
-    appmod.prepare_database()
+    service_runtime.prepare_database()
     assert len(calls) == 2 and appmod._state["migrations"] == "current"
 
 
@@ -97,7 +97,7 @@ def test_drift_stops_startup_at_once(monkeypatch):
     the point: the previous revision keeps serving the schema it understands."""
     calls = _migrate_returning(monkeypatch, MigrationDriftError("0002_auth_schema.sql changed after it was applied"))
     with pytest.raises(MigrationDriftError):
-        appmod.prepare_database()
+        service_runtime.prepare_database()
     assert len(calls) == 1, "a verdict is not retried"
     with pytest.raises(MigrationDriftError):
         with TestClient(appmod.app):
@@ -110,28 +110,28 @@ def test_an_image_without_its_migrations_does_not_come_up_degraded(monkeypatch, 
     all the traffic, and answer every login with a 503."""
     monkeypatch.setattr(mig, "packaged_root", lambda: Path(tmp_path / "not-shipped"))
     with pytest.raises(MigrationPackageError, match="missing or unreadable"):
-        appmod.prepare_database()
+        service_runtime.prepare_database()
 
 
 def test_verify_mode_is_a_setting_and_a_bad_setting_is_a_verdict(monkeypatch):
     calls = _migrate_returning(monkeypatch, CURRENT)
     monkeypatch.setenv("MIGRATIONS_MODE", "verify")
-    appmod.prepare_database()
+    service_runtime.prepare_database()
     assert calls == [Mode.VERIFY]
 
     monkeypatch.setenv("MIGRATIONS_MODE", "sometimes")
     with pytest.raises(ValueError):
-        appmod.prepare_database()
+        service_runtime.prepare_database()
 
     monkeypatch.setenv("MIGRATIONS_MODE", "apply")
     monkeypatch.setenv("DB_POOL_MAX", "600")
     with pytest.raises(ValueError, match="DB_POOL_MAX"):
-        appmod.prepare_database()
+        service_runtime.prepare_database()
 
     monkeypatch.delenv("DB_POOL_MAX")
     monkeypatch.setenv("DATABASE_URL", " postgresql://postgres:S3cretPW@/app")
     with pytest.raises(ValueError) as caught:
-        appmod.prepare_database()
+        service_runtime.prepare_database()
     assert "S3cretPW" not in str(caught.value)
     assert calls == [Mode.VERIFY], "a bad setting is refused before the database is touched"
 
@@ -145,7 +145,7 @@ class _RecordingRagService:
 
 def test_startup_builds_everything_on_the_gate_and_shutdown_closes_it(monkeypatch):
     _migrate_returning(monkeypatch, CURRENT)
-    monkeypatch.setattr(appmod, "RagService", _RecordingRagService)
+    monkeypatch.setattr(service_runtime, "RagService", _RecordingRagService)
     with TestClient(appmod.app) as client:
         store, auth = appmod._state["store"], appmod._state["auth"]
         assert isinstance(store, history.PostgresMessageStore)
@@ -160,7 +160,7 @@ def test_startup_builds_everything_on_the_gate_and_shutdown_closes_it(monkeypatc
 
 def test_with_no_database_at_startup_no_store_is_built_but_retrieval_stays_bounded(monkeypatch):
     _migrate_returning(monkeypatch, OUTAGE)
-    monkeypatch.setattr(appmod, "RagService", _RecordingRagService)
+    monkeypatch.setattr(service_runtime, "RagService", _RecordingRagService)
     with TestClient(appmod.app) as client:
         assert "store" not in appmod._state and "auth" not in appmod._state, "the schema was never checked"
         connect = _RecordingRagService.seen["connect"]

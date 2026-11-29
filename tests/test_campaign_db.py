@@ -50,7 +50,7 @@ import pytest
 from _pg import connect, needs_db, throwaway_database
 from fastapi import HTTPException
 
-from service import campaign_identity, screen_grant_cleanup
+from service import campaign_identity, screen_grant_cleanup, service_runtime
 from service import migrations as mig
 from service.audit_log import (
     ActorKind,
@@ -4647,7 +4647,7 @@ def test_the_apps_own_expiry_handler_leaves_one_reconciliation(
 
     monkeypatch.setattr(appmod, "_state", {"migrations": "current"})
     db = _database(dsn, PATIENT)
-    appmod._build_stores(db)
+    service_runtime._build_stores(db, appmod.app.state)
     started_at = datetime.now(UTC) - SESSION_LIFETIME - timedelta(minutes=1)
     session = _pg_lifecycle(db).start(owner, CAMPAIGN, command_id=_command(), now=started_at).session
     assert _scalar(dsn, "SELECT count(*) FROM app.jobs WHERE kind = %s", (RECONCILE,)) == 0

@@ -42,7 +42,7 @@ import pytest
 from _pg import connect, needs_db, throwaway_database
 
 from service import migrations as mig
-from service import session_dividers, timeline
+from service import service_runtime, session_dividers, timeline
 from service.audit_log import InMemoryAuditLog, PostgresAuditLog
 from service.campaign_store import InMemoryCampaignStore, PostgresCampaignStore, shared_rows
 from service.conversation_store import Conversation, InMemoryConversationStore, PostgresConversationStore
@@ -949,7 +949,7 @@ def test_a_start_that_lives_twelve_hours_still_gets_its_end_at_expires_at(dsn: s
     try:
         appmod._state.clear()
         appmod._state["migrations"] = "current"
-        appmod._build_stores(world.db)
+        service_runtime._build_stores(world.db, appmod.app.state)
         started_at = datetime.now(UTC) - SESSION_LIFETIME - timedelta(minutes=1)
         session = appmod._state["table_sessions"].start(
             world.owner, campaign, command_id=_command(), now=started_at

@@ -39,7 +39,7 @@ import pytest
 import config
 from service import app as appmod
 from service import generate as generate_module
-from service import usage_capture
+from service import service_runtime, usage_capture
 from service.app import app, get_message_store, get_service, require_session
 from service.db import Database, InMemoryDatabase, PoolSettings
 from service.history import InMemoryMessageStore
@@ -583,7 +583,7 @@ def test_a_store_built_outside_any_lifespan_cannot_outlive_its_registry(caplog: 
     turns would log a failed write to a database that is not there."""
     saved = dict(appmod._state)
     try:
-        appmod._build_stores(Database("postgresql://nobody@127.0.0.1:1/none"))
+        service_runtime._build_stores(Database("postgresql://nobody@127.0.0.1:1/none"), appmod.app.state)
         assert isinstance(usage_capture.installed_ledger(), LedgerWriter), "built like the other stores"
     finally:
         appmod._state.clear()
