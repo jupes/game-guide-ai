@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 
 import psycopg
 from starlette.concurrency import run_in_threadpool
@@ -12,6 +13,7 @@ from .asset_store import ReadyObject
 from .campaign_store import pg
 from .db import TransactionalDatabase
 from .media_objects import ObjectMissing, ObjectStore, ObjectStoreError, StoreBusy
+from .metrics import MetricsSink, NoopMetricsSink, record_media_bytes
 
 _RESOLVE = """
     SELECT a.object_key, a.media_type, a.size_bytes
@@ -41,10 +43,14 @@ class TableMediaUnavailable(Exception):
 
 
 class TableAudioMedia:
-    def __init__(self, db: TransactionalDatabase, objects: ObjectStore, *, clock: Callable[[], datetime] | None = None):
+    def __init__(
+        self, db: TransactionalDatabase, objects: ObjectStore, *, clock: Callable[[], datetime] | None = None,
+        metrics: MetricsSink = NoopMetricsSink(),
+    ) -> None:
         self._db = db
         self._objects = objects
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._metrics = metrics
 
     def resolve(
         self, handle: str, *, account_id: int | None, grant_id: str | None, now: datetime,
@@ -85,6 +91,7 @@ class TableAudioMedia:
             return await media_serving.serve(
                 self._objects, key=ready.object_key, media_type=ready.media_type, size=ready.size_bytes,
                 window=window, recheck=still_live,
+                on_bytes_sent=partial(record_media_bytes, self._metrics, "table", "audio"),
             )
         except ObjectMissing:
             return None

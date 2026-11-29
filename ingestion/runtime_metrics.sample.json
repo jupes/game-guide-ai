@@ -34,6 +34,12 @@
       "name": "ui.client.error_count",
       "time_dimension": "2026-07-22T00:00:00Z",
       "avg_value": 0.04
+    },
+    {
+      "name": "service.workbench.media_egress_bytes",
+      "time_dimension": "2026-07-22T00:00:00Z",
+      "avg_value": 64.0,
+      "sum_value": 192.0
     }
   ],
   "boolean": [

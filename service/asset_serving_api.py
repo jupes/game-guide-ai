@@ -52,8 +52,9 @@ detail is the asset id alone.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+from functools import partial
 
 import psycopg
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -80,6 +81,7 @@ from .media_objects import (
     StoreBusy,
     via_store,
 )
+from .metrics import MediaKind, MetricsSink, NoopMetricsSink, record_media_bytes
 from .session import SessionData
 from .workbench_api import SessionDependency, not_found, workbench_router
 from .workbench_contracts import ErrorBody, ErrorCode, ErrorInfo
@@ -196,6 +198,7 @@ def build_router(
     media: Callable[[], MediaRuntime | None],
     enabled: Callable[[], bool],
     driver: Callable[[], JobDriver | None],
+    *, metrics_sink: Callable[..., MetricsSink | Awaitable[MetricsSink]] = NoopMetricsSink,
 ) -> APIRouter:
     """The serving routes, given the app's GM gate, its database getter, the media
     runtime getter, the capability switch and the job driver getter."""
@@ -224,6 +227,7 @@ def build_router(
         user: SessionData = Depends(gm),
         db: TransactionalDatabase | None = Depends(database),
         runtime: MediaRuntime | None = Depends(media),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> Response:
         live_db, live = _available(db, runtime)
         _shaped(campaign_id, asset_id)
@@ -231,6 +235,7 @@ def build_router(
             resolve, live_db, live.assets, campaign_id=campaign_id, asset_id=asset_id, owner_id=user.user_id
         )
         key, media_type, size = ready.object_key, ready.media_type, ready.size_bytes
+        kind: MediaKind = "image" if media_type.startswith("image/") else "audio"
         rendition = request.query_params.get("rendition")
         failure: HTTPException | None = None
         gone = False
@@ -254,7 +259,10 @@ def build_router(
             window = media_serving.byte_window(
                 request.headers.get("range"), request.headers.get("if-range"), size
             )
-            return await media_serving.serve(live.objects, key=key, media_type=media_type, size=size, window=window)
+            return await media_serving.serve(
+                live.objects, key=key, media_type=media_type, size=size, window=window,
+                on_bytes_sent=partial(record_media_bytes, metrics, "gm", kind),
+            )
         except media_serving.RangeNotSatisfiable:
             return Response(status_code=416, headers=media_serving.unsatisfiable_headers(size))
         except StoreBusy:

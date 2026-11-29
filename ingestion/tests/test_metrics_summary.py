@@ -119,6 +119,7 @@ def test_runtime_queries_cover_typed_scores_and_native_observations():
         query["timeDimension"] == {"granularity": "day"}
         for query in queries.values()
     )
+    assert {"measure": "value", "aggregation": "sum"} in queries["numeric"]["metrics"]
 
 
 def test_runtime_fixture_produces_every_timestamped_catalog_series():
@@ -135,6 +136,7 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "service.chat.error_category",
         "service.workbench.audio_command",
         "service.workbench.document_version_action",
+        "service.workbench.media_egress_bytes",
         "service.workbench.table_transition",
         "service.workbench.stream_action",
         "ui.web_vital.ttfb_ms",
@@ -151,6 +153,11 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
     }
 
     assert expected <= names
+    assert next(item for item in series if item["name"] == "service.workbench.media_egress_bytes") == {
+        "name": "service.workbench.media_egress_bytes",
+        "unit": "bytes",
+        "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 192.0}],
+    }
     assert next(item for item in series if item["name"] == "ui.workbench.document_export_requested") == {
         "name": "ui.workbench.document_export_requested",
         "unit": "count",
