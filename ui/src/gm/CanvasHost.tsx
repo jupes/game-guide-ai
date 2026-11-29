@@ -154,7 +154,7 @@ interface OpenCanvasProps {
 /** One open document. A pending field remains mounted when an earlier write lands. */
 function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX.Element {
   const { closeDocument, openerRef, composerRef, titleRef, registerDirtySource, acceptDocument, flushBeforeLeaving, announce } = useCanvasActions()
-  const { requestAssistantArm, setAssistantChange } = useCanvasActions()
+  const { requestAssistantArm, requestAssistantSelection, setAssistantChange } = useCanvasActions()
   const { assistantRuns, assistantChange } = useAssistantCanvas()
   const [autosave] = React.useState(() => new DocumentAutosave(document, acceptDocument, fetchImpl))
   const saves = React.useSyncExternalStore(autosave.subscribe, autosave.getSnapshot)
@@ -174,6 +174,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   const restoreInProgress = React.useRef(false)
   const [restoring, setRestoring] = React.useState<number | null>(null)
   const [restoreError, setRestoreError] = React.useState<string | null>(null)
+  const [selectionIssue, setSelectionIssue] = React.useState<string | null>(null)
   const historyRequest = React.useRef(0)
   const requestedRevision = React.useRef<number | null>(null)
   const mounted = React.useRef(true)
@@ -189,8 +190,8 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   const activeEdit = [...assistantRuns.values()].find(({ invocation }) =>
     invocation.document_id === documentId && invocation.status === 'working')
   const fieldReads = documentFieldReads(document.type)
-  const lockedFields = activeEdit?.scope.kind === 'field' ? [activeEdit.scope.field]
-    : activeEdit ? fieldReads.filter(assistantCanEdit).map((field) => field.key) : undefined
+  const lockedFields = activeEdit === undefined ? undefined : activeEdit.scope.kind === 'document'
+    ? fieldReads.filter(assistantCanEdit).map((field) => field.key) : [activeEdit.scope.field]
   const canArmAssistant = assistantAvailable && !document.archived && restoring === null
   const changedFields = assistantChange?.documentId === documentId && assistantChange.revision === revision
     ? fieldReads.filter((field) => assistantChange.fields.includes(field.key)).map((field) => field.key)
@@ -352,6 +353,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
       {saves.status === 'conflict' && (
         <p className="canvas-host__banner">This document changed elsewhere</p>
       )}
+      {selectionIssue && <p className="canvas-host__banner" role="status">{selectionIssue}</p>}
       <GameDocument
         key={saves.reset}
         document={document}
@@ -361,6 +363,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         assistantEditing={lockedFields}
         onArmFieldEdit={canArmAssistant ? requestAssistantArm : undefined}
         onFieldDraft={(field, value) => {
+          setSelectionIssue(null)
           setAssistantChange(null)
           autosave.draft(field, value)
         }}
@@ -390,7 +393,14 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
             onAttach={(asset) => autosave.commit('portrait', asset)}
           />
         ) : undefined}
-        selectionEnabled={false}
+        selectionEnabled={canArmAssistant && activeEdit === undefined}
+        onSelectionAction={(action, selection) => {
+          setSelectionIssue(null)
+          titleRef.current?.focus({ preventScroll: true })
+          void requestAssistantSelection(action, selection).then((message) => {
+            if (mounted.current && message) setSelectionIssue(message)
+          })
+        }}
         revealBadge={presentation.badge}
         revealedFields={presentation.fields}
         revealedNote={presentation.note}

@@ -324,9 +324,10 @@ export function GameDocument({
   }, [fields])
 
   React.useEffect(() => {
+    if (!selectionEnabled) return
     document.addEventListener('selectionchange', syncSelection)
     return () => document.removeEventListener('selectionchange', syncSelection)
-  }, [syncSelection])
+  }, [selectionEnabled, syncSelection])
 
   const dismiss = React.useCallback((): void => {
     const key = raised?.selection.field
@@ -342,6 +343,7 @@ export function GameDocument({
    * handlers give a keyboard user the selection CANVAS-23 assumes they can make.
    */
   function onKeyDown(event: React.KeyboardEvent<HTMLElement>): void {
+    if (!selectionEnabled) return
     const target = event.target
     if (!(target instanceof HTMLElement) || target.getAttribute('data-field-read') === null) return
     const node = target.firstChild
@@ -403,11 +405,15 @@ export function GameDocument({
         onArmEdit={assistantCanEdit(field) ? onArmFieldEdit : undefined}
         selectionEnabled={selectionEnabled}
         selectionBar={
-          raised !== null && raised.selection.field === field.key ? (
+          selectionEnabled && raised !== null && raised.selection.field === field.key &&
+            field.editable && !holding.has(field.key) ? (
             <SelectionBar
               selection={raised.selection}
               placement={raised.placement}
-              onAction={(action, selection) => onSelectionAction?.(action, selection)}
+              onAction={(action, selection) => {
+                dismiss()
+                onSelectionAction?.(action, selection)
+              }}
               onDismiss={dismiss}
             />
           ) : undefined

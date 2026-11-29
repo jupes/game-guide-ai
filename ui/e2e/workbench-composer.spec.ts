@@ -320,6 +320,136 @@ test('a phone edits only Voice while a manual change to Wants is saved independe
   await checkAssistantEdit(page, 'field')
 })
 
+test('a phone shortens only selected prose and keeps its chat draft', async ({ page }) => {
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const campaign = `/campaigns/${CAMPAIGN_ID}`
+  const path = `${campaign}/documents/${DOCUMENT_ID}`
+  const original = '🎲 Keep the gate open tonight.'
+  const latest = '🎲 Keep the gate closed tonight.'
+  const final = '🎲 Bar the gate tonight.'
+  const selected = 'Keep the gate closed'
+  let stored = DocumentSchema.parse({ ...DOCUMENT, data: { ...DOCUMENT.data, wants: original, leverage: 'A silver key' } })
+  let entry: TimelineEntry | null = null
+  let patchCount = 0
+  let releasePatch = () => {}
+  const saved = new Promise<void>((resolve) => { releasePatch = resolve })
+  const requests: EditRequest[] = []
+  await page.route((url) => url.pathname === `${campaign}/document-edit-capability`,
+    (route) => route.fulfill({ status: 204 }))
+  await page.route((url) => url.pathname === `${campaign}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: entry === null ? [] : [entry],
+  } }))
+  await page.route((url) => url.pathname === path, async (route) => {
+    if (route.request().method() === 'PATCH') {
+      const patch = route.request().postDataJSON() as FieldPatchRequest
+      expect(patch).toMatchObject({ base_write_revision: 4, fields: { leverage: 'A brass key' } })
+      patchCount += 1
+      await saved
+      stored = { ...stored, write_revision: 5, data: { ...stored.data, ...patch.fields, wants: latest } }
+    }
+    return route.fulfill({ json: stored })
+  })
+  await page.route((url) => url.pathname === `${path}/edits`, (route) => {
+    const request = route.request().postDataJSON() as EditRequest
+    requests.push(request)
+    expect(request).toMatchObject({
+      document_id: DOCUMENT_ID, conversation_id: THREAD, base_write_revision: 5,
+      scope: { kind: 'selection', field: 'wants', start: 2, end: 2 + [...selected].length, text: selected },
+      instruction: { kind: 'action', action: 'shorter' },
+    })
+    const created_at = '2026-09-18T12:00:00Z'
+    entry = {
+      schema_version: 1, entry_id: ENTRY, entry_kind: 'edit', created_at,
+      document: { title: DOCUMENT_TITLE, document_id: DOCUMENT_ID, type: 'npc', library_category: 'npcs' },
+      scope: { kind: 'selection', field: 'wants' }, instruction: request.instruction,
+      invocation: {
+        schema_version: 1, invocation_id: request.invocation_id, document_id: DOCUMENT_ID, status: 'done',
+        attempt: 1, cancel_requested: false, created_at, updated_at: created_at, error: null,
+        result: { outcome: 'changed', prose: '', suggestions: [], version_number: 4, write_revision: 6, changed_fields: ['wants'] },
+      },
+    }
+    stored = {
+      ...stored, write_revision: 6, data: { ...stored.data, wants: final },
+      version: { ...stored.version, number: 4, author: 'assistant', changed_fields: ['wants'] },
+    }
+    return route.fulfill({ json: entry.invocation })
+  })
+
+  await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
+  const canvas = page.getByRole('region', { name: DOCUMENT_TITLE })
+  const chat = page.getByRole('button', { name: 'Chat', exact: true })
+  const showCanvas = page.getByRole('button', { name: 'Canvas', exact: true })
+  const message = page.getByRole('textbox', { name: 'Message', exact: true })
+  await chat.tap()
+  await message.fill('Keep this ordinary chat draft')
+  await showCanvas.tap()
+  const wants = canvas.getByRole('group', { name: 'Wants', exact: true })
+  const toolbar = canvas.getByRole('toolbar', { name: 'Ask the assistant about the selected text in Wants' })
+  await expect(wants).toHaveAttribute('data-field-read', 'wants')
+  await wants.focus()
+  await page.keyboard.press('Control+a')
+  await expect(toolbar.getByRole('button', { name: 'Rewrite', exact: true })).toBeVisible()
+  await expect(toolbar.getByRole('button', { name: 'Darker', exact: true })).toBeVisible()
+  await toolbar.getByRole('button', { name: 'Rewrite', exact: true }).focus()
+  await page.keyboard.press('Escape')
+  await expect(toolbar).toBeHidden()
+  await expect(wants).toBeFocused()
+  await wants.evaluate((first) => {
+    const last = document.querySelector('[data-field-read="leverage"]')
+    const span = document.createRange()
+    span.setStart(first.firstChild!, 0)
+    span.setEnd(last!.firstChild!, 1)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(span)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  await expect(toolbar).toBeHidden()
+  expect(requests).toEqual([])
+
+  const select = (text: string) => wants.evaluate((element, phrase) => {
+    const at = element.textContent!.indexOf(phrase)
+    if (at < 0) throw new Error('Selected phrase is missing')
+    const span = document.createRange()
+    span.setStart(element.firstChild!, at)
+    span.setEnd(element.firstChild!, at + phrase.length)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(span)
+    document.dispatchEvent(new Event('selectionchange'))
+  }, text)
+
+  await canvas.getByRole('button', { name: 'Edit Leverage', exact: true }).tap()
+  const leverage = canvas.getByRole('textbox', { name: 'Leverage', exact: true })
+  await leverage.fill('A brass key')
+  await leverage.press('Control+s')
+  await expect.poll(() => patchCount).toBe(1)
+  await select('Keep the gate open')
+  await toolbar.getByRole('button', { name: 'Shorter', exact: true }).tap()
+  releasePatch()
+  await expect(canvas.getByText('The selection changed. Select the text again.', { exact: true })).toBeVisible()
+  expect(requests).toEqual([])
+  await select(selected)
+  await toolbar.getByRole('button', { name: 'Shorter', exact: true }).tap()
+  await expect(wants).toHaveText(final)
+  const changed = canvas.locator('[data-changed="true"]')
+  await expect(changed).toHaveCount(1)
+  await expect(changed).toContainText('Wants')
+  await expect(toolbar).toBeHidden()
+  await chat.tap()
+  await expect(message).toHaveValue('Keep this ordinary chat draft')
+  await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Shorten selected text/)).toBeVisible()
+  expect(requests).toHaveLength(1)
+  await page.reload()
+  await chat.tap()
+  await expect(page.getByText('EDIT · v4', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+})
+
 test('a phone keeps the GM draft, runs from Send, and restores the result after reload', async ({ page }) => {
   await prepWorkbench(page)
   const calls: ToolInvocationRequest[] = []

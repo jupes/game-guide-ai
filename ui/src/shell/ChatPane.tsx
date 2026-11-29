@@ -402,7 +402,7 @@ function ChatPaneBody({
       .map(({ invocation, instruction, link, transport }) => ({
         turn: {
           kind: 'edit' as const, key: `live:${invocation.invocation_id}`, document: link,
-          instruction: { kind: 'text' as const, text: instruction }, invocation, transport,
+          instruction, invocation, transport,
         },
         submittedAt: Date.parse(invocation.created_at),
       }))

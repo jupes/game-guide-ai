@@ -1,10 +1,11 @@
 import * as React from 'react'
-import { CONTRACT_VERSION, type EditInvocation, type EditRequest } from '../gm/contracts'
+import { CONTRACT_VERSION, type EditInstruction, type EditInvocation, type EditRequest } from '../gm/contracts'
 import { getDocument, submitAssistantEdit } from '../gm/documentApi'
 import { assistantCanEdit, documentFieldReads } from '../gm/documentFields'
 import { documentTitle } from '../gm/documentTitle'
 import type { DraftStore } from '../gm/drafts'
 import { documentTypeById } from '../gm/registry'
+import type { DocumentSelection, EditAction } from '../gm/SelectionBar'
 import { parseDraft } from '../gm/slash'
 import { useAppNav } from './AppNav'
 import { useCampaign } from './campaignContext'
@@ -19,13 +20,19 @@ interface EditorOptions {
   notice: (message: string) => void
 }
 
+interface SelectedProse {
+  documentId: string
+  span: DocumentSelection
+}
+
 export function useDocumentEditComposer({ active, conversationId, drafts, focus, notice }: EditorOptions) {
   const { scope, isCurrentScope } = useCampaign()
   const { mode, conversationId: selectedId, setConversationId } = useAppNav()
   const { ensureThread } = useCampaignThreads()
   const { assistantTargets, assistantRuns } = useAssistantCanvas()
   const {
-    readOpenDocument, registerAssistantArm, readAssistantTarget, setAssistantTarget, setView, flushBeforeLeaving,
+    readOpenDocument, registerAssistantArm, registerAssistantSelection, readAssistantTarget,
+    setAssistantTarget, setView, flushBeforeLeaving,
     setAssistantRun, finishAssistantRun, setAssistantChange, acceptDocument, bumpDocumentsVersion,
   } = useCanvasActions()
   const target = active ? assistantTargets.get(conversationId) : undefined
@@ -35,6 +42,9 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
   const [issue, setIssue] = React.useState<{ thread: string | null; draft: string; message: string } | null>(null)
   const preparingRef = React.useRef(false)
   const session = React.useRef<{ conversationId: string | null; draft: string } | null>(null)
+  const startSelection = React.useRef<(id: string, action: EditAction, span: DocumentSelection) => Promise<string | null>>(
+    () => Promise.resolve(null),
+  )
 
   React.useLayoutEffect(() => {
     session.current = active && mode === 'gm' ? { conversationId, draft: drafts.draft } : null
@@ -67,6 +77,14 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
     })
   }, [active, mode, registerAssistantArm, drafts.draft, conversationId, focus, notice, setAssistantTarget, setView])
 
+  React.useLayoutEffect(() => {
+    startSelection.current = (documentId, action, span) => submit({ kind: 'action', action }, { documentId, span })
+  })
+  React.useLayoutEffect(() => {
+    if (!active || mode !== 'gm') return
+    return registerAssistantSelection((document, action, span) => startSelection.current(document.document_id, action, span))
+  }, [active, mode, registerAssistantSelection])
+
   function clear(): void {
     if (!readAssistantTarget(conversationId)) return
     setAssistantTarget(conversationId)
@@ -90,73 +108,88 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
     }
   }
 
-  async function send(request: EditRequest, working: EditInvocation, originalDraft: string): Promise<void> {
+  async function send(request: EditRequest, working: EditInvocation, originalDraft?: string): Promise<string | null> {
     const response = await submitAssistantEdit(request)
-    if (scope === null || !isCurrentScope(scope.key)) return
+    if (scope === null || !isCurrentScope(scope.key)) return null
     if (response.kind === 'ok') {
       await acceptInvocation(response.invocation)
-      return
+      return null
     }
     if (response.kind === 'lost') {
       finishAssistantRun(request.invocation_id, working, 'lost')
-      return
+      return null
     }
     setAssistantRun(request.invocation_id)
-    if (response.kind === 'unauthorized') return
+    if (response.kind === 'unauthorized') return null
+    const message = response.kind === 'refused' ? response.message : 'This document is unavailable.'
+    if (originalDraft === undefined) return message
     drafts.restoreDraft(originalDraft, request.conversation_id)
     if (session.current?.conversationId === request.conversation_id) {
-      const message = response.kind === 'refused' ? response.message : 'This document is unavailable.'
       setIssue({ thread: request.conversation_id, draft: originalDraft, message })
       notice(message)
     }
+    return null
   }
 
-  async function submit(instruction: string): Promise<void> {
-    if (scope === null || target === undefined || documentBusy || preparingRef.current) return
-    const originalDraft = drafts.draft
+  async function submit(instruction: EditInstruction, selected?: SelectedProse): Promise<string | null> {
+    const documentId = selected?.documentId ?? target?.documentId
+    if (scope === null || documentId === undefined || preparingRef.current) return null
+    if ([...assistantRuns.values()].some(({ invocation }) =>
+      invocation.document_id === documentId && invocation.status === 'working')) return null
+    const scopeKey = scope.key
+    const stillCurrent = () => isCurrentScope(scopeKey) && session.current?.conversationId === conversationId &&
+      (selected !== undefined || readAssistantTarget(conversationId) === target)
+    const originalDraft = selected ? undefined : drafts.draft
     preparingRef.current = true
     setPreparing(true)
     try {
-      if (!(await flushBeforeLeaving()) || !isCurrentScope(scope.key) ||
-          session.current?.conversationId !== conversationId || readAssistantTarget(conversationId) !== target) return
+      if (!(await flushBeforeLeaving()) || !stillCurrent() || readOpenDocument()?.document_id !== documentId) return null
       const thread = conversationId ?? await ensureThread()
-      if (!isCurrentScope(scope.key) || session.current?.conversationId !== conversationId ||
-          readAssistantTarget(conversationId) !== target) return
+      if (!stillCurrent()) return null
       if (thread === null) {
         const message = 'The conversation could not start. Try again.'
+        if (originalDraft === undefined) return message
         setIssue({ thread: conversationId, draft: originalDraft, message })
         notice(message)
-        return
+        return null
       }
       const document = readOpenDocument()
-      if (document?.document_id !== target.documentId || document.archived) return
+      if (document?.document_id !== documentId || document.archived) return null
       const type = documentTypeById(document.type)
-      if (!type) return
+      if (!type) return null
+      if (selected) {
+        const { field, start, end, text } = selected.span
+        const declaration = documentFieldReads(document.type).find((candidate) => candidate.key === field)
+        const saved = Object.hasOwn(document.data, field) ? document.data[field] : undefined
+        if (declaration?.kind !== 'prose' || !assistantCanEdit(declaration) || typeof saved !== 'string' ||
+            [...saved].slice(start, end).join('') !== text) return 'The selection changed. Select the text again.'
+      }
       const id = crypto.randomUUID()
       const now = new Date().toISOString()
       const working: EditInvocation = {
         schema_version: CONTRACT_VERSION, invocation_id: id, document_id: document.document_id,
         status: 'working', attempt: 1, cancel_requested: false, created_at: now, updated_at: now, result: null, error: null,
       }
-      const editScope: Extract<EditRequest['scope'], { kind: 'document' | 'field' }> = target.field
-        ? { kind: 'field', field: target.field.key }
-        : { kind: 'document' }
+      const editScope: EditRequest['scope'] = selected
+        ? { kind: 'selection', field: selected.span.field, start: selected.span.start, end: selected.span.end, text: selected.span.text }
+        : target?.field ? { kind: 'field', field: target.field.key } : { kind: 'document' }
       const request: EditRequest = {
         schema_version: CONTRACT_VERSION, invocation_id: id, campaign_id: document.campaign_id,
         conversation_id: thread, document_id: document.document_id, base_write_revision: document.write_revision,
-        scope: editScope, instruction: { kind: 'text', text: instruction },
+        scope: editScope, instruction,
       }
       setAssistantTarget(conversationId)
       setIssue(null)
       setAssistantChange(null)
-      if (session.current.draft === originalDraft) drafts.setDraft('')
+      if (originalDraft !== undefined && session.current?.draft === originalDraft) drafts.setDraft('')
       else if (conversationId === null) drafts.moveToThread(thread)
       setAssistantRun(id, {
-        conversationId: thread, instruction, invocation: working, scope: editScope, transport: 'sending',
+        conversationId: thread, instruction, invocation: working, transport: 'sending',
+        scope: editScope.kind === 'selection' ? { kind: 'selection', field: editScope.field } : editScope,
         link: { document_id: document.document_id, title: documentTitle(document), type: type.id, library_category: type.library_category },
       })
       if (conversationId === null && selectedId === null) setConversationId(thread)
-      void send(request, working, originalDraft)
+      return send(request, working, originalDraft)
     } finally {
       preparingRef.current = false
       setPreparing(false)
@@ -167,7 +200,7 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
     runs: assistantRuns,
     editTarget: target && {
       title: target.title, field: target.field?.label, preparing, documentBusy,
-      onSubmit: (text: string) => void submit(text), onClear: clear,
+      onSubmit: (text: string) => void submit({ kind: 'text', text }), onClear: clear,
     },
     editIssue: issue?.thread === conversationId && issue.draft === drafts.draft ? issue.message : undefined,
     clear,
