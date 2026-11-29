@@ -45,6 +45,7 @@ import { Chip } from '../ds/Chip'
 import { AssistantDocumentLink } from './AssistantDocumentLink'
 import { AssistantText } from './AssistantText'
 import { ToolCardBody } from './ToolCards'
+import { RulesBibliographyAction } from './RulesBibliographyAction'
 import type { DocumentLink, ToolId, ToolInvocation, ToolResult } from './contracts'
 import {
   LANE_ACTION_LABEL,
@@ -80,6 +81,7 @@ export interface AssistantLaneProps {
   /** RAIL-8: the timeline entry a suggestion cites as its source. */
   sourceEntryId?: string | null
   campaignId?: string
+  conversationId?: string
   mediaScope?: ImageCardScope
   bestiary?: { conversationId: string; onSaved: () => void }
   /** The lane's kicker. @default 'Aetheril · Assistant' */
@@ -172,6 +174,7 @@ export function AssistantLane({
   availability,
   sourceEntryId = null,
   campaignId,
+  conversationId,
   mediaScope,
   bestiary,
   author = LANE_COPY.author,
@@ -243,7 +246,7 @@ export function AssistantLane({
     && cardAnnouncement?.attempt === invocation?.attempt ? cardAnnouncement : null
   const announcement = view.state === 'done' ? copy?.message ?? view.announcement : visibleStatus
 
-  function announceCardCopy(message: string) {
+  function announceCardAction(message: string) {
     if (invocation !== null) {
       setCardAnnouncement(current => ({
         invocation: invocation.invocation_id, attempt: invocation.attempt,
@@ -320,7 +323,12 @@ export function AssistantLane({
         <div className="assistant-lane__body">
           {view.result.prose.trim() !== '' && <AssistantText source={view.result.prose} />}
           <ResultBody result={view.result} onOpenDocument={onOpenDocument} campaignId={campaignId}
-            mediaScope={mediaScope} entryId={sourceEntryId} announceCardCopy={announceCardCopy} />
+            mediaScope={mediaScope} entryId={sourceEntryId} announceCardCopy={announceCardAction} />
+          {view.result.result_kind === 'card' && view.result.card.card_kind === 'rules'
+            && campaignId !== undefined && conversationId !== undefined && sourceEntryId !== null && (
+              <RulesBibliographyAction key={sourceEntryId} campaignId={campaignId}
+                conversationId={conversationId} entryId={sourceEntryId} announce={announceCardAction} />
+            )}
           {view.result.result_kind === 'card' && view.result.card.card_kind === 'stat_block'
             && campaignId !== undefined && sourceEntryId !== null && bestiary !== undefined && (
             <BestiaryPromotion

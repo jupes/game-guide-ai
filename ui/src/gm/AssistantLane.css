@@ -199,6 +199,11 @@
   margin-left: calc(-1 * var(--aether-space-2));
 }
 
+.assistant-lane__bibliography {
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
 /* ── §10.2: narrow drops the indent and runs full width ───────────────────── */
 
 @media (max-width: 767px) {

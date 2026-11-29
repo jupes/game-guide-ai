@@ -57,10 +57,12 @@ from service.document_wire import decode_history_cursor, decode_library_cursor
 from service.documents_api import (
     UNAVAILABLE_MESSAGE,
     DocumentStores,
+    attach_bibliography,
     create_document,
     patch_document,
     promote_entry,
     query_library,
+    read_document,
     read_history,
     read_snapshot,
     restore_document,
@@ -69,9 +71,10 @@ from service.documents_api import (
 from service.image_attachments import attach_image
 from service.jobs import PostgresJobQueue
 from service.table_session_store import PostgresTableSessionStore, TableSession, no_slots
-from service.timeline_store import PostgresTimelineStore
+from service.timeline_store import PostgresTimelineStore, new_entry_id
 from service.workbench_api import NOT_FOUND_DETAIL
 from service.workbench_contracts import (
+    BibliographyAttachRequest,
     Document,
     DocumentCreateRequest,
     FieldPatchRequest,
@@ -215,6 +218,95 @@ def _waiting(dsn: str, waiters: int) -> bool:
                 return True
             time.sleep(0.05)
     return False
+
+
+def test_lore_attachment_uses_the_saved_rules_entry_and_preserves_the_version(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, stores = _database(dsn), _stores()
+    conversations, timeline = PostgresConversationStore(), PostgresTimelineStore()
+    book = "D&D 5e Wiki — dnd5e.wikidot.com (CC BY-SA 3.0)"
+    document = _create(db, stores, owner, {"name": "Almanac"}, doc_type="lore")
+    entry_id, second_id = new_entry_id(), new_entry_id()
+    try:
+        with db.transaction() as unit:
+            thread = conversations.create(unit, owner_id=owner, campaign_id=CAMPAIGN, title=None, started_mode="gm").id
+            wrong_thread = conversations.create(unit, owner_id=owner, campaign_id=CAMPAIGN, title=None,
+                                                started_mode="gm").id
+            for stored_id, page in ((entry_id, 7), (second_id, 8)):
+                timeline.append(unit, thread, {
+                    "schema_version": 1, "entry_kind": "tool", "entry_id": stored_id,
+                    "created_at": NOW, "brief": "Rules lookup", "invocation": {
+                        "schema_version": 1, "invocation_id": f"inv_rules_attach_{page:06d}",
+                        "tool_id": "rules", "status": "done", "created_at": NOW, "updated_at": NOW,
+                        "attempt": 1, "cancel_requested": False, "error": None, "result": {
+                            "tool_id": "rules", "result_kind": "card", "prose": "", "suggestions": [],
+                            "card": {"card_kind": "rules", "rules": {"title": "Cover", "answer": "Use cover [2] [4].",
+                                "citations": [{"n": n, "source": {"book": book, "page": page, "chapter": "Terrain",
+                                    "section": "Cover", "entity": "Private entity", "snippet": "Private passage"}}
+                                    for n in (2, 4)]}},
+                        },
+                    },
+                }, NOW, owner_id=owner)
+            storage = stores.documents.stored_bytes(unit, owner)
+
+        body = BibliographyAttachRequest(
+            schema_version=1, conversation_id=thread, entry_id=entry_id, base_write_revision=1,
+        )
+
+        def attach(request: BibliographyAttachRequest, who: int = owner) -> Document:
+            return attach_bibliography(
+                db, stores, (conversations, timeline), campaign_id=CAMPAIGN, document_id=document.document_id,
+                owner_id=who, request=request, now=NOW,
+            )
+
+        for request, who in ((body.model_copy(update={"conversation_id": wrong_thread}), owner), (body, owner + 1)):
+            with pytest.raises(HTTPException) as denied:
+                attach(request, who)
+            assert (denied.value.status_code, denied.value.detail) == (404, dict(NOT_FOUND_DETAIL))
+
+        with monkeypatch.context() as capped:
+            capped.setattr("config.WORKBENCH_DOCUMENT_BYTES_PER_ACCOUNT_MAX", storage)
+            with pytest.raises(HTTPException) as full:
+                attach(body)
+            assert full.value.detail["code"] == "account_limit_reached"
+        assert read_document(db, stores, campaign_id=CAMPAIGN,
+                             document_id=document.document_id, owner_id=owner) == document
+        attached = attach(body)
+        assert attached.write_revision == 2 and attached.version.number == 1 and attached.data == document.data
+        assert attached.bibliography is not None
+        assert [item.n for item in attached.bibliography] == [2, 4]
+        assert [item.book for item in attached.bibliography] == [book, book]
+        assert "Private " not in attached.model_dump_json()
+        assert attach(body) == attached
+
+        changed = body.model_copy(update={"entry_id": second_id})
+        with pytest.raises(HTTPException) as stale:
+            attach(changed)
+        assert stale.value.status_code == 409 and stale.value.detail["code"] == "conflict"
+        assert read_document(db, stores, campaign_id=CAMPAIGN,
+                             document_id=document.document_id, owner_id=owner) == attached
+        seal_document(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id, owner_id=owner, now=NOW)
+        replaced = attach(changed.model_copy(update={"base_write_revision": 2}))
+        assert replaced.version.number == 2 and replaced.bibliography[0].page == 8
+        prior = read_snapshot(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id,
+                              owner_id=owner, number=1)
+        assert prior.bibliography[0].page == 7
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with db.transaction() as holder:
+                holder.lock(AdvisoryLock.ACCOUNT_STORAGE, str(owner))
+                pending = executor.submit(attach, changed.model_copy(update={"base_write_revision": 3}))
+                assert _waiting(dsn, 1), "attachment never reached the held storage lock"
+                with db.transaction() as unit:
+                    assert conversations.set_archived(unit, thread, owner_id=owner, archived=True)
+            with pytest.raises(HTTPException) as archived:
+                pending.result(timeout=PATIENCE)
+        assert archived.value.status_code == 404
+        assert read_document(db, stores, campaign_id=CAMPAIGN,
+                             document_id=document.document_id, owner_id=owner) == replaced
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("archiving", ["campaign", "thread"])

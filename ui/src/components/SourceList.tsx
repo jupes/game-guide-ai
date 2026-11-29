@@ -1,8 +1,10 @@
 import type { Source } from '../api'
 import './SourceList.css'
 
+type ListedSource = Pick<Source, 'book' | 'chapter' | 'section' | 'page'> & Partial<Pick<Source, 'entity' | 'snippet'>>
+
 /** Collapsible citations — collapsed by default with a count badge. */
-export function SourceList({ sources, numbers }: { sources: readonly Source[]; numbers?: readonly number[] }) {
+export function SourceList({ sources, numbers }: { sources: readonly ListedSource[]; numbers?: readonly number[] }) {
   if (sources.length === 0) return null
   return (
     <details className="sources">
@@ -18,7 +20,7 @@ export function SourceList({ sources, numbers }: { sources: readonly Source[]; n
               <span className="source-book">{s.book}</span>
               {s.page != null && <span className="source-page">, p.{s.page}</span>}
             </span>
-            <blockquote className="source-snippet">{s.snippet}</blockquote>
+            {s.snippet !== undefined && <blockquote className="source-snippet">{s.snippet}</blockquote>}
           </li>
         ))}
       </ul>

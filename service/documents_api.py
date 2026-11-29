@@ -84,6 +84,7 @@ from .conversation_store import ConversationStore, PostgresConversationStore
 from .conversations_api import read_body
 from .db import AdvisoryLock, TransactionalDatabase, UnitOfWork
 from .document_store import (
+    BibliographyConflict,
     ByteQuota,
     DocumentStore,
     FieldConflict,
@@ -120,6 +121,7 @@ from .workbench_contracts import (
     AssetState,
     AttachedImageEntry,
     Author,
+    BibliographyAttachRequest,
     CardResult,
     ConflictInfo,
     Document,
@@ -135,6 +137,7 @@ from .workbench_contracts import (
     LibraryQuery,
     MediaResult,
     RestoreRequest,
+    RulesCard,
     StatBlockCard,
     ToolEntry,
     entry_or_opaque,
@@ -275,6 +278,8 @@ def _guarded[T](
         failure = _unsupported()
     except FieldConflict as exc:
         failure = _conflict(exc)
+    except BibliographyConflict:
+        failure = _refusal(409, ErrorCode.CONFLICT, CONFLICT_MESSAGE)
     except UnknownWriteRevision:
         failure = _invalid("base_write_revision")
     except UnknownCursor:
@@ -490,6 +495,64 @@ def promote_entry(
                 quota=ByteQuota(owner_id, config.WORKBENCH_DOCUMENT_BYTES_PER_ACCOUNT_MAX),
             )
             return to_document(promoted)
+
+    return _guarded(work, invalid_content_is_unsupported=True)
+
+
+def _bibliography_label(value: str | None) -> str | None:
+    label = " ".join((value or "").split())
+    if re.search(r"://|\b(?:mailto:|www\.)", label, re.IGNORECASE):
+        raise ValueError("bibliographic labels cannot contain a link")
+    return label or None
+
+
+def attach_bibliography(
+    db: TransactionalDatabase,
+    stores: DocumentStores,
+    readers: tuple[ConversationStore, TimelineStore],
+    *,
+    campaign_id: str,
+    document_id: str,
+    owner_id: int,
+    request: BibliographyAttachRequest,
+    now: datetime,
+) -> Document:
+    """Replace the active Lore bibliography from one completed, owned Rules card."""
+    conversations, timeline = readers
+
+    def work() -> Document:
+        with db.transaction() as unit:
+            _owned(stores, unit, campaign_id, owner_id)
+            unit.lock(AdvisoryLock.ACCOUNT_STORAGE, str(owner_id))
+            stores.hold_image_thread(unit, campaign_id, request.conversation_id, owner_id)
+            conversation = conversations.get_for_owner(unit, request.conversation_id, owner_id=owner_id)
+            if (conversation is None or conversation.campaign_id != campaign_id
+                    or conversation.archived_at is not None or conversation.started_mode not in (None, "gm")):
+                not_found()
+            row = timeline.get_entry(unit, request.conversation_id, request.entry_id)
+            if row is None:
+                not_found()
+            entry = entry_or_opaque(row.payload, entry_id=row.entry_id, created_at=row.created_at)
+            result = entry.invocation.result if isinstance(entry, ToolEntry) else None
+            if not isinstance(result, CardResult) or not isinstance(result.card, RulesCard):
+                not_found()
+            references = [{
+                "n": citation.n,
+                "book": _bibliography_label(citation.source.book),
+                "chapter": _bibliography_label(citation.source.chapter),
+                "section": _bibliography_label(citation.source.section),
+                "page": citation.source.page,
+            } for citation in result.card.rules.citations]
+            record = stores.documents.hold(unit, campaign_id, document_id)
+            if record is None or record.type != DocumentTypeId.LORE.value or record.is_archived:
+                not_found()
+            writable(record)
+            written = stores.documents.write_fields(
+                unit, campaign_id, document_id, fields={}, author=Author.GM,
+                base_write_revision=request.base_write_revision, now=now, bibliography=references,
+                quota=ByteQuota(owner_id, config.WORKBENCH_DOCUMENT_BYTES_PER_ACCOUNT_MAX),
+            )
+            return to_document(written)
 
     return _guarded(work, invalid_content_is_unsupported=True)
 
@@ -764,6 +827,26 @@ def build_router(
         _shaped(campaign_id, document_id)
         return read_document(live_db, stores, campaign_id=campaign_id, document_id=document_id,
                              owner_id=user.user_id)
+
+    @router.post("/campaigns/{campaign_id}/documents/{document_id}/bibliography", response_model=Document)
+    def bibliography(
+        campaign_id: str,
+        document_id: str,
+        user: SessionData = Depends(gm),
+        raw: bytes = Depends(read_body),
+        stores: DocumentStores = Depends(get_document_stores),
+        readers: tuple[ConversationStore, TimelineStore] = Depends(get_promotion_readers),
+        db: TransactionalDatabase | None = Depends(database),
+        now: datetime = Depends(get_clock),
+    ) -> Document:
+        request = _parse(BibliographyAttachRequest, raw)
+        _shaped(campaign_id, document_id)
+        if re.fullmatch(entry_id_check_regex(), request.entry_id) is None:
+            not_found()
+        return attach_bibliography(
+            _database(db), stores, readers, campaign_id=campaign_id, document_id=document_id,
+            owner_id=user.user_id, request=request, now=now,
+        )
 
     @router.patch("/campaigns/{campaign_id}/documents/{document_id}", response_model=Document)
     def patch(

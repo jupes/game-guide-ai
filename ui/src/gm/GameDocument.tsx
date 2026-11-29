@@ -467,11 +467,16 @@ export function GameDocument({
 
       {/* X-10: plain text and internal references only. Where a citation is
           STORED is 1kg.5.6's; this renders what the owner hands it. */}
-      {citesCorpus(type) && sources.length > 0 && (
+      {citesCorpus(type) && (gameDocument.bibliography?.length || sources.length > 0) ? (
         <footer className="gm-document__sources">
-          <SourceList sources={[...sources]} />
+          {gameDocument.bibliography ? (
+            <SourceList sources={gameDocument.bibliography.map(source => ({
+              ...source,
+              entity: [source.chapter, source.section].filter(Boolean).join(' · ') || null,
+            }))} numbers={gameDocument.bibliography.map(source => source.n)} />
+          ) : <SourceList sources={sources} />}
         </footer>
-      )}
+      ) : null}
     </article>
   )
 }
