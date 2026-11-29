@@ -426,6 +426,9 @@ is not entitled to**: no gap, no counter, no forced re-snapshot (WT-7, T-8).
 
 ## 9. Tests this model obliges
 
+The [authorization and privacy evidence matrix](../forge/reports/gm-workbench-authorization-evidence.md)
+links these requirements to repository tests and records where coverage is still open.
+
 `1kg.9.1` owns the adversarial suite; each route bead owns the rows that name it.
 A control without a test here is not done.
 
