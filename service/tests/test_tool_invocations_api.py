@@ -48,6 +48,7 @@ from service.conversation_store import InMemoryConversationStore
 from service.db import InMemoryDatabase
 from service.generate import generate_result
 from service.history import InMemoryMessageStore
+from service.metrics import MetricPoint
 from service.model_catalog import CATALOG, DEFAULT_ALIAS, PUBLIC_MODELS
 from service.models import ChatMode, ChatResponse
 from service.participant_store import InMemoryParticipantStore
@@ -229,6 +230,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 @pytest.fixture
 def client(world: World) -> TestClient:
     return TestClient(app)
+
+
+@pytest.fixture
+def tool_metrics(monkeypatch: pytest.MonkeyPatch) -> list[MetricPoint]:
+    class Collect:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+
+    points: list[MetricPoint] = []
+    monkeypatch.setattr(app.state, "metrics_sink", Collect(), raising=False)
+    return points
 
 
 def _as(user_id: int, role: str = "dm") -> None:
@@ -1031,7 +1043,7 @@ def test_e1b_the_hundredth_attempts_expiry_is_final(world: World, client: TestCl
 
 
 def test_e3_a_completion_after_its_deadline_is_discarded_and_the_post_answers_the_expiry(
-        world: World, client: TestClient) -> None:
+        world: World, client: TestClient, tool_metrics: list[MetricPoint]) -> None:
     """M-E2."""
     table = world.table()
 
@@ -1043,6 +1055,7 @@ def test_e3_a_completion_after_its_deadline_is_discarded_and_the_post_answers_th
     answer = post(client, table).json()
     assert (answer["status"], answer["error"]["code"], answer["result"]) == ("failed", "attempt_expired", None)
     assert world.executors[ToolId.NPC].finishes == 0
+    assert tool_metrics == []
 
 
 def _result(title: str) -> tool_invocations.Outcome:
@@ -1050,7 +1063,9 @@ def _result(title: str) -> tool_invocations.Outcome:
                                                                          lambda tool: True))
 
 
-def test_e4_a_late_completion_of_a_superseded_attempt_is_fenced_out(world: World, client: TestClient) -> None:
+def test_e4_a_late_completion_of_a_superseded_attempt_is_fenced_out(
+    world: World, client: TestClient, tool_metrics: list[MetricPoint],
+) -> None:
     """AE-84, M-E3: attempt 1 expires, attempt 2 is admitted and still
     working when attempt 1's result arrives — it is discarded, and exactly one
     finish runs, attempt 2's."""
@@ -1062,15 +1077,18 @@ def test_e4_a_late_completion_of_a_superseded_attempt_is_fenced_out(world: World
     rows = world.rows()
     executor = world.executors[ToolId.NPC]
     late = tool_invocations.complete(world.db, world.stores, executor, first, _result("Late"), _ctx(world, first),
-                                     now=world.clock())
+                                     now=world.clock(), metrics=app.state.metrics_sink, execution_ms=800.0)
     assert (late.status.value, late.attempt, late.result) == ("working", 2, None)
     assert executor.finishes == 0 and world.rows() == rows
+    assert tool_metrics == []
     done = tool_invocations.complete(world.db, world.stores, executor, second, _result("Mira"),
-                                     _ctx(world, second), now=world.clock())
+                                     _ctx(world, second), now=world.clock(), metrics=app.state.metrics_sink,
+                                     execution_ms=130.0)
     assert (done.status.value, done.attempt) == ("done", 2)
     assert done.model_dump(mode="json")["result"]["document"]["title"] == "Mira"
     assert executor.finishes == 1
     assert status_of(client, table).json() == done.model_dump(mode="json")
+    assert [point.value for point in tool_metrics] == ["done", 130.0]
 
 
 def test_e4b_a_late_failure_of_a_superseded_attempt_touches_nothing(world: World, client: TestClient) -> None:
@@ -1197,6 +1215,86 @@ def _one_provider_call(ctx: ExecutionContext) -> Any:
     return npc_result()
 
 
+def test_tool_metrics_count_each_committed_attempt_separately_from_provider_calls(
+    world: World, client: TestClient, tool_metrics: list[MetricPoint], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = world.table()
+    foreign = world.table(owner=GM_B)
+    ticks = iter((10.0, 10.25, 15.0, 15.5))
+    monkeypatch.setattr(tool_invocations_api, "perf_counter", lambda: next(ticks))
+
+    def rejected_output(ctx: ExecutionContext) -> dict[str, str]:
+        _one_provider_call(ctx)
+        _one_provider_call(ctx)
+        return {"invalid_output": CANARY}
+
+    world.executors[ToolId.NPC].behaviour = rejected_output
+    assert post(client, foreign, brief=CANARY).status_code == 404
+    assert tool_metrics == []
+    rejected = post(client, table, brief=CANARY).json()
+    assert (rejected["status"], rejected["attempt"], rejected["error"]["code"]) == ("failed", 1, "provider_failed")
+
+    world.executors[ToolId.NPC].behaviour = _one_provider_call
+    completed = post(client, table, brief=CANARY).json()
+    assert (completed["status"], completed["attempt"]) == ("done", 2)
+    assert post(client, table, brief=CANARY).json() == completed
+    assert status_of(client, table).json() == completed
+    assert [(point.name, point.value) for point in tool_metrics] == [
+        ("service.workbench.tool_attempt_outcome", "schema_refused"),
+        ("service.workbench.tool_attempt_duration_ms", 250.0),
+        ("service.workbench.tool_attempt_outcome", "done"),
+        ("service.workbench.tool_attempt_duration_ms", 500.0),
+    ]
+    assert all(point.labels.model_dump(mode="json", exclude_none=True) == {"tool_id": "npc"} for point in tool_metrics)
+    assert CANARY not in "".join(point.model_dump_json() for point in tool_metrics)
+    first, second = world.attempts(table)
+    assert [row.operation_id for row in world.sink.rows] == [
+        first.operation_id, first.operation_id, second.operation_id,
+    ]
+
+
+@pytest.mark.parametrize(("error", "status", "category"), [
+    (RuntimeError(CANARY), "failed", "failed"),
+    (InvocationCancelled(), "cancelled", "cancelled"),
+    (tool_invocations.OutputRefused(), "failed", "schema_refused"),
+])
+def test_tool_outcome_sinks_fail_open_after_commit(
+    world: World, client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    error: Exception, status: str, category: str,
+) -> None:
+    table = world.table()
+    samples: list[tuple[MetricPoint, str | None]] = []
+
+    class Unavailable:
+        def record(self, point: MetricPoint) -> None:
+            [attempt] = world.attempts(table)
+            samples.append((point, attempt.outcome))
+            raise RuntimeError(CANARY)
+
+    monkeypatch.setattr(app.state, "metrics_sink", Unavailable(), raising=False)
+    world.executors[ToolId.NPC].behaviour = _raise(error)
+    response = post(client, table)
+    assert response.status_code == 200 and response.json()["status"] == status
+    assert [(point.name, observed) for point, observed in samples] == [
+        ("service.workbench.tool_attempt_outcome", status),
+        ("service.workbench.tool_attempt_duration_ms", status),
+    ]
+    assert samples[0][0].value == category and isinstance(samples[1][0].value, float)
+
+
+def test_tool_metrics_skip_a_rolled_back_completion(
+    world: World, client: TestClient, tool_metrics: list[MetricPoint], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = world.table()
+    world.executors[ToolId.NPC].behaviour = _one_provider_call
+    monkeypatch.setattr(world.stores.timeline, "replace_tool_invocation", _raise_now(psycopg.OperationalError()))
+    assert post(client, table).status_code == 503
+    assert status_of(client, table).json()["status"] == "working"
+    [attempt] = world.attempts(table)
+    assert attempt.outcome is None and len(world.sink.rows) == 1
+    assert tool_metrics == []
+
+
 def test_f6_each_provider_attempt_is_a_ledger_row_of_the_tool_operation(world: World, client: TestClient) -> None:
     """M-F8, M-F9."""
     world.executors[ToolId.NPC].behaviour = _one_provider_call
@@ -1256,7 +1354,7 @@ def test_c11_an_outage_on_a_read_or_a_cancel_is_a_503_and_changes_nothing(world:
 
 
 def test_c11_a_failed_completion_is_a_503_the_row_stays_working_and_the_ledger_is_flushed(
-        world: World, client: TestClient) -> None:
+        world: World, client: TestClient, tool_metrics: list[MetricPoint]) -> None:
     world.executors[ToolId.NPC].behaviour = _one_provider_call
     table = world.table()
     real_fence = world.stores.invocations.fence
@@ -1264,6 +1362,7 @@ def test_c11_a_failed_completion_is_a_503_the_row_stays_working_and_the_ledger_i
     response = post(client, table)
     assert response.status_code == 503
     assert len(world.sink.rows) == 1
+    assert tool_metrics == []
     world.stores.invocations.fence = real_fence  # type: ignore[method-assign]
     assert status_of(client, table).json()["status"] == "working"
     world.now[0] = T0 + TTL

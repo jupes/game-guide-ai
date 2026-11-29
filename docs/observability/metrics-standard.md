@@ -35,6 +35,8 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.chat.error` | boolean | `boolean` | `/chat` middleware |
 | `service.chat.error_category` | categorical | `validation`, `dependency`, `handler`, `unknown` | `/chat` middleware |
 | `service.workbench.document_version_action` | categorical | `fields_saved`, `field_conflict`, `version_restored`, `version_sealed` | GM document routes |
+| `service.workbench.tool_attempt_outcome` | categorical | `done`, `failed`, `cancelled`, `schema_refused` | committed GM tool attempts |
+| `service.workbench.tool_attempt_duration_ms` | numeric | `ms` | committed GM tool attempts |
 | `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
 | `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
 | `service.workbench.stream_listener_state` | categorical | `listening`, `unavailable` | shared PostgreSQL wakeup listener |
@@ -71,6 +73,7 @@ when audio is enabled and nobody is listening. Event updates and heartbeats cont
 | `route_template` | `/`, `/chat`, `/metrics/ui` | service chat, browser chat, Web Vitals and client errors |
 | `browser_family` | `chromium`, `firefox`, `webkit`, `other` | chat interaction, Web Vitals and client errors |
 | `document_type` | Workbench document type IDs | required for canvas export and document version actions |
+| `tool_id` | Workbench tool IDs | required for tool attempt outcome and duration |
 | `media_audience` | `gm`, `table` | required for media egress |
 | `media_kind` | `image`, `audio` | required for media egress |
 
@@ -88,6 +91,14 @@ restore, and seal routes emit after a change commits. A rejected overlapping fie
 `field_conflict` after the transaction rolls back. A retry that leaves the document unchanged
 produces no point. These counts cover the three direct document routes. See the
 [usage ledger](../runbooks/usage-capture.md) for provider calls made during AI edits.
+
+A newly committed GM tool attempt emits one outcome and one duration. The duration uses a
+monotonic clock around execution and result validation. Admission and the completion transaction
+fall outside that interval. `schema_refused` means the executor refused a generated output or
+the result failed the Workbench contract. A retry that runs starts a new attempt. Replays,
+preflight refusals, expired or superseded completions, and rolled-back completions produce no
+sample. An attempt can make zero, one or several provider calls. Use the separate usage ledger
+for those calls, their tokens and cost estimates.
 
 A table transition point carries only the action. Sessions emit when a start, end, expiry,
 or rotation commits. A reveal update emits once, and replacing a disclosure can produce one

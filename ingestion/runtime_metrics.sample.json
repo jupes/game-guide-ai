@@ -6,6 +6,11 @@
       "avg_value": 842.4
     },
     {
+      "name": "service.workbench.tool_attempt_duration_ms",
+      "time_dimension": "2026-07-22T00:00:00Z",
+      "avg_value": 1203.1
+    },
+    {
       "name": "ui.web_vital.ttfb_ms",
       "time_dimension": "2026-07-22T00:00:00Z",
       "avg_value": 118.2
@@ -58,6 +63,12 @@
     {
       "name": "service.workbench.asset_processing_outcome",
       "stringValue": "timed_out",
+      "time_dimension": "2026-07-22T00:00:00Z",
+      "count_count": 2
+    },
+    {
+      "name": "service.workbench.tool_attempt_outcome",
+      "stringValue": "schema_refused",
       "time_dimension": "2026-07-22T00:00:00Z",
       "count_count": 2
     },

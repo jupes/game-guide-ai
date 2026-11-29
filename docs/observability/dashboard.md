@@ -49,6 +49,8 @@ grouping dimension matters** (discovered live):
 | Client errors | scores-numeric | `value` / sum | `name` + time | `ui.client.error_count` |
 | Document export requests | scores-categorical | `count` / count | `stringValue` + time | filter to `ui.workbench.document_export_requested`. Inspect bounded `document_type` in score metadata. |
 | Document version actions | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.document_version_action`. Read `field_conflict` alongside `fields_saved` when checking canvas save health. |
+| GM tool attempt outcomes | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.tool_attempt_outcome`. Inspect the bounded `tool_id` metadata when investigating `schema_refused`. |
+| GM tool execution latency | scores-numeric | `value` / avg or p95 | time | filter to `service.workbench.tool_attempt_duration_ms`. Compare with provider attempt latency to distinguish slow execution from repeated calls. |
 | Table lifecycle and reveals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.table_transition` for counts by committed action. Traffic and reconnect health use separate measures. |
 | Stream opens and reconnect signals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.stream_action` by audience and action. Reconnect signals include planned connection rollover. |
 | Shared listener health | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.stream_listener_state` for listener availability and recovery while streams are open. |
@@ -59,6 +61,10 @@ grouping dimension matters** (discovered live):
 
 Model observations describe explicitly traced synthetic evaluations. For authenticated chat, obtain
 provider attempts, tokens and estimated cost from the [usage ledger](../runbooks/usage-capture.md).
+For Workbench tools, read the committed attempt outcome and execution latency in the same window
+as the provider ledger. One retried invocation can produce several committed attempt outcomes
+and a different number of provider attempts. Compare outcome proportions and execution duration
+before using provider attempts and reported tokens to estimate cost.
 
 Use a daily time bucket for long windows and hourly for incident windows. The repository's pinned
 Langfuse v3 client uses the legacy Metrics API query with

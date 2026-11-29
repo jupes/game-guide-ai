@@ -266,7 +266,9 @@ app.include_router(
     )
 )
 app.include_router(reveals_api.build_router(WORKBENCH_GM, get_reveals))
-app.include_router(tool_invocations_api.build_router(WORKBENCH_GM, get_timeline_database, get_usage_day))
+app.include_router(tool_invocations_api.build_router(
+    WORKBENCH_GM, get_timeline_database, get_usage_day, metrics_sink=get_metrics_sink,
+))
 app.include_router(groups_api.build_router(WORKBENCH_GM, get_timeline_database, get_group_stores))
 
 
