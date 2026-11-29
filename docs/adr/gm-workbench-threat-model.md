@@ -470,6 +470,12 @@ It compares 404 bodies and headers for missing and foreign documents in both sou
 verifies table copies use the approved disclosure and sealed edition, and verifies current copies
 contain only the requested allowed fields. A private or stopped disclosure yields no table copy.
 
+For T-8, the [PostgreSQL realtime suite](../../tests/test_table_stream_reads_db.py) compares
+the data-bearing stream frames for a second seated player, the owner's player view, and a
+shared screen across two listeners. The private recipient sees the original reveal, the
+updated version, the private Stop, and seat revocation. Existing and fresh observers receive
+the same opening data, public Stop, and End bytes after another seat is confirmed.
+
 ## 10. Risks that remain
 
 Stated plainly, so that accepting them is a decision and not an accident.
