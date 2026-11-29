@@ -208,6 +208,41 @@ test('a GM can read, compose, share the address and stop on a compact portrait p
   expect((await stopped).status()).toBe(200)
 })
 
+test('a one-pixel portrait resize keeps live controls and the GM conversation usable', async ({ page }) => {
+  const { feed, stop } = await openChat(page, 320, 700)
+  const message = page.getByRole('textbox', { name: 'Message', exact: true })
+  const draft = 'Leave the lower stair open.'
+  await message.fill(draft)
+  await expect(message).toBeFocused()
+  const before = await feed.evaluate(el => el.clientHeight)
+
+  await page.setViewportSize({ width: 320, height: 701 })
+  await expect.poll(() => feed.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(before)
+  await expect(message).toHaveValue(draft)
+  await expect(message).toBeFocused()
+  await expect.poll(() => touchPoint(stop, true)).not.toBeNull()
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect.poll(() => feed.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(180)
+  const share = page.getByRole('button', { name: 'Share table', exact: true })
+  const end = page.getByRole('button', { name: 'End session', exact: true })
+  const audio = page.locator('.session-control__audio label')
+  for (const control of [share, end, audio]) {
+    await expect.poll(() => touchPoint(control, true)).not.toBeNull()
+  }
+  await tap(page, share, true)
+  await expect(page.getByRole('textbox', { name: 'Table address' })).toBeVisible()
+  await expect.poll(() => touchPoint(stop, true)).not.toBeNull()
+  await tap(page, share)
+
+  await page.addStyleTag({ content: 'html { font-size: 200%; }' })
+  for (const control of [share, end, audio, stop]) {
+    await expect.poll(() => touchPoint(control)).not.toBeNull()
+  }
+  await expect(message).toHaveValue(draft)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
 for (const readEarlier of [false, true]) {
   const intent = readEarlier ? 'preserve a subsequent scroll to an older turn' : 'leave the newest turn in view'
   test(`after switching conversations, expanding images ${intent}`, async ({ page }, info) => {

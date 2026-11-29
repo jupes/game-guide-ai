@@ -31,8 +31,8 @@
   .workspace-shell__session .table-address-share { display: flex; flex-direction: column; }
   .session-control__group > .table-address-share:has(.table-address-share__contents) { flex-basis: auto; }
 
-  /* A live Stop occupies another header row on a short portrait phone. */
-  @media (height <= 700px) and (orientation: portrait) {
+  /* Leave room for the separate live Stop row on portrait phones. */
+  @media (orientation: portrait) {
     .workspace-shell__chrome:has(.reveal-indicator) .workspace-shell__session:has(.table-address-share__contents) {
       --table-share-height: 42dvh;
     }

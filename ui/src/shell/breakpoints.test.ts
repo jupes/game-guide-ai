@@ -65,15 +65,17 @@ describe('the shell stylesheets (T-BP-2, T-BP-3)', () => {
     expect(SHELL_CSS.map((file) => file.name)).toContain('WorkspaceShell.css')
   })
 
-  it('writes every width media query as exactly PHONE_MEDIA', () => {
+  it('uses exactly PHONE_MEDIA for every width branch, including portrait-only styles', () => {
+    const allowed = [PHONE_MEDIA, `${PHONE_MEDIA} and (orientation: portrait)`]
     const widthQueries = SHELL_CSS.flatMap(({ name, css }) =>
       mediaConditions(css)
+        .flatMap((condition) => condition.split(',').map(normalise))
         .filter((condition) => condition.includes('width'))
         .map((condition) => ({ name, condition })),
     )
     expect(widthQueries.length).toBeGreaterThanOrEqual(4)
     for (const query of widthQueries) {
-      expect(query).toEqual({ name: query.name, condition: PHONE_MEDIA })
+      expect(allowed, query.name).toContain(query.condition)
     }
   })
 

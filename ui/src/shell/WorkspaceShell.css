@@ -366,7 +366,9 @@
   }
 }
 
-@media (height <= 460px) and (orientation: landscape), (height <= 700px) and (orientation: portrait) {
+@media (height <= 460px) and (orientation: landscape),
+  (height <= 700px) and (orientation: portrait),
+  (width < 600px) and (orientation: portrait) {
   .workspace-shell:not([data-layout='wide']):has(.workspace-shell__session .table-address-share) {
     .top-bar { height: var(--aether-touch-min); min-height: var(--aether-touch-min); }
     .app-header { padding-block: var(--aether-space-1); row-gap: var(--aether-space-1); }
