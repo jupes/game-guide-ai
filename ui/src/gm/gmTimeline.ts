@@ -31,7 +31,8 @@ import { getTimelinePage } from '../api'
 import type { ChatMode, ChatResponse, TimelinePageResult } from '../api'
 import type { Exchange } from '../useChat'
 import { TIMELINE_PAGE_MAX_ITEMS } from './contracts'
-import type { AttachedCueEntry, AttachedImageEntry, ChatAnswer, ImageUse, TimelineItem, ToolInvocation } from './contracts'
+import type { AttachedCueEntry, AttachedImageEntry, ChatAnswer, DocumentLink, EditInstruction, EditInvocation,
+  ImageUse, TimelineItem, ToolInvocation } from './contracts'
 
 export type LoadTimelinePageFn = (conversationId: string, cursor: string | null) => Promise<TimelinePageResult>
 
@@ -82,8 +83,7 @@ export type GmTurn =
     }
   /** An `opaque` entry or one this client cannot read: RAIL-24's placeholder (X-8). */
   | { kind: 'unreadable'; key: string }
-  /** An AI edit. Known, but its lane is 1kg.6.5's, so it says so rather than guessing. */
-  | { kind: 'unsupported'; key: string }
+  | { kind: 'edit'; key: string; document: DocumentLink; instruction: EditInstruction; invocation: EditInvocation }
   | { kind: 'attached_cue'; key: string; cueId: string }
   | { kind: 'attached_image'; key: string; entryId: string; assetId: string; use: ImageUse }
   /** A session boundary (1kg.3.5): not an exchange, drawn between them. */
@@ -180,7 +180,7 @@ export function turnsFromTimeline(items: readonly TimelineItem[]): GmTurn[] {
         turns.push({ kind: 'tool', key, entryId: entry.entry_id, brief: entry.brief, invocation: entry.invocation })
         return
       case 'edit':
-        turns.push({ kind: 'unsupported', key })
+        turns.push({ kind: 'edit', key, document: entry.document, instruction: entry.instruction, invocation: entry.invocation })
         return
       case 'attached_cue':
       case 'attached_image':

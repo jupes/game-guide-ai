@@ -48,6 +48,11 @@
   vertical-align: middle;
 }
 
+.gm-thread__edit-badge {
+  text-transform: none;
+  white-space: nowrap;
+}
+
 .gm-thread__creative {
   margin: 0;
   font-size: var(--md-sys-typescale-body-small-size);
