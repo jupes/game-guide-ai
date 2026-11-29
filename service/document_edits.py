@@ -44,6 +44,7 @@ from .document_store import (
     stale_fields,
 )
 from .document_wire import DocumentUnsupported, stored_json, writable
+from .metrics import DocumentEditOutcome, MetricsSink, NoopMetricsSink, record_document_edit_outcome
 from .model_catalog import workbench_profile
 from .providers import ProviderClientFactory
 from .session import SessionData
@@ -530,6 +531,7 @@ def _finish(
 
 def complete(
     db: TransactionalDatabase, stores: EditStores, admission: EditAdmission, outcome: EditOutcome, *, clock: Clock,
+    metrics: MetricsSink = NoopMetricsSink(),
 ) -> EditInvocation:
     target = admission.row
     try:
@@ -550,11 +552,22 @@ def complete(
                 # The document or timeline write waited under its own row lock.
                 # Roll back both before settling the expired attempt.
                 raise _CompletionExpired()
-            return result
     except _CompletionExpired:
         return read(
             db, stores, target.owner_id, target.campaign_id, target.document_id, target.invocation_id, clock=clock,
         )
+    # Sample only after the newly settled attempt and timeline entry commit.
+    category: DocumentEditOutcome
+    if result.result is not None:
+        category = result.result.outcome
+    elif result.status is InvocationStatus.CANCELLED:
+        category = "cancelled"
+    elif result.error is not None and result.error.code is ErrorCode.CONFLICT:
+        category = "conflict"
+    else:
+        category = "failed"
+    record_document_edit_outcome(metrics, admission.target.doc_type, category)
+    return result
 
 
 def read(

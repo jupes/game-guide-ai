@@ -35,6 +35,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.chat.error` | boolean | `boolean` | `/chat` middleware |
 | `service.chat.error_category` | categorical | `validation`, `dependency`, `handler`, `unknown` | `/chat` middleware |
 | `service.workbench.document_version_action` | categorical | `fields_saved`, `field_conflict`, `version_restored`, `version_sealed` | GM document routes |
+| `service.workbench.document_edit_outcome` | categorical | `changed`, `no_change`, `conflict`, `cancelled`, `failed` | committed AI document edits |
 | `service.workbench.tool_attempt_outcome` | categorical | `done`, `failed`, `cancelled`, `schema_refused` | committed GM tool attempts |
 | `service.workbench.tool_attempt_duration_ms` | numeric | `ms` | committed GM tool attempts |
 | `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
@@ -72,7 +73,7 @@ when audio is enabled and nobody is listening. Event updates and heartbeats cont
 | `mode` | `sage`, `spell`, `rules`, `gm` | service chat and browser chat |
 | `route_template` | `/`, `/chat`, `/metrics/ui` | service chat, browser chat, Web Vitals and client errors |
 | `browser_family` | `chromium`, `firefox`, `webkit`, `other` | chat interaction, Web Vitals and client errors |
-| `document_type` | Workbench document type IDs | required for canvas export and document version actions |
+| `document_type` | Workbench document type IDs | required for canvas export, document version actions and AI edit outcomes |
 | `tool_id` | Workbench tool IDs | required for tool attempt outcome and duration |
 | `media_audience` | `gm`, `table` | required for media egress |
 | `media_kind` | `image`, `audio` | required for media egress |
@@ -91,6 +92,12 @@ restore, and seal routes emit after a change commits. A rejected overlapping fie
 `field_conflict` after the transaction rolls back. A retry that leaves the document unchanged
 produces no point. These counts cover the three direct document routes. See the
 [usage ledger](../runbooks/usage-capture.md) for provider calls made during AI edits.
+
+An AI document edit contributes one outcome when the fenced completion commits its attempt
+and timeline entry. A `changed` result includes a committed document revision. A `no_change`
+result leaves the revision number intact. A `conflict` means a write conflicted while applying
+the edit. Replays, refusals before admission, stale completions and writes rolled back after the
+deadline produce no point. The metric includes only the registered document type as a label.
 
 A newly committed GM tool attempt emits one outcome and one duration. The duration uses a
 monotonic clock around execution and result validation. Admission and the completion transaction

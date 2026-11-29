@@ -55,6 +55,7 @@ _TOOL_ID_LABEL = frozenset({"tool_id"})
 _MEDIA_LABELS = frozenset({"media_audience", "media_kind"})
 _PREFERENCE_LABELS = frozenset({"mode", "preference_name"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
+DocumentEditOutcome = Literal["changed", "no_change", "conflict", "cancelled", "failed"]
 StreamAction = Literal["table.opened", "table.reconnect", "gm.opened", "gm.reconnect"]
 StreamListenerState = Literal["listening", "unavailable"]
 AudioCommandAction = Literal["enable", "disable", "play", "stop"]
@@ -139,6 +140,13 @@ _CATALOG = {
         "labels": _DOCUMENT_TYPE_LABEL,
         "required_labels": _DOCUMENT_TYPE_LABEL,
         "categories": frozenset(get_args(DocumentVersionAction)),
+    },
+    "service.workbench.document_edit_outcome": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": _DOCUMENT_TYPE_LABEL,
+        "required_labels": _DOCUMENT_TYPE_LABEL,
+        "categories": frozenset(get_args(DocumentEditOutcome)),
     },
     "service.workbench.tool_attempt_outcome": {
         "kind": "categorical",
@@ -390,6 +398,15 @@ def record_document_version_action(
     record_safely(sink, CategoricalMetricPoint(
         name="service.workbench.document_version_action", kind="categorical", unit="category",
         value=action, labels=MetricLabels(document_type=document_type),
+    ))
+
+
+def record_document_edit_outcome(
+    sink: MetricsSink, document_type: DocumentTypeId, outcome: DocumentEditOutcome,
+) -> None:
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.document_edit_outcome", kind="categorical", unit="category",
+        value=outcome, labels=MetricLabels(document_type=document_type),
     ))
 
 

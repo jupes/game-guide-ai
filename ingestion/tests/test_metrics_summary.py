@@ -136,6 +136,7 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "service.chat.error_category",
         "service.workbench.asset_processing_outcome",
         "service.workbench.audio_command",
+        "service.workbench.document_edit_outcome",
         "service.workbench.document_version_action",
         "service.workbench.media_egress_bytes",
         "service.workbench.table_transition",
@@ -179,6 +180,12 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "name": "service.workbench.tool_attempt_duration_ms",
         "unit": "ms",
         "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 1203.1}],
+    }
+    assert next(item for item in series if item["name"] == "service.workbench.document_edit_outcome") == {
+        "name": "service.workbench.document_edit_outcome",
+        "unit": "count",
+        "category": "conflict",
+        "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 1.0}],
     }
     assert next(item for item in series if item["name"] == "service.workbench.media_egress_bytes") == {
         "name": "service.workbench.media_egress_bytes",

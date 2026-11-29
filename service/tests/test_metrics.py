@@ -85,6 +85,22 @@ def test_tool_attempt_metric_rejects_missing_or_unbounded_dimensions(labels: dic
         }]})
 
 
+@pytest.mark.parametrize(("labels", "value"), [
+    ({}, "conflict"),
+    ({"document_type": "unknown"}, "conflict"),
+    ({"document_type": "npc", "field": "wants"}, "conflict"),
+    ({"document_type": "npc"}, "free-form failure"),
+])
+def test_document_edit_metric_rejects_extra_dimensions_and_unbounded_outcomes(
+    labels: dict[str, str], value: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        MetricBatch.model_validate({"points": [{
+            "name": "service.workbench.document_edit_outcome", "kind": "categorical", "unit": "category",
+            "value": value, "labels": labels,
+        }]})
+
+
 @pytest.mark.parametrize("labels", [
     {"mode": "gm"},
     {"preference_name": "tone"},

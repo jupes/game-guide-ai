@@ -49,6 +49,7 @@ grouping dimension matters** (discovered live):
 | Client errors | scores-numeric | `value` / sum | `name` + time | `ui.client.error_count` |
 | Document export requests | scores-categorical | `count` / count | `stringValue` + time | filter to `ui.workbench.document_export_requested`. Inspect bounded `document_type` in score metadata. |
 | Document version actions | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.document_version_action`. Read `field_conflict` alongside `fields_saved` when checking canvas save health. |
+| AI document edit outcomes | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.document_edit_outcome`. Compare `conflict`, `no_change` and `changed` when checking edit outcomes. |
 | GM tool attempt outcomes | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.tool_attempt_outcome`. Inspect the bounded `tool_id` metadata when investigating `schema_refused`. |
 | GM tool execution latency | scores-numeric | `value` / avg or p95 | time | filter to `service.workbench.tool_attempt_duration_ms`. Compare with provider attempt latency to distinguish slow execution from repeated calls. |
 | Table lifecycle and reveals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.table_transition` for counts by committed action. Traffic and reconnect health use separate measures. |
@@ -65,6 +66,9 @@ For Workbench tools, read the committed attempt outcome and execution latency in
 as the provider ledger. One retried invocation can produce several committed attempt outcomes
 and a different number of provider attempts. Compare outcome proportions and execution duration
 before using provider attempts and reported tokens to estimate cost.
+For an AI edit, compare the committed outcome with the provider ledger in the same time window.
+A valid provider response can still end in a document write conflict. The `no_change` category
+describes a completed edit that left the document revision intact.
 
 Use a daily time bucket for long windows and hourly for incident windows. The repository's pinned
 Langfuse v3 client uses the legacy Metrics API query with
