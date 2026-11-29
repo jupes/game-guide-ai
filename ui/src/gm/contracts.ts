@@ -80,6 +80,7 @@ export const LIBRARY_PAGE_MAX_ITEMS = 50
 /** Decision LIB-20. */
 export const SEARCH_MIN_CHARS = 2
 export const SEARCH_MAX_CHARS = 100
+export const WRITE_REVISION_MAX = Number.MAX_SAFE_INTEGER
 export const VERSION_NUMBER_MAX = 1_000_000
 
 // ── Closed vocabularies (pinned by contracts/workbench/v1/registry.json) ─────
@@ -362,7 +363,7 @@ const CommandIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/)
  * and reveal masks. There are no paths into a field. */
 const FieldKeySchema = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/)
 /** Decision CANVAS-34: the concurrency token, never a history version. */
-const WriteRevisionSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const WriteRevisionSchema = z.number().int().min(1).max(WRITE_REVISION_MAX)
 const VersionNumberSchema = z.number().int().min(1).max(VERSION_NUMBER_MAX)
 
 /** CR, LF and the Unicode line and paragraph separators — by code point, so that
@@ -1613,14 +1614,14 @@ export type CuePage = z.infer<typeof CuePageSchema>
 /** AUDIO-8: a push always starts at zero; the field stays for forward compatibility. */
 const StartOffsetSchema = z.literal(0)
 /** The audio epoch (AUDIO-28): every Stop and every committed push advances it. */
-const AudioEpochSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const AudioEpochSchema = z.number().int().min(0).max(WRITE_REVISION_MAX)
 /** REVEAL-22, ED-9: the reveal epoch — every narrowing advances it, on an empty
  * slot too. AudioEpoch's twin, and a session row carries both. */
-const RevealEpochSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const RevealEpochSchema = z.number().int().min(0).max(WRITE_REVISION_MAX)
 /** A slot's sequence (AUDIO-15): per slot, monotonic, assigned by the database. */
-const SlotSequenceSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const SlotSequenceSchema = z.number().int().min(0).max(WRITE_REVISION_MAX)
 /** A link generation (SEC-9): every frame names the one it was produced under. */
-const LinkGenerationSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const LinkGenerationSchema = z.number().int().min(1).max(WRITE_REVISION_MAX)
 
 /** Play to table (AUDIO-8); idempotent by command id, refused with a stale epoch (AUDIO-28). */
 export const CuePlayRequestSchema = refusingProtoKeys(
@@ -1667,7 +1668,7 @@ export const TablePresenceRequestSchema = refusingProtoKeys(z.discriminatedUnion
   }),
   z.strictObject({
     ...presenceRegistrationFields, action: z.literal('report'),
-    revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    revision: WriteRevisionSchema,
     state: z.enum(['pending', 'idle', 'listening', 'muted']), playing_handles: z.array(presenceHandle).max(2),
   }),
   z.strictObject({ ...presenceRegistrationFields, action: z.literal('close') }),

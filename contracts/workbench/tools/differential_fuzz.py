@@ -15,7 +15,8 @@ installed (``uv sync --extra dev`` and ``bun install`` in ``ui/``)::
 
     python contracts/workbench/tools/differential_fuzz.py
 
-Two properties are checked, and either one failing is exit status 1:
+The named numeric bounds are checked against the shared JSON registry before
+two validator properties are checked. A failed check returns exit status 1:
 
 1. **The validators agree** about every mutation of the contract's own shapes.
    Disagreements inside the reused ``/chat`` models (sources, stat blocks, spell
@@ -170,6 +171,27 @@ def _server_reads(schema: str, value: Any) -> tuple[bool, Any]:
     return True, adapter.dump_python(model, mode="json", by_alias=True)
 
 
+def check_numeric_bounds() -> None:
+    registry = json.loads((FIXTURES / "registry.json").read_text(encoding="utf-8"))
+    expected = {
+        "CONTRACT_VERSION": registry["contract_version"],
+        **{name.upper(): value for name, value in registry["field_bounds"].items()},
+        **registry["numeric_bounds"],
+    }
+    actual = {
+        name: value for name, value in vars(wc).items()
+        if name.isupper() and not name.startswith("_") and type(value) is int
+    }
+    differences = [
+        f"{name}: Python {actual.get(name)!r}, registry {expected.get(name)!r}"
+        for name in sorted(actual.keys() | expected.keys())
+        if type(expected.get(name)) is not int or actual.get(name) != expected[name]
+    ]
+    if differences:
+        raise SystemExit("Named Workbench numeric bounds differ:\n" + "\n".join(differences))
+    print(f"{len(actual)} named numeric bounds match the JSON registry in Python", flush=True)
+
+
 def build_cases() -> list[dict[str, Any]]:
     cases: list[dict[str, Any]] = []
     for file in sorted(FIXTURES.glob("*.json")):  # top level only: legacy/ guards are not this contract
@@ -206,6 +228,7 @@ def main() -> int:
     parser.add_argument("--verbose", action="store_true", help="also list disagreements inside the reused /chat models")
     args = parser.parse_args()
 
+    check_numeric_bounds()
     cases = build_cases()
     accepted = sum(1 for case in cases if case["server"])
     print(f"{len(cases)} mutated cases; the server accepts {accepted} and rejects {len(cases) - accepted}", flush=True)
