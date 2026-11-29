@@ -22,20 +22,26 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 from _pg import connect, needs_db, throwaway_database
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
+from fastapi.testclient import TestClient
+from test_reveal_db import _campaign, _clear, _parts, _pg_world, _seat, _session, _write
 
+import config
+from service import app as appmod
 from service import campaign_identity as ident
 from service import migrations as mig
 from service.asset_store import Measured, PostgresAssetStore
 from service.audit_log import PostgresAuditLog
+from service.auth_store import PostgresAuthStore
 from service.campaign_store import InMemoryCampaignStore, PostgresCampaignStore
 from service.conversation_store import PostgresConversationStore
 from service.db import AdvisoryLock, CampaignLockSettings, Database, InMemoryDatabase, PoolSettings, UnitOfWork
@@ -71,13 +77,18 @@ from service.documents_api import (
 from service.image_attachments import attach_image
 from service.jobs import PostgresJobQueue
 from service.metrics import MetricPoint
+from service.reveal_scope import DocumentCopies, EndReason, TableTarget
+from service.session import SessionData, encode_session
 from service.table_session_store import PostgresTableSessionStore, TableSession, no_slots
+from service.tests.canary import CanaryWorld, Surface
 from service.timeline_store import PostgresTimelineStore, new_entry_id
-from service.workbench_api import NOT_FOUND_DETAIL
+from service.workbench_api import FORBIDDEN_ROLE_DETAIL, NOT_FOUND_DETAIL
 from service.workbench_contracts import (
+    Author,
     BibliographyAttachRequest,
     Document,
     DocumentCreateRequest,
+    DocumentTypeId,
     FieldPatchRequest,
     ImageAttachRequest,
     LibraryQuery,
@@ -849,6 +860,111 @@ def _stranger(dsn: str, owner: int) -> int:
         conn.execute("INSERT INTO campaign.campaigns (id, owner_id, name) VALUES (%s, %s, 'Second'), "
                      "(%s, %s, 'Theirs')", (SECOND, owner, THEIRS, other))
     return other
+
+
+def test_player_copy_uses_the_current_owner_and_the_approved_postgres_version(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, canary_world: CanaryWorld, request: pytest.FixtureRequest,
+) -> None:
+    """T-1 and T-2 at the signed route, with durable editions and disclosure slots."""
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    player = world.players[0]
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id IN (%s, %s)", (world.owner, world.other_owner))
+    mine, theirs = _campaign(world), _campaign(world, owner=world.other_owner)
+    session = _session(world, mine)
+    seat = _seat(world, mine, "confirmed", player)
+    hidden_title = canary_world.mint("private title", surface=Surface.TITLE)
+    hidden_identity = canary_world.mint("private identity", surface=Surface.FIELD)
+    shown_voice = canary_world.mint("published voice", surface=Surface.FIELD)
+    current_voice = canary_world.mint("current voice", surface=Surface.FIELD)
+    with world.db.transaction() as unit:
+        doc = world.documents.create(
+            unit, mine, doc_type=DocumentTypeId.NPC, type_version=1, author=Author.GM,
+            data={"name": hidden_title.value, "voice": shown_voice.value, "true_identity": hidden_identity.value},
+        ).id
+        foreign_doc = world.documents.create(
+            unit, theirs, doc_type=DocumentTypeId.NPC, type_version=1, author=Author.GM,
+            data={"name": "The other GM's NPC"},
+        ).id
+        world.documents.seal(unit, mine, doc)
+
+    secret = "signed-player-copy-test-key-local-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    monkeypatch.setitem(appmod.app.dependency_overrides, appmod.get_auth_store, lambda: PostgresAuthStore(db=world.db))
+    monkeypatch.setitem(appmod.app.dependency_overrides, appmod.get_timeline_database, lambda: world.db)
+    gm_cookie, other_cookie, player_cookie = [
+        f"{config.SESSION_COOKIE_NAME}={encode_session(SessionData(account, role), secret)}"
+        for account, role in ((world.owner, "dm"), (world.other_owner, "dm"), (player, "player"))
+    ]
+    missing = ident.new_id(ident.DOCUMENT)
+    current = {"kind": "current", "mask": ["voice"]}
+    table = {"kind": "table"}
+    with closing(TestClient(appmod.app, base_url="https://testserver")) as client:
+        def copy(campaign: str, document: str, source: dict[str, Any], cookie: str = gm_cookie) -> httpx.Response:
+            return client.post(
+                f"/campaigns/{campaign}/documents/{document}/player-copy",
+                json={"schema_version": 1, "source": source},
+                headers={"cookie": cookie, "origin": "https://testserver"},
+            )
+
+        private = _write(world, mine, session.id, doc, _parts(seat), mask=("name",))
+        assert copy(mine, doc, {**table, "disclosure_id": private.disclosure.id}).status_code == 409
+        pinned = _write(world, mine, session.id, doc, TableTarget(), mask=("voice",))
+        patch = client.patch(
+            f"/campaigns/{mine}/documents/{doc}",
+            json={"schema_version": 1, "type": "npc", "type_version": 1,
+                  "base_write_revision": 1, "fields": {"voice": current_voice.value}},
+            headers={"cookie": gm_cookie, "origin": "https://testserver"},
+        )
+        assert patch.status_code == 200, patch.text
+        assert patch.json()["version"]["number"] == 2
+
+        exact_table = {**table, "disclosure_id": pinned.disclosure.id}
+        stale_table = {**table, "disclosure_id": private.disclosure.id}
+        exact_current = {**current, "expected_version": 2}
+        stale_version = {**current, "expected_version": 1}
+        private_mask = {**current, "mask": ["true_identity"]}
+        for source, owner_status in ((stale_table, 409), (stale_version, 409), (private_mask, 422)):
+            assert copy(mine, doc, source).status_code == owner_status
+
+        for source in (exact_table, stale_table, exact_current, stale_version, private_mask):
+            absent = copy(mine, missing, source)
+            assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            for campaign, document, cookie in (
+                (mine, doc, other_cookie), (theirs, doc, other_cookie),
+                (theirs, foreign_doc, gm_cookie), (mine, foreign_doc, gm_cookie),
+            ):
+                refused = copy(campaign, document, source, cookie)
+                assert (refused.status_code, refused.content) == (absent.status_code, absent.content)
+                assert sorted(refused.headers.multi_items()) == sorted(absent.headers.multi_items())
+
+        for source in (current, table):
+            denied = copy(mine, doc, source, player_cookie)
+            assert (denied.status_code, denied.json()) == (403, {"detail": dict(FORBIDDEN_ROLE_DETAIL)})
+
+        published = copy(mine, doc, exact_table)
+        assert published.status_code == 200, published.text
+        assert published.json()["version_number"] == 1
+        assert published.json()["markdown"] == f"# NPC Dossier\n\n## Voice\n\n{shown_voice.value}\n"
+        assert published.json()["filename"].startswith("nocturne-npc-dossier-players-")
+        _clear(world, session.id, DocumentCopies(doc, EndReason.GM_STOP))
+        assert copy(mine, doc, exact_table).status_code == 409
+        with world.db.transaction() as unit:
+            assert not world.documents.get(unit, mine, doc).version.is_sealed
+            assert not world.documents.get(unit, theirs, foreign_doc).version.is_sealed
+
+        saved = copy(mine, doc, exact_current)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["version_number"] == 2
+        assert saved.json()["markdown"] == f"# NPC Dossier\n\n## Voice\n\n{current_voice.value}\n"
+        for artifact in (published, saved):
+            payload = (artifact.text + str(artifact.headers.multi_items())).casefold()
+            assert hidden_title.token not in payload
+            assert hidden_identity.token not in payload
+        with world.db.transaction() as unit:
+            assert world.documents.get(unit, mine, doc).version.is_sealed
 
 
 def _lifecycle_calls(db: Database, stores: LifecycleStores, campaign: str, document: str,
