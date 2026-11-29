@@ -38,8 +38,10 @@ import {
   DocumentDeleteRequestSchema,
   DocumentHistoryPageSchema,
   DocumentVersionSnapshotSchema,
+  EditInvocationSchema,
   ErrorBodySchema,
   FieldPatchRequestSchema,
+  InvocationIdSchema,
   LibraryPageSchema,
   LibraryQuerySchema,
   RestoreRequestSchema,
@@ -50,6 +52,7 @@ import {
   type DocumentTypeId,
   type DocumentHistoryPage,
   type DocumentVersionSnapshot,
+  type EditInvocation,
   type FieldValue,
   type LibraryPage,
   type LibraryQuery,
@@ -61,6 +64,7 @@ const NOT_FOUND = 404
 const CONFLICT = 409
 const UNPROCESSABLE = 422
 const TOO_MANY_REQUESTS = 429
+const EDIT_STATUS_TIMEOUT_MS = 10_000
 
 export type DocumentReadResult =
   | { readonly kind: 'ok'; readonly document: Document }
@@ -178,6 +182,40 @@ export async function getDocument(
 ): Promise<DocumentReadResult> {
   if (!isOpaqueId(campaignId) || !isOpaqueId(documentId)) return { kind: 'unavailable' }
   return readDocumentAnswer(await send(fetchImpl, documentPath(campaignId, documentId)), campaignId, documentId)
+}
+
+export type AssistantEditStatusReply =
+  | { kind: 'ok'; invocation: EditInvocation }
+  | { kind: 'unavailable' | 'lost' | 'unauthorized' }
+
+export async function recoverAssistantEdit(
+  campaignId: string,
+  documentId: string,
+  id: string,
+  action: 'check' | 'cancel',
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AssistantEditStatusReply> {
+  if (!isOpaqueId(campaignId) || !isOpaqueId(documentId) || !InvocationIdSchema.safeParse(id).success) {
+    return { kind: 'unavailable' }
+  }
+  const path = `${documentPath(campaignId, documentId)}/edits/${encodeURIComponent(id)}`
+  const timeout = AbortSignal.timeout(EDIT_STATUS_TIMEOUT_MS)
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const response = action === 'cancel'
+    ? await send(fetchImpl, `${path}/cancel`, { method: 'POST', signal: requestSignal })
+    : await send(fetchImpl, path, { cache: 'no-store', signal: requestSignal })
+  if (requestSignal.aborted || response === null) return { kind: 'lost' }
+  if (response.status === UNAUTHORIZED) {
+    notifyUnauthorized()
+    return { kind: 'unauthorized' }
+  }
+  if (response.status === FORBIDDEN || response.status === NOT_FOUND) return { kind: 'unavailable' }
+  if (!response.ok) return { kind: 'lost' }
+  const parsed = EditInvocationSchema.safeParse(await bodyOf(response))
+  return parsed.success && parsed.data.document_id === documentId && parsed.data.invocation_id === id
+    ? { kind: 'ok', invocation: parsed.data }
+    : { kind: 'lost' }
 }
 
 export type FieldSaveResult =

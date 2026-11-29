@@ -178,6 +178,10 @@ test('a phone restores a saved assistant edit and opens its document only on req
     document: { ...stored.document, title: longTitle },
     invocation: { ...stored.invocation, invocation_id: 'inv_e2ePendingEdit000000001', status: 'working', result: null },
   }
+  const statusPath = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}/edits/${unresolved.invocation.invocation_id}`
+  await page.route((url) => url.pathname === statusPath, (route) => route.fulfill({ json: {
+    ...unresolved.invocation, status: 'done', result: { outcome: 'no_change', prose: '', suggestions: [] },
+  } }))
   await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
     schema_version: 1, conversation_id: THREAD, next_cursor: null,
     items: [stored, unresolved],
@@ -197,11 +201,18 @@ test('a phone restores a saved assistant edit and opens its document only on req
   await expect(pendingEdit.getByText('No final result has been saved yet.')).toBeVisible()
   expect(await pendingEdit.evaluate((lane) => lane.scrollWidth <= lane.clientWidth)).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  expect(mutations).toEqual([])
+  const message = page.getByRole('textbox', { name: 'Message', exact: true })
+  await message.fill('Ask about the south gate.')
+  await pendingEdit.getByRole('button', { name: 'Check again' }).tap()
+  await expect(page.getByText('No changes were needed')).toBeVisible()
+  await expect(message).toHaveValue('Ask about the south gate.')
+  await expect(heading).toBeHidden()
   await link.focus()
   await expect(link).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(heading).toBeVisible()
-  expect(mutations).toEqual([])
+  expect(mutations).toEqual([statusPath])
 })
 
 test('a hydrated Rules card exposes its numbered sources by touch and keyboard on a phone', async ({ page }) => {

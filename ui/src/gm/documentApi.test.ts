@@ -19,6 +19,7 @@ import {
   getDocumentHistory,
   getDocumentVersion,
   queryLibrary,
+  recoverAssistantEdit,
   sealDocument,
   unarchiveDocument,
 } from './documentApi'
@@ -96,6 +97,57 @@ const LIBRARY_PAGE = {
 
 afterEach(() => {
   setUnauthorizedHandler(null)
+})
+
+describe('recoverAssistantEdit', () => {
+  const id = 'inv_recoverable_edit'
+  const invocation = {
+    schema_version: 1, invocation_id: id, document_id: DID, status: 'working', attempt: 1,
+    cancel_requested: false, created_at: '2026-09-16T19:36:00Z', updated_at: '2026-09-16T19:36:00Z',
+    result: null, error: null,
+  }
+
+  it('reads and cancels only the named private edit, with no body', async () => {
+    const { fetchImpl, calls } = recorder({ status: 200, body: invocation })
+    const read = await recoverAssistantEdit(CID, DID, id, 'check', undefined, fetchImpl)
+    const cancel = await recoverAssistantEdit(CID, DID, id, 'cancel', undefined, fetchImpl)
+    expect(read).toEqual({ kind: 'ok', invocation })
+    expect(cancel).toEqual(read)
+    const path = `/campaigns/${CID}/documents/${DID}/edits/${id}`
+    expect(calls).toEqual([
+      { url: path, method: 'GET', headers: {}, body: null, credentials: 'include' },
+      { url: `${path}/cancel`, method: 'POST', headers: {}, body: null, credentials: 'include' },
+    ])
+  })
+
+  it('refuses invalid IDs locally and checks both identities and the payload before accepting a result', async () => {
+    const { fetchImpl, calls } = recorder(
+      { status: 200, body: { ...invocation, document_id: 'doc_Other' } },
+      { status: 200, body: { ...invocation, invocation_id: 'inv_different_edit' } },
+      { status: 200, body: { ...invocation, status: 'done' } },
+      { status: 404 },
+    )
+    expect(await recoverAssistantEdit(CID, DID, 'short', 'check', undefined, fetchImpl)).toEqual({ kind: 'unavailable' })
+    expect(calls).toEqual([])
+    for (let reply = 0; reply < 3; reply += 1) {
+      expect(await recoverAssistantEdit(CID, DID, id, 'check', undefined, fetchImpl)).toEqual({ kind: 'lost' })
+    }
+    expect(await recoverAssistantEdit(CID, DID, id, 'check', undefined, fetchImpl)).toEqual({ kind: 'unavailable' })
+  })
+
+  it('returns a recoverable lost reply when cancellation exceeds the request timeout', async () => {
+    const timeout = new AbortController()
+    const timer = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+    const fetchImpl = vi.fn<typeof fetch>(async (_path, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
+    }))
+    try {
+      const pending = recoverAssistantEdit(CID, DID, id, 'cancel', undefined, fetchImpl)
+      timeout.abort()
+      expect(await pending).toEqual({ kind: 'lost' })
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+    } finally { timer.mockRestore() }
+  })
 })
 
 describe('getDocument', () => {

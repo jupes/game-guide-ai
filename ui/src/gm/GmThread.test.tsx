@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -354,6 +354,80 @@ describe('GmThread — saved assistant edits (CANVAS-24 and CANVAS-25)', () => {
     expect(screen.queryByText('EDIT · v3')).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('checks only on request, deduplicates presses, and moves focus to the recovered result', async () => {
+    const [saved] = turnsFromTimeline([EDIT_ENTRY])
+    if (saved.kind !== 'edit') throw new Error('expected an edit turn')
+    const working = { ...saved, invocation: { ...saved.invocation, status: 'working' as const, result: null } }
+    let finish: (response: Response) => void = () => {}
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const open = vi.fn()
+    const user = userEvent.setup()
+    try {
+      const { container } = render(<GmThread turns={[working]} campaignId={LIVE_CAMPAIGN} onOpenDocument={open} />)
+      expect(transport).not.toHaveBeenCalled()
+      await user.tab()
+      expect(screen.getByRole('button', { name: 'Check again' })).toHaveFocus()
+      await user.keyboard('{Enter}{Enter}')
+      expect(transport).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('status')).toHaveTextContent('Checking edit status…')
+      expect(transport).toHaveBeenCalledWith(
+        `/campaigns/${LIVE_CAMPAIGN}/documents/${saved.document.document_id}/edits/${saved.invocation.invocation_id}`,
+        expect.objectContaining({ credentials: 'include', cache: 'no-store' }),
+      )
+      finish(Response.json(saved.invocation))
+      expect(await screen.findByText('EDIT · v3')).toBeVisible()
+      expect(screen.getByRole('status')).toHaveTextContent('Assistant edit saved as version 3.')
+      expect(container.querySelector('.assistant-lane__header')).toHaveFocus()
+      expect(open).not.toHaveBeenCalled()
+      expect(screen.getAllByText('She wants the signet back now.')).toHaveLength(1)
+    } finally { transport.mockRestore() }
+  })
+
+  it('keeps a lost cancellation recoverable and reads the original status until the edit finishes', async () => {
+    const [saved] = turnsFromTimeline([EDIT_ENTRY])
+    if (saved.kind !== 'edit') throw new Error('expected an edit turn')
+    const invocation = { ...saved.invocation, status: 'working' as const, result: null }
+    const working = { ...saved, invocation }
+    const transport = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(Response.json({ ...invocation, cancel_requested: true }))
+      .mockResolvedValueOnce(Response.json({ ...invocation, cancel_requested: true, status: 'cancelled' }))
+    const user = userEvent.setup()
+    try {
+      render(<GmThread turns={[working]} campaignId={LIVE_CAMPAIGN} />)
+      await user.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(await screen.findByText(/Could not confirm the cancellation/)).toBeVisible()
+      expect(transport.mock.calls[0][1]?.method).toBe('POST')
+      expect(String(transport.mock.calls[0][0])).toMatch(/\/edits\/[^/]+\/cancel$/)
+      await user.click(screen.getByRole('button', { name: 'Check again' }))
+      expect(await screen.findByText('Cancellation requested.')).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Check again' }))
+      expect(await screen.findByText('Cancelled.')).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+      expect(transport.mock.calls.slice(1).every(([, init]) => init?.method === undefined)).toBe(true)
+    } finally { transport.mockRestore() }
+  })
+
+  it('abandons a status response when the campaign changes', async () => {
+    const [saved] = turnsFromTimeline([EDIT_ENTRY])
+    if (saved.kind !== 'edit') throw new Error('expected an edit turn')
+    const working = { ...saved, invocation: { ...saved.invocation, status: 'working' as const, result: null } }
+    let finish: (response: Response) => void = () => {}
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    try {
+      const { rerender } = render(<GmThread turns={[working]} campaignId={LIVE_CAMPAIGN} />)
+      await userEvent.click(screen.getByRole('button', { name: 'Check again' }))
+      const signal = transport.mock.calls[0][1]?.signal
+      rerender(<GmThread turns={[working]} campaignId="cmp_OtherCampaign" />)
+      expect(signal?.aborted).toBe(true)
+      await act(async () => finish(Response.json(saved.invocation)))
+      expect(screen.queryByText('EDIT · v3')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled()
+      expect(transport).toHaveBeenCalledTimes(1)
+    } finally { transport.mockRestore() }
   })
 })
 

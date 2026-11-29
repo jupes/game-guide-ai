@@ -254,10 +254,18 @@ def test_invalid_provider_patch_is_retryable_and_no_change_creates_no_revision(w
 
 
 def test_cancel_during_provider_preserves_finished_change_and_expiry_drops_late_result(world: World) -> None:
-    world.provider.inside_call = lambda: world.web.post(f"{world.path}/{KEY}/cancel")
+    def cancel_after_flag_turns_off() -> None:
+        world.enabled = False
+        pending = world.web.get(f"{world.path}/{KEY}")
+        assert pending.status_code == 200 and pending.json()["status"] == "working"
+        cancelled = world.web.post(f"{world.path}/{KEY}/cancel")
+        assert cancelled.status_code == 200 and cancelled.json()["cancel_requested"] is True
+
+    world.provider.inside_call = cancel_after_flag_turns_off
     done = world.web.post(world.path, json=world.body()).json()
     assert (done["status"], done["cancel_requested"]) == ("done", True)
 
+    world.enabled = True
     world.provider.inside_call = lambda: setattr(world, "now", world.now + timedelta(minutes=5))
     world.provider.response = fx.fields_envelope({"wants": "Too late"})
     expired = world.web.post(world.path, json=world.body(
