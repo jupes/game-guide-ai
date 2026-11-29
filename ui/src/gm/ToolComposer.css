@@ -54,6 +54,19 @@
   font-size: 11px;
 }
 
+.gm-composer__edit-target {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--aether-space-2);
+  color: var(--md-sys-color-on-surface);
+}
+
+.gm-composer__edit-target > span {
+  overflow-wrap: anywhere;
+}
+
 /* RAIL-5, RAIL-6, SLASH-3, SLASH-4 — one inline line for every refusal. */
 .gm-composer__message {
   margin: 0;

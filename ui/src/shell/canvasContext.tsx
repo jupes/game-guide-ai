@@ -31,7 +31,7 @@
 
 import * as React from 'react'
 import { flushSync } from 'react-dom'
-import type { Document } from '../gm/contracts'
+import type { Document, DocumentLink, EditInvocation } from '../gm/contracts'
 import { getDocument, type DocumentReadResult } from '../gm/documentApi'
 import { documentTitle } from '../gm/documentTitle'
 import { useAppNav } from './AppNav'
@@ -64,6 +64,25 @@ export interface GuardDialogState {
   readonly keepDraft?: boolean
 }
 
+export interface AssistantEditTarget {
+  readonly documentId: string
+  readonly title: string
+}
+
+export interface AssistantEditRun {
+  readonly conversationId: string
+  readonly link: DocumentLink
+  readonly instruction: string
+  readonly invocation: EditInvocation
+  readonly transport?: 'sending' | 'lost'
+}
+
+export interface AssistantCanvasChange {
+  readonly documentId: string
+  readonly revision: number
+  readonly fields: readonly string[]
+}
+
 export interface CanvasState {
   /** `closed` unless the stored scope key is the current one. */
   readonly doc: CanvasDoc
@@ -76,6 +95,12 @@ export interface CanvasState {
   readonly announcement: string
   /** Changes with every announcement, so an identical message is announced again. */
   readonly announcementTick: number
+}
+
+interface AssistantCanvasState {
+  readonly assistantTargets: ReadonlyMap<string | null, AssistantEditTarget>
+  readonly assistantRuns: ReadonlyMap<string, AssistantEditRun>
+  readonly assistantChange: AssistantCanvasChange | null
 }
 
 export interface OpenTarget {
@@ -99,6 +124,13 @@ export interface CanvasActions {
   refreshDocument(documentId: string): Promise<void>
   acceptDocument(document: Document): void
   readOpenDocument(): Document | null
+  registerAssistantArm(handler: (document: Document) => void): () => void
+  requestAssistantArm(): void
+  readAssistantTarget(conversationId: string | null): AssistantEditTarget | undefined
+  setAssistantTarget(conversationId: string | null, target?: AssistantEditTarget): void
+  setAssistantRun(id: string, run?: AssistantEditRun): void
+  finishAssistantRun(id: string, invocation: EditInvocation, transport?: AssistantEditRun['transport']): boolean
+  setAssistantChange(change: AssistantCanvasChange | null): void
   flushBeforeLeaving(): Promise<boolean>
   switchWithCanvas(proceed: () => void): void
   /** Speaks an outcome in the one canvas-level status node (`WorkbenchAnnouncer`). */
@@ -144,6 +176,11 @@ export function canvasShown(workbenchActive: boolean, doc: CanvasDoc): boolean {
 // ── The store ────────────────────────────────────────────────────────────────
 
 const CLOSED: CanvasDoc = { kind: 'closed' }
+const NO_ASSISTANT_TARGETS: AssistantCanvasState['assistantTargets'] = new Map()
+const NO_ASSISTANT_RUNS: AssistantCanvasState['assistantRuns'] = new Map()
+const INERT_ASSISTANT: AssistantCanvasState = {
+  assistantTargets: NO_ASSISTANT_TARGETS, assistantRuns: NO_ASSISTANT_RUNS, assistantChange: null,
+}
 const NBSP = ' '
 
 interface FocusRequest {
@@ -151,7 +188,7 @@ interface FocusRequest {
   readonly opener: Element | null
 }
 
-interface Snapshot extends CanvasState {
+interface Snapshot extends CanvasState, AssistantCanvasState {
   readonly scopeKey: string | null
   readonly focusRequest: FocusRequest | null
 }
@@ -167,6 +204,7 @@ function fresh(scopeKey: string | null, documentsVersion: number, announcement: 
   return {
     scopeKey, doc: CLOSED, view: 'chat', documentsVersion, guardDialog: null, announcement,
     announcementTick: tick, focusRequest: null,
+    ...INERT_ASSISTANT,
   }
 }
 
@@ -189,6 +227,7 @@ class CanvasStore {
   private sources: readonly CanvasDirtySource[] = []
   private dialogResolve: ((proceed: boolean) => void) | null = null
   private listening = false
+  private assistantArm: ((document: Document) => void) | null = null
 
   constructor(refs: Refs, fetchImpl: typeof fetch | undefined) {
     this.refs = refs
@@ -216,6 +255,13 @@ class CanvasStore {
   }
 
   private set(next: Snapshot): void {
+    const previous = this.snap.doc
+    const current = next.doc
+    if ((next.assistantTargets.size > 0 || next.assistantChange !== null) &&
+        (current.kind !== 'open' || current.document.archived || previous.kind !== 'open' ||
+         current.document.document_id !== previous.document.document_id)) {
+      next = { ...next, assistantTargets: NO_ASSISTANT_TARGETS, assistantChange: null }
+    }
     this.snap = next
     for (const listener of [...this.listeners]) listener()
   }
@@ -318,6 +364,53 @@ class CanvasStore {
         document.write_revision < doc.document.write_revision) return
     const documentsVersion = this.snap.documentsVersion + (document.write_revision > doc.document.write_revision ? 1 : 0)
     this.set({ ...this.snap, documentsVersion, doc: { kind: 'open', document } })
+  }
+
+  registerAssistantArm = (handler: (document: Document) => void): (() => void) => {
+    this.assistantArm = handler
+    return () => {
+      if (this.assistantArm === handler) this.assistantArm = null
+    }
+  }
+
+  requestAssistantArm = (): void => {
+    const { doc } = this.snap
+    if (this.active && doc.kind === 'open' && !doc.document.archived) this.assistantArm?.(doc.document)
+  }
+
+  setAssistantTarget(scopeKey: string | null, conversationId: string | null, target?: AssistantEditTarget): void {
+    if (scopeKey === null || this.snap.scopeKey !== scopeKey) return
+    const { doc, assistantTargets } = this.snap
+    if (target && (doc.kind !== 'open' || doc.document.document_id !== target.documentId || doc.document.archived)) return
+    const targets = new Map(assistantTargets)
+    if (target) targets.set(conversationId, target)
+    else if (!targets.delete(conversationId)) return
+    this.set({ ...this.snap, assistantTargets: targets })
+  }
+
+  setAssistantRun(scopeKey: string | null, id: string, run?: AssistantEditRun): void {
+    if (scopeKey === null || this.snap.scopeKey !== scopeKey) return
+    const runs = new Map(this.snap.assistantRuns)
+    if (run) runs.set(id, run)
+    else if (!runs.delete(id)) return
+    this.set({ ...this.snap, assistantRuns: runs })
+  }
+
+  finishAssistantRun(scopeKey: string | null, id: string, invocation: EditInvocation, transport?: AssistantEditRun['transport']): boolean {
+    if (scopeKey === null || this.snap.scopeKey !== scopeKey) return false
+    const held = this.snap.assistantRuns.get(id)
+    if (!held || held.invocation.document_id !== invocation.document_id) return false
+    if (held.invocation.status !== 'working' ||
+        (held.invocation.cancel_requested && invocation.status === 'working' && !invocation.cancel_requested)) return false
+    this.setAssistantRun(scopeKey, id, { ...held, invocation, transport })
+    return true
+  }
+
+  setAssistantChange(scopeKey: string | null, change: AssistantCanvasChange | null): void {
+    if (scopeKey === null || this.snap.scopeKey !== scopeKey) return
+    const { doc } = this.snap
+    if (change && (doc.kind !== 'open' || doc.document.document_id !== change.documentId)) return
+    if (change || this.snap.assistantChange !== null) this.set({ ...this.snap, assistantChange: change })
   }
 
   private captureOpener(): Element | null {
@@ -587,6 +680,13 @@ const INERT_ACTIONS: CanvasActions = {
   refreshDocument: () => Promise.resolve(),
   acceptDocument: () => {},
   readOpenDocument: () => null,
+  registerAssistantArm: () => () => {},
+  requestAssistantArm: () => {},
+  readAssistantTarget: () => undefined,
+  setAssistantTarget: () => {},
+  setAssistantRun: () => {},
+  finishAssistantRun: () => false,
+  setAssistantChange: () => {},
   flushBeforeLeaving: () => Promise.resolve(true),
   switchWithCanvas: (proceed) => proceed(),
   announce: () => {},
@@ -605,6 +705,7 @@ const INERT_ACTIONS: CanvasActions = {
 
 const CanvasStateContext = React.createContext<CanvasState | null>(null)
 const CanvasActionsContext = React.createContext<CanvasActions | null>(null)
+const AssistantCanvasContext = React.createContext<AssistantCanvasState>(INERT_ASSISTANT)
 
 export interface CanvasProviderProps {
   children: React.ReactNode
@@ -680,6 +781,13 @@ function CanvasProviderRoot({ children, fetchImpl }: CanvasProviderProps): React
         const { doc } = store.snapshotFor(scopeKey)
         return doc.kind === 'open' ? doc.document : null
       },
+      registerAssistantArm: store.registerAssistantArm,
+      requestAssistantArm: store.requestAssistantArm,
+      readAssistantTarget: (conversationId) => store.snapshotFor(scopeKey).assistantTargets.get(conversationId),
+      setAssistantTarget: (conversationId, target) => store.setAssistantTarget(scopeKey, conversationId, target),
+      setAssistantRun: (id, run) => store.setAssistantRun(scopeKey, id, run),
+      finishAssistantRun: (id, invocation, transport) => store.finishAssistantRun(scopeKey, id, invocation, transport),
+      setAssistantChange: (change) => store.setAssistantChange(scopeKey, change),
       flushBeforeLeaving: store.guard,
       switchWithCanvas: store.switchWithCanvas,
       announce: store.announce,
@@ -698,9 +806,14 @@ function CanvasProviderRoot({ children, fetchImpl }: CanvasProviderProps): React
     [store, scopeKey, setChatRegion, setDrawerOpener],
   )
 
+  const { assistantTargets, assistantRuns, assistantChange } = snap
+  const assistant = React.useMemo(() => ({ assistantTargets, assistantRuns, assistantChange }),
+    [assistantTargets, assistantRuns, assistantChange])
   return (
     <CanvasActionsContext.Provider value={actions}>
-      <CanvasStateContext.Provider value={snap}>{children}</CanvasStateContext.Provider>
+      <CanvasStateContext.Provider value={snap}>
+        <AssistantCanvasContext.Provider value={assistant}>{children}</AssistantCanvasContext.Provider>
+      </CanvasStateContext.Provider>
     </CanvasActionsContext.Provider>
   )
 }
@@ -709,6 +822,11 @@ function CanvasProviderRoot({ children, fetchImpl }: CanvasProviderProps): React
 // eslint-disable-next-line react-refresh/only-export-components -- hook co-located with provider
 export function useCanvasState(): CanvasState {
   return React.useContext(CanvasStateContext) ?? INERT_STATE
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- state is owned by CanvasProvider
+export function useAssistantCanvas() {
+  return React.useContext(AssistantCanvasContext)
 }
 
 /** Whether a canvas provider is mounted: the shell always has one; a bare LeftNav (a story, an old test) does not, and shows no documents list. */

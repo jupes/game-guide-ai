@@ -298,6 +298,9 @@ export async function installWorkbenchRoutes(page: Page, options: WorkbenchRoute
       if (request.method() === 'GET' && path === `/campaigns/${CAMPAIGN_ID}/documents/${MISSING_DOCUMENT_ID}`) {
         return answer(route, 404, NOT_FOUND)
       }
+      if (request.method() === 'GET' && path === `/campaigns/${CAMPAIGN_ID}/document-edit-capability`) {
+        return answer(route, 404, NOT_FOUND)
+      }
       return route.fallback()
     },
   )

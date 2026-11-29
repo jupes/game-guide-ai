@@ -59,6 +59,7 @@ import { useCampaign } from './campaignContext'
 import { CurrentUserContext } from './currentUser'
 import { useCanvasActions } from './canvasContext'
 import { useCampaignThreads } from './campaignThreads'
+import { useDocumentEditComposer } from './useDocumentEditComposer'
 import type {
   Attachment,
   AttachmentsResult,
@@ -373,6 +374,11 @@ function ChatPaneBody({
   // drawn list, so the pair still collapses once Load earlier prepends one
   // half above the other.
   const timeline = useGmTimeline(conversationId, gm, loadTimeline)
+  const [focusRequest, bumpFocusRequest] = React.useReducer((count: number) => count + 1, 0)
+  const { runs: documentEdits, editTarget, editIssue, clear: clearEditTarget, onEditStatus } = useDocumentEditComposer({
+    active: gm && destination === 'gm' && selection.kind === 'selected', conversationId, drafts,
+    focus: bumpFocusRequest, notice: setArrival,
+  })
   const { addAttachment } = timeline
   React.useEffect(() => {
     if (!gm || conversationId === null) return
@@ -382,17 +388,35 @@ function ChatPaneBody({
   }, [gm, conversationId, onCueAttachment, addAttachment])
   const gmTurns = React.useMemo(() => {
     if (!gm) return []
-    const stored = turnsFromTimeline(timeline.items)
+    const savedEdits = new Set<string>()
+    const stored = turnsFromTimeline(timeline.items).map((turn) => {
+      if (turn.kind !== 'edit') return turn
+      const id = turn.invocation.invocation_id
+      savedEdits.add(id)
+      const local = documentEdits.get(id)
+      return local !== undefined && turn.invocation.status === 'working'
+        ? { ...turn, invocation: local.invocation, transport: local.transport } : turn
+    })
+    const liveEdits = [...documentEdits.values()]
+      .filter(({ conversationId: thread, invocation }) => thread === conversationId && !savedEdits.has(invocation.invocation_id))
+      .map(({ invocation, instruction, link, transport }) => ({
+        turn: {
+          kind: 'edit' as const, key: `live:${invocation.invocation_id}`, document: link,
+          instruction: { kind: 'text' as const, text: instruction }, invocation, transport,
+        },
+        submittedAt: Date.parse(invocation.created_at),
+      }))
     const { turns, liveTools } = conversationId === null
       ? { turns: stored, liveTools: [] }
       : turnsWithPendingWork(stored, tools.work, conversationId)
     const live = [
       ...exchanges.map((exchange) => ({ turn: turnFromExchange(exchange), submittedAt: exchange.submittedAt ?? 0 })),
       ...liveTools,
+      ...liveEdits,
       ...timeline.recentAttachments.map(({ entry, receivedAt }) => ({ turn: attachmentTurn(entry), submittedAt: receivedAt })),
     ].sort((a, b) => a.submittedAt - b.submittedAt)
     return collapseSessionSpans([...turns, ...live.map(({ turn }) => turn)])
-  }, [gm, timeline.items, timeline.recentAttachments, exchanges, conversationId, tools.work])
+  }, [gm, timeline.items, timeline.recentAttachments, exchanges, conversationId, tools.work, documentEdits])
   const threadError = gm ? timeline.error : historyError
   const threadLoading = gm ? timeline.loading : loadingHistory
   const threadLength = gm ? gmTurns.length : exchanges.length
@@ -416,7 +440,8 @@ function ChatPaneBody({
   const gmLive = gm && destination === 'gm'
   const showTools = gmLive && enabled
   const parsedDraft = showTools ? parseDraft(draft) : null
-  const overPlainLength = (parsedDraft === null || parsedDraft.kind === 'plain' || parsedDraft.kind === 'escaped')
+  const overPlainLength = editTarget === undefined &&
+    (parsedDraft === null || parsedDraft.kind === 'plain' || parsedDraft.kind === 'escaped')
     && overLength
   const sendBlocked = inFlight || pending
   // agent-forge-harness-8tt: announce the crossing itself — once when the
@@ -478,7 +503,6 @@ function ChatPaneBody({
     return () => { left = true }
   }, [availabilityKey, campaignId])
 
-  const [focusRequest, bumpFocusRequest] = React.useReducer((count: number) => count + 1, 0)
   const { submit: submitTool, adopt: adoptTool, action: handleToolAction } = tools
   const storedTools = React.useMemo(() => {
     const entries = timeline.items.flatMap((item) =>
@@ -498,6 +522,7 @@ function ChatPaneBody({
   const armSuggestion = ({ toolId, brief, sourceEntryId }: ArmedSuggestion) => {
     const tool = toolById(toolId)
     if (!gmLive || !tool || !availability[toolId]?.enabled) return
+    clearEditTarget()
     drafts.setDraft(
       brief === null ? armDraft(drafts.draft, tool) : `${tool.command} ${brief}`,
       sourceEntryId === null ? null : { toolId, entryId: sourceEntryId },
@@ -516,6 +541,7 @@ function ChatPaneBody({
       if (result?.type !== 'arm') return
       const tool = toolById(result.toolId)
       if (!tool) return
+      clearEditTarget()
       drafts.setDraft(`${tool.command} ${result.brief}`, null)
       bumpFocusRequest()
     }
@@ -893,6 +919,7 @@ function ChatPaneBody({
           !threadError && <p className="chat-pane__empty">{EMPTY_LABELS[mode]}</p>
         ) : gm ? (
           <GmThread
+            onEditStatus={onEditStatus}
             turns={gmTurns}
             campaignId={scope?.campaignId}
             mediaScope={mediaScope}
@@ -1114,6 +1141,8 @@ function ChatPaneBody({
           onDraftChange={drafts.setDraft}
           onChat={sendText}
           onInvoke={(command) => void handleToolSubmit(command)}
+          editTarget={editTarget}
+          editIssue={editIssue}
           composerRef={composerRef}
           focusRequest={focusRequest}
           attachmentControl={attachmentControl}

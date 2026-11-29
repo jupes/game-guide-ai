@@ -39,14 +39,14 @@ import * as React from 'react'
 import { Button } from '../ds/Button'
 import '../ds/Button.css'
 import { useShellLayout } from '../shell/breakpoints'
-import { useCanvasActions, useCanvasState } from '../shell/canvasContext'
+import { useAssistantCanvas, useCanvasActions, useCanvasState } from '../shell/canvasContext'
 import { useLibraryPanel } from '../shell/libraryPanel'
 import { useReveals } from '../shell/revealContext'
 import { LIBRARY_COPY, WORKBENCH_COPY } from '../shell/workbenchCopy'
 import { CanvasPane, type CanvasLayout } from './CanvasPane'
 import { versionLabel } from './canvasStatus'
 import type { Document, DocumentVersion } from './contracts'
-import { getDocumentHistory, restoreDocumentVersion, unarchiveDocument } from './documentApi'
+import { assistantEditAvailable, getDocumentHistory, restoreDocumentVersion, unarchiveDocument } from './documentApi'
 import { DocumentAutosave } from './documentAutosave'
 import { documentFieldReads } from './documentFields'
 import { documentTitle } from './documentTitle'
@@ -154,6 +154,8 @@ interface OpenCanvasProps {
 /** One open document. A pending field remains mounted when an earlier write lands. */
 function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX.Element {
   const { closeDocument, openerRef, composerRef, titleRef, registerDirtySource, acceptDocument, flushBeforeLeaving, announce } = useCanvasActions()
+  const { requestAssistantArm, setAssistantChange } = useCanvasActions()
+  const { assistantRuns, assistantChange } = useAssistantCanvas()
   const [autosave] = React.useState(() => new DocumentAutosave(document, acceptDocument, fetchImpl))
   const saves = React.useSyncExternalStore(autosave.subscribe, autosave.getSnapshot)
   React.useLayoutEffect(() => {
@@ -172,9 +174,6 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   const restoreInProgress = React.useRef(false)
   const [restoring, setRestoring] = React.useState<number | null>(null)
   const [restoreError, setRestoreError] = React.useState<string | null>(null)
-  const [restoreHighlight, setRestoreHighlight] = React.useState<{
-    revision: number; fields: readonly string[]
-  } | null>(null)
   const historyRequest = React.useRef(0)
   const requestedRevision = React.useRef<number | null>(null)
   const mounted = React.useRef(true)
@@ -186,7 +185,21 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   }, [])
 
   const { campaign_id: campaignId, document_id: documentId, write_revision: revision } = document
-  const restoredFields = restoreHighlight?.revision === revision ? restoreHighlight.fields : undefined
+  const [assistantAvailable, setAssistantAvailable] = React.useState(false)
+  const activeEdit = [...assistantRuns.values()].some(({ invocation }) =>
+    invocation.document_id === documentId && invocation.status === 'working')
+  const fieldReads = documentFieldReads(document.type)
+  const changedFields = assistantChange?.documentId === documentId && assistantChange.revision === revision
+    ? fieldReads.filter((field) => assistantChange.fields.includes(field.key)).map((field) => field.key)
+    : undefined
+  React.useEffect(() => {
+    if (document.archived) return
+    const abort = new AbortController()
+    void assistantEditAvailable(campaignId, abort.signal, fetchImpl).then((available) => {
+      if (!abort.signal.aborted) setAssistantAvailable(available)
+    })
+    return () => abort.abort()
+  }, [campaignId, document.archived, fetchImpl])
 
   const loadFirstPage = React.useCallback(async (): Promise<void> => {
     const request = ++historyRequest.current
@@ -244,11 +257,9 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
       const label = versionLabel(version.number)
       if (result.kind === 'ok') {
         acceptDocument(result.document)
-        const { write_revision, version: restored } = result.document
-        const fields = documentFieldReads(result.document.type)
-          .filter((field) => restored.changed_fields.includes(field.key))
-          .map((field) => field.key)
-        setRestoreHighlight(fields.length ? { revision: write_revision, fields } : null)
+        setAssistantChange({
+          documentId, revision: result.document.write_revision, fields: result.document.version.changed_fields,
+        })
         announce(`Restored ${label}`)
         if (window.document.activeElement === opener || window.document.activeElement === window.document.body) {
           titleRef.current?.focus({ preventScroll: true })
@@ -265,8 +276,8 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   const read = history?.revision === revision ? history : HISTORY_LOADING
   const title = documentTitle(document)
   const type = documentTypeById(document.type)
-  const canEditPortrait = !document.archived && restoring === null &&
-    documentFieldReads(document.type).some((field) => field.key === 'portrait' && field.editable)
+  const canEditPortrait = !document.archived && restoring === null && !activeEdit &&
+    fieldReads.some((field) => field.key === 'portrait' && field.editable)
   const presentation =
     type === undefined ? NO_REVEAL_CONTROLS : revealPresentation(reveals, documentId, type, reveals.seats ?? [])
 
@@ -293,11 +304,13 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
       updatedAt={document.updated_at}
       versionNumber={document.version.number}
       saveStatus={saves.status}
-      changeHighlight={Boolean(restoredFields?.length)}
+      changeHighlight={Boolean(changedFields?.length)}
       onAcknowledgeChange={() => {
-        setRestoreHighlight(null)
+        setAssistantChange(null)
         titleRef.current?.focus({ preventScroll: true })
       }}
+      onArmAssistantEdit={assistantAvailable && !document.archived && !activeEdit && restoring === null
+        ? requestAssistantArm : undefined}
       onRetrySave={saves.retryable ? () => autosave.retry() : undefined}
       historyOpen={historyOpen}
       onToggleHistory={toggleHistory}
@@ -312,7 +325,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
           setHistory(null)
           void loadFirstPage()
         },
-        onRestore: document.archived ? undefined : (version) => void restoreVersion(version),
+        onRestore: document.archived || activeEdit ? undefined : (version) => void restoreVersion(version),
         restoringVersionNumber: restoring,
         restoreError,
         documentType: document.type,
@@ -342,18 +355,19 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         document={document}
         readOnly={document.archived || restoring !== null}
         fieldStates={saves.fields}
-        changedFields={restoredFields}
+        changedFields={changedFields}
+        assistantEditing={activeEdit ? fieldReads.filter((field) => field.editable).map((field) => field.key) : undefined}
         onFieldDraft={(field, value) => {
-          setRestoreHighlight(null)
+          setAssistantChange(null)
           autosave.draft(field, value)
         }}
         onInvalidFieldDraft={(field) => {
-          setRestoreHighlight(null)
+          setAssistantChange(null)
           autosave.invalidDraft(field)
         }}
         onCancelFieldDraft={autosave.cancel}
         onFieldCommit={(field, value) => {
-          setRestoreHighlight(null)
+          setAssistantChange(null)
           autosave.commit(field, value)
         }}
         onRetry={autosave.retry}
@@ -366,7 +380,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
             locked={saves.fields.portrait !== undefined}
             fetchImpl={fetchImpl}
             onStart={() => {
-              setRestoreHighlight(null)
+              setAssistantChange(null)
               autosave.invalidDraft('portrait')
             }}
             onCancel={() => autosave.cancel('portrait')}

@@ -140,6 +140,8 @@ PROTECTED_ROUTES: list[Route] = [
      "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/documents/doc_aaaaaaaaaaaaaaaaaaaaaa/archive", None),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/unarchive",
      "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/documents/doc_aaaaaaaaaaaaaaaaaaaaaa/unarchive", None),
+    ("GET", "/campaigns/{campaign_id}/document-edit-capability",
+     "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/document-edit-capability", None),
     ("POST", "/campaigns/{campaign_id}/documents/{document_id}/edits",
      "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/documents/doc_aaaaaaaaaaaaaaaaaaaaaa/edits",
      {"schema_version": 1, "invocation_id": "inv_guard_0000000001", "campaign_id": "cmp_aaaaaaaaaaaaaaaaaaaaaa",

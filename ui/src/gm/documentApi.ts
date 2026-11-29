@@ -39,6 +39,7 @@ import {
   DocumentHistoryPageSchema,
   DocumentVersionSnapshotSchema,
   EditInvocationSchema,
+  EditRequestSchema,
   ErrorBodySchema,
   FieldPatchRequestSchema,
   InvocationIdSchema,
@@ -53,6 +54,7 @@ import {
   type DocumentHistoryPage,
   type DocumentVersionSnapshot,
   type EditInvocation,
+  type EditRequest,
   type FieldValue,
   type LibraryPage,
   type LibraryQuery,
@@ -188,6 +190,50 @@ export type AssistantEditStatusReply =
   | { kind: 'ok'; invocation: EditInvocation }
   | { kind: 'unavailable' | 'lost' | 'unauthorized' }
 
+export async function assistantEditAvailable(
+  campaignId: string, signal: AbortSignal, fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  if (!isOpaqueId(campaignId)) return false
+  const path = `/campaigns/${encodeURIComponent(campaignId)}/document-edit-capability`
+  const response = await send(fetchImpl, path, { cache: 'no-store', signal })
+  if (signal.aborted) return false
+  if (response?.status === UNAUTHORIZED) notifyUnauthorized()
+  return response?.status === 204
+}
+
+export type AssistantEditSubmission = AssistantEditStatusReply | { kind: 'refused'; message: string }
+
+export async function submitAssistantEdit(
+  request: EditRequest, fetchImpl: typeof fetch = fetch,
+): Promise<AssistantEditSubmission> {
+  const parsed = EditRequestSchema.safeParse(request)
+  if (!parsed.success) return { kind: 'refused', message: 'Check the edit instruction and try again.' }
+  const { campaign_id, document_id, invocation_id } = parsed.data
+  const response = await send(fetchImpl, `${documentPath(campaign_id, document_id)}/edits`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(parsed.data),
+    signal: AbortSignal.timeout(120_000),
+  })
+  if (response === null || response.status >= 500) return { kind: 'lost' }
+  if (response.status === UNAUTHORIZED) {
+    notifyUnauthorized()
+    return { kind: 'unauthorized' }
+  }
+  if (response.status === FORBIDDEN || response.status === NOT_FOUND) return { kind: 'unavailable' }
+  const body = await bodyOf(response)
+  if (response.ok) return readEditStatus(body, document_id, invocation_id)
+  const error = ErrorBodySchema.safeParse(body)
+  return { kind: 'refused', message: error.success ? error.data.detail.message : 'The edit could not start. Try again.' }
+}
+
+function readEditStatus(body: unknown, documentId: string, id: string): AssistantEditStatusReply {
+  const parsed = EditInvocationSchema.safeParse(body)
+  return parsed.success && parsed.data.document_id === documentId && parsed.data.invocation_id === id
+    ? { kind: 'ok', invocation: parsed.data }
+    : { kind: 'lost' }
+}
+
 export async function recoverAssistantEdit(
   campaignId: string,
   documentId: string,
@@ -212,10 +258,7 @@ export async function recoverAssistantEdit(
   }
   if (response.status === FORBIDDEN || response.status === NOT_FOUND) return { kind: 'unavailable' }
   if (!response.ok) return { kind: 'lost' }
-  const parsed = EditInvocationSchema.safeParse(await bodyOf(response))
-  return parsed.success && parsed.data.document_id === documentId && parsed.data.invocation_id === id
-    ? { kind: 'ok', invocation: parsed.data }
-    : { kind: 'lost' }
+  return readEditStatus(await bodyOf(response), documentId, id)
 }
 
 export type FieldSaveResult =
