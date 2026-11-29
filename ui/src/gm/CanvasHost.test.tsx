@@ -220,13 +220,22 @@ describe('each state of the column (2.6)', () => {
     expect(view.container.querySelector('.canvas-host')).not.toHaveAttribute('aria-busy')
   })
 
-  it('offers direct editing and Reveal to party on an active document', async () => {
+  it('offers direct editing, Reveal to party and an explicit export menu on an active document', async () => {
     await mountSelected(host)
     await run(() => open('doc_a'))
     await screen.findByRole('button', { name: 'Reveal to party' })
     expect(screen.getByRole('button', { name: 'Edit Voice' })).toBeVisible()
     expect(screen.queryByRole('textbox')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Export' })).toBeNull()
+    const exportButton = screen.getByRole('button', { name: 'Export' })
+    const user = userEvent.setup()
+    await user.click(exportButton)
+    expect(exportButton).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('menuitem', { name: 'GM copy · Markdown' })).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('menuitem', { name: 'GM-only JSON' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('menu', { name: 'Export document' })).toBeNull()
+    expect(exportButton).toHaveFocus()
     expect(screen.getByRole('button', { name: 'Close canvas' })).toBeInTheDocument()
   })
 

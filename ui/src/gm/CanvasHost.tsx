@@ -36,18 +36,21 @@
  */
 
 import * as React from 'react'
+import { downloadText } from '../downloadText'
 import { Button } from '../ds/Button'
 import '../ds/Button.css'
 import { useShellLayout } from '../shell/breakpoints'
-import { useAssistantCanvas, useCanvasActions, useCanvasState } from '../shell/canvasContext'
+import { useCampaign } from '../shell/campaignContext'
+import { useAssistantCanvas, useCanvasActions, useCanvasState, useWorkbenchActive } from '../shell/canvasContext'
 import { useLibraryPanel } from '../shell/libraryPanel'
 import { useReveals } from '../shell/revealContext'
 import { LIBRARY_COPY, WORKBENCH_COPY } from '../shell/workbenchCopy'
 import { CanvasPane, type CanvasLayout } from './CanvasPane'
 import { versionLabel } from './canvasStatus'
 import type { Document, DocumentVersion } from './contracts'
-import { assistantEditAvailable, getDocumentHistory, restoreDocumentVersion, unarchiveDocument } from './documentApi'
+import { assistantEditAvailable, getDocumentHistory, restoreDocumentVersion, sealDocument, unarchiveDocument } from './documentApi'
 import { DocumentAutosave } from './documentAutosave'
+import { buildPrivateDocumentExport, type PrivateDocumentExport } from './documentExport'
 import { assistantCanEdit, documentFieldReads } from './documentFields'
 import { documentTitle } from './documentTitle'
 import { GameDocument } from './GameDocument'
@@ -153,9 +156,12 @@ interface OpenCanvasProps {
 
 /** One open document. A pending field remains mounted when an earlier write lands. */
 function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX.Element {
-  const { closeDocument, openerRef, composerRef, titleRef, registerDirtySource, acceptDocument, flushBeforeLeaving, announce } = useCanvasActions()
+  const { closeDocument, openerRef, composerRef, titleRef, registerDirtySource, acceptDocument, readOpenDocument,
+    flushBeforeLeaving, announce } = useCanvasActions()
   const { requestAssistantArm, requestAssistantSelection, setAssistantChange, registerAssistantEditableDocument } = useCanvasActions()
   const { assistantRuns, assistantChange } = useAssistantCanvas()
+  const { selection, scope, isCurrentScope } = useCampaign()
+  const workbenchActive = useWorkbenchActive()
   const [autosave] = React.useState(() => new DocumentAutosave(document, acceptDocument, fetchImpl))
   const saves = React.useSyncExternalStore(autosave.subscribe, autosave.getSnapshot)
   React.useLayoutEffect(() => {
@@ -186,6 +192,18 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   }, [])
 
   const { campaign_id: campaignId, document_id: documentId, write_revision: revision } = document
+  const exportVisit = React.useMemo(() => ({ workbenchActive, documentId, scopeKey: scope?.key }),
+    [workbenchActive, documentId, scope?.key])
+  const currentExportVisit = React.useRef<typeof exportVisit | null>(null)
+  const activeExport = React.useRef<typeof exportVisit | null>(null)
+  const [exportStatus, setExportStatus] = React.useState<{
+    visit: typeof exportVisit; pending: boolean; message: string
+  } | null>(null)
+  const exportFeedback = exportStatus?.visit === exportVisit ? exportStatus : null
+  React.useLayoutEffect(() => {
+    currentExportVisit.current = exportVisit
+    return () => { currentExportVisit.current = null }
+  }, [exportVisit])
   const [assistantAvailable, setAssistantAvailable] = React.useState(false)
   const activeEdit = [...assistantRuns.values()].find(({ invocation }) =>
     invocation.document_id === documentId && invocation.status === 'working')
@@ -207,6 +225,41 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
   React.useLayoutEffect(() => {
     if (canArmAssistant) return registerAssistantEditableDocument(documentId)
   }, [canArmAssistant, documentId, registerAssistantEditableDocument])
+
+  async function exportDocument(format: PrivateDocumentExport): Promise<void> {
+    if (!workbenchActive || scope === null || selection.kind !== 'selected' || activeExport.current === exportVisit) return
+    activeExport.current = exportVisit
+    const current = () => currentExportVisit.current === exportVisit && isCurrentScope(scope.key) &&
+      readOpenDocument()?.document_id === documentId
+    const preparing = 'Preparing export…'
+    const unavailable = 'Could not export the saved document. Try again.'
+    setExportStatus({ visit: exportVisit, pending: true, message: preparing })
+    announce(preparing)
+    try {
+      if (!(await flushBeforeLeaving()) || !current()) return
+      const signal = AbortSignal.timeout(30_000)
+      const result = await sealDocument(campaignId, documentId, (resource, init) =>
+        (fetchImpl ?? fetch)(resource, { ...init, signal }))
+      if (!current()) return
+      if (result.kind !== 'ok' || !result.document.version.sealed) {
+        setExportStatus({ visit: exportVisit, pending: false, message: unavailable })
+        announce(unavailable)
+        return
+      }
+      acceptDocument(result.document)
+      const file = buildPrivateDocumentExport(result.document, selection.campaign.name, format)
+      downloadText(file.filename, file.mediaType, file.content)
+      announce('Download started.')
+    } catch {
+      if (current()) {
+        setExportStatus({ visit: exportVisit, pending: false, message: unavailable })
+        announce(unavailable)
+      }
+    } finally {
+      if (activeExport.current === exportVisit) activeExport.current = null
+      if (current()) setExportStatus(status => status?.visit === exportVisit && status.pending ? null : status)
+    }
+  }
 
   const loadFirstPage = React.useCallback(async (): Promise<void> => {
     const request = ++historyRequest.current
@@ -317,6 +370,8 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         titleRef.current?.focus({ preventScroll: true })
       }}
       onArmAssistantEdit={canArmAssistant ? () => requestAssistantArm() : undefined}
+      onExportVariant={workbenchActive && restoring === null ? (format) => void exportDocument(format) : undefined}
+      exportPending={exportFeedback?.pending === true}
       onRetrySave={saves.retryable ? () => autosave.retry() : undefined}
       historyOpen={historyOpen}
       onToggleHistory={toggleHistory}
@@ -357,6 +412,9 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         <p className="canvas-host__banner">This document changed elsewhere</p>
       )}
       {selectionIssue && <p className="canvas-host__banner" role="status">{selectionIssue}</p>}
+      {exportFeedback && (
+        <p className={exportFeedback.pending ? 'canvas-host__opening' : 'canvas-host__banner'}>{exportFeedback.message}</p>
+      )}
       <GameDocument
         key={saves.reset}
         document={document}

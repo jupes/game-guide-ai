@@ -30,8 +30,8 @@
  *
  * Left to later beads: the document renderers and `SelectionBar` (1kg.6.2), the
  * shell and the persistent canvas state (1kg.6.3), editing, AI edits and
- * conflict resolution (1kg.6.5), the reveal sheet (1kg.7.3) and the export menu
- * (1kg.6.6). This pane exposes the actions; it does not perform them.
+ * conflict resolution (1kg.6.5), and the reveal sheet (1kg.7.3). The export
+ * menu selects a format. The host owns saving and downloading (1kg.6.6).
  *
  * ## Differences from the handoff's `CanvasPaneProps` (`CanvasPane.d.ts`)
  *
@@ -63,6 +63,7 @@ import { Badge } from '../ds/Badge'
 import { Button } from '../ds/Button'
 import { Chip } from '../ds/Chip'
 import { IconButton } from '../ds/IconButton'
+import type { PrivateDocumentExport } from './documentExport'
 import { VersionList, type VersionListProps } from './VersionList'
 import {
   type CanvasReveal,
@@ -102,8 +103,11 @@ export interface CanvasPaneProps {
   onReveal?: () => void
   /** REVEAL-6: immediate, no dialog, idempotent. Omitted, no Stop control. */
   onStopReveal?: () => void
-  /** EXPORT-1: opens the export menu (1kg.6.6). It never downloads by itself. */
+  /** EXPORT-1: opens an externally controlled export menu. */
   onExport?: () => void
+  /** Offer the host's private formats in this pane's export menu. */
+  onExportVariant?: (format: PrivateDocumentExport) => void
+  exportPending?: boolean
   /** CANVAS-21: fills the composer target. Submitting is a separate gesture. */
   onArmAssistantEdit?: () => void
   /** CANVAS-27's disclosure state. @default false */
@@ -153,6 +157,8 @@ export function CanvasPane({
   onReveal,
   onStopReveal,
   onExport,
+  onExportVariant,
+  exportPending = false,
   onArmAssistantEdit,
   historyOpen = false,
   onToggleHistory,
@@ -176,7 +182,7 @@ export function CanvasPane({
   const historyHeadingId = `${ids}-history-heading`
   const menuId = `${ids}-menu`
 
-  const [menuOpen, setMenuOpen] = React.useState(false)
+  const [menu, setMenu] = React.useState<'actions' | 'export' | null>(null)
   const menuTriggerRef = React.useRef<HTMLButtonElement>(null)
   const menuRef = React.useRef<HTMLDivElement>(null)
 
@@ -186,7 +192,8 @@ export function CanvasPane({
   const editedAt = updatedAt === null ? null : formatTimestamp(updatedAt, locale)
   const full = layout === 'fullScreen'
   const compact = layout === 'compact'
-  const inMenu = full && (onArmAssistantEdit !== undefined || onExport !== undefined ||
+  const hasExport = onExport !== undefined || onExportVariant !== undefined
+  const inMenu = full && (onArmAssistantEdit !== undefined || hasExport ||
     (versionNumber !== null && onToggleHistory !== undefined))
 
   // ── CANVAS-32 ──────────────────────────────────────────────────────────────
@@ -207,34 +214,34 @@ export function CanvasPane({
 
   // ── Overflow menu (§10.2, narrow) ──────────────────────────────────────────
   const closeMenu = React.useCallback((focusTrigger: boolean): void => {
-    setMenuOpen(false)
+    setMenu(null)
     if (focusTrigger) menuTriggerRef.current?.focus()
   }, [])
 
   React.useEffect(() => {
-    if (!menuOpen) return
+    if (menu === null) return
     // LAYOUT-10: a non-modal surface never traps focus — it closes instead.
     function onPointerDown(event: MouseEvent): void {
       const target = event.target
       if (!(target instanceof Node)) return
       if (menuRef.current?.contains(target) === true) return
       if (menuTriggerRef.current?.contains(target) === true) return
-      setMenuOpen(false)
+      setMenu(null)
     }
     document.addEventListener('mousedown', onPointerDown)
     return () => document.removeEventListener('mousedown', onPointerDown)
-  }, [menuOpen])
+  }, [menu])
 
   React.useEffect(() => {
-    if (!menuOpen) return
+    if (menu === null) return
     const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')
     first?.focus()
-  }, [menuOpen])
+  }, [menu])
 
   function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
     // A closed menu handles nothing, so Escape still reaches whatever owns the
     // canvas rather than being swallowed by a menu that is not there.
-    if (!menuOpen) return
+    if (menu === null) return
     if (event.key === 'Escape') {
       event.stopPropagation()
       closeMenu(true)
@@ -247,6 +254,10 @@ export function CanvasPane({
     const at = items.findIndex((item) => item === document.activeElement)
     const next = event.key === 'ArrowDown' ? at + 1 : at - 1
     items[(next + items.length) % items.length]?.focus()
+  }
+
+  function onMenuBlur(event: React.FocusEvent<HTMLDivElement>): void {
+    if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) closeMenu(false)
   }
 
   const historyDisclosure =
@@ -263,8 +274,31 @@ export function CanvasPane({
       />
     ) : null
 
-  const exportControl =
-    onExport === undefined ? null : <IconButton key="export" icon="download" ariaLabel="Export" onClick={onExport} />
+  const exportMenu = menu === 'export' && onExportVariant !== undefined && (
+    <div className="gm-canvas__menu" role="menu" id={menuId} ref={menuRef} aria-label="Export document">
+      {([
+        ['markdown', 'GM copy · Markdown'],
+        ['json', 'GM-only JSON'],
+      ] as const).map(([format, label]) => (
+        <button key={format} type="button" role="menuitem" className="gm-canvas__menu-item"
+          aria-disabled={exportPending || undefined} onClick={() => {
+          if (exportPending) return
+          closeMenu(true)
+          onExportVariant(format)
+        }}>{label}</button>
+      ))}
+    </div>
+  )
+
+  const exportControl = onExportVariant !== undefined ? (
+    <div className="gm-canvas__menu-anchor" onKeyDown={onMenuKeyDown} onBlur={onMenuBlur}>
+      <IconButton ref={menuTriggerRef} icon="download" ariaLabel="Export" aria-haspopup="menu"
+        aria-expanded={menu === 'export'} aria-controls={menu === 'export' ? menuId : undefined}
+        aria-disabled={exportPending || undefined}
+        onClick={() => setMenu(menu === 'export' ? null : 'export')} />
+      {exportMenu}
+    </div>
+  ) : onExport !== undefined ? <IconButton icon="download" ariaLabel="Export" onClick={onExport} /> : null
 
   return (
     <section
@@ -356,22 +390,22 @@ export function CanvasPane({
         {!full && exportControl}
 
         {inMenu && (
-          <div className="gm-canvas__menu-anchor" onKeyDown={onMenuKeyDown}>
+          <div className="gm-canvas__menu-anchor" onKeyDown={onMenuKeyDown} onBlur={onMenuBlur}>
             <button
               type="button"
               className="gm-canvas__more"
               ref={menuTriggerRef}
               aria-haspopup="menu"
-              aria-expanded={menuOpen}
+              aria-expanded={menu !== null}
               aria-controls={menuId}
               aria-label="More canvas actions"
-              onClick={() => setMenuOpen((open) => !open)}
+              onClick={() => setMenu(menu === null ? 'actions' : null)}
             >
               <span className="material-symbols-rounded" aria-hidden="true">
                 more_vert
               </span>
             </button>
-            {menuOpen && (
+            {menu === 'actions' && (
               <div className="gm-canvas__menu" role="menu" id={menuId} ref={menuRef} aria-label="Canvas actions">
                 {onArmAssistantEdit !== undefined && (
                   <button type="button" role="menuitem" className="gm-canvas__menu-item" onClick={() => {
@@ -400,16 +434,21 @@ export function CanvasPane({
                     Version history
                   </button>
                 )}
-                {onExport !== undefined && (
+                {hasExport && (
                   <button
                     type="button"
                     role="menuitem"
                     className="gm-canvas__menu-item"
                     // EXPORT-1: Export opens a menu, never a one-click download.
                     aria-haspopup="menu"
+                    aria-disabled={exportPending || undefined}
                     onClick={() => {
-                      onExport()
-                      closeMenu(true)
+                      if (exportPending) return
+                      if (onExportVariant !== undefined) setMenu('export')
+                      else {
+                        onExport?.()
+                        closeMenu(true)
+                      }
                     }}
                   >
                     <span className="material-symbols-rounded" aria-hidden="true">
@@ -420,6 +459,7 @@ export function CanvasPane({
                 )}
               </div>
             )}
+            {exportMenu}
           </div>
         )}
 

@@ -227,6 +227,93 @@ test('a phone exports old and typed GM history with links instead of document bo
   expect(documentReads).toEqual([])
 })
 
+test('a phone downloads private Markdown and JSON from the saved canvas revision', async ({ page }) => {
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const path = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
+  let document = DocumentSchema.parse(DOCUMENT)
+  let refuse = true
+  let release = () => {}
+  const save = new Promise<void>((resolve) => { release = resolve })
+  const requests: string[] = []
+  let downloads = 0
+  page.on('download', () => { downloads += 1 })
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
+  } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === path, async (route) => {
+    if (route.request().method() === 'PATCH') {
+      requests.push('save started')
+      const { fields } = route.request().postDataJSON() as FieldPatchRequest
+      await save
+      document = { ...document, data: { ...document.data, ...fields }, write_revision: 5,
+        version: { ...document.version, number: 3, sealed: false } }
+      requests.push('saved')
+    }
+    return route.fulfill({ json: document })
+  })
+  await page.route((url) => url.pathname === `${path}/seal`, (route) => {
+    requests.push('seal')
+    if (refuse) return route.fulfill({ status: 503, json: {} })
+    document = { ...document, version: { ...document.version, sealed: true } }
+    return route.fulfill({ json: document })
+  })
+  await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
+  const canvas = page.getByRole('region', { name: DOCUMENT_TITLE, exact: true })
+  const more = canvas.getByRole('button', { name: 'More canvas actions', exact: true })
+  const options = canvas.getByRole('menu', { name: 'Export document', exact: true })
+  const markdown = options.getByRole('menuitem', { name: 'GM copy · Markdown', exact: true })
+  async function openExport(): Promise<void> {
+    await more.tap()
+    await canvas.getByRole('menuitem', { name: 'Export', exact: true }).tap()
+    await expect(markdown).toBeFocused()
+  }
+  await openExport()
+  expect(requests).toEqual([])
+  expect(downloads).toBe(0)
+  await page.keyboard.press('Escape')
+  await expect(options).toHaveCount(0)
+  await expect(more).toBeFocused()
+
+  await openExport()
+  await markdown.tap()
+  await expect(canvas.getByText('Could not export the saved document. Try again.')).toBeVisible()
+  expect(requests).toEqual(['seal'])
+  expect(downloads).toBe(0)
+  refuse = false
+
+  await canvas.getByRole('button', { name: 'Edit Voice', exact: true }).tap()
+  await canvas.getByRole('textbox', { name: 'Voice', exact: true }).fill('Whispers the guarded secret')
+  await openExport()
+  const downloadingMarkdown = page.waitForEvent('download')
+  await markdown.tap()
+  await expect.poll(() => requests).toEqual(['seal', 'save started'])
+  expect(downloads).toBe(0)
+  release()
+  const md = await downloadingMarkdown
+  expect(md.suggestedFilename()).toMatch(/^the-drowned-coast-ondrey-gm-\d{8}\.md$/)
+  const text = await readFile(await md.path(), 'utf8')
+  expect(text.startsWith('GM ONLY — contains secrets\n')).toBe(true)
+  expect(text).toContain('Whispers the guarded secret')
+  expect(text).toContain('Version 3')
+  expect(requests).toEqual(['seal', 'save started', 'saved', 'seal'])
+
+  await openExport()
+  const downloadingJson = page.waitForEvent('download')
+  await page.keyboard.press('ArrowDown')
+  await expect(options.getByRole('menuitem', { name: 'GM-only JSON', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  const json = await downloadingJson
+  expect(json.suggestedFilename()).toMatch(/^the-drowned-coast-ondrey-gm-\d{8}\.json$/)
+  const payload = JSON.parse(await readFile(await json.path(), 'utf8'))
+  expect(payload).toMatchObject({ type: 'npc', version: { number: 3 }, data: { voice: 'Whispers the guarded secret' } })
+  expect(payload).not.toHaveProperty('document_id')
+  expect(payload).not.toHaveProperty('campaign_id')
+  expect(requests).toEqual(['seal', 'save started', 'saved', 'seal', 'seal'])
+})
+
 async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Promise<void> {
   await prepWorkbench(page)
   await page.setViewportSize({ width: 320, height: 700 })
