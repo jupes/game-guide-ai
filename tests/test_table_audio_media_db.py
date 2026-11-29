@@ -476,15 +476,6 @@ def test_signed_snapshot_and_stream_follow_the_same_table_grants(
     def screen(secret: str) -> str:
         return f"{table_api.SCREEN_COOKIE}={secret}"
 
-    def same_refusal(answer, baseline, *, clears_grant: bool = False) -> None:
-        assert (answer.status_code, answer.content) == (baseline.status_code, baseline.content)
-        headers = sorted(answer.headers.multi_items())
-        if clears_grant:
-            [cookie] = answer.headers.get_list("set-cookie")
-            assert cookie.startswith(f'{table_api.SCREEN_COOKIE}=""') and "Max-Age=0" in cookie
-            headers = [item for item in headers if item[0] != "set-cookie"]
-        assert headers == sorted(baseline.headers.multi_items())
-
     def check_route(route: str, client: TestClient) -> None:
         # Each route matrix starts with the same production rate-limit budget.
         _fresh_table_http_budgets(monkeypatch)
@@ -496,7 +487,7 @@ def test_signed_snapshot_and_stream_follow_the_same_table_grants(
         assert (absent.status_code, absent.json()) == (404, {"detail": dict(INACTIVE_DETAIL)})
         nobody = fetch()
         assert nobody.status_code == 401
-        same_refusal(fetch(address=unknown), nobody)
+        _assert_same_refusal(fetch(address=unknown), nobody)
 
         def check_view(answer, own: bool = False) -> None:
             assert answer.status_code == 200
@@ -512,30 +503,29 @@ def test_signed_snapshot_and_stream_follow_the_same_table_grants(
             assert {slot: content["fields"][0]["value"] for slot, content in slots.items()} == expected
 
         for player in (offered, removed, foreign_seat, outsider, world.other_owner):
-            same_refusal(fetch(_account(player)), absent)
-        same_refusal(fetch(screen(foreign_secret)), absent)
-        same_refusal(fetch(f"{_account(confirmed)}; {screen(foreign_secret)}"), absent)
-        same_refusal(fetch(screen(retired_secret)), nobody, clears_grant=True)
+            _assert_same_refusal(fetch(_account(player)), absent)
+        _assert_same_refusal(fetch(screen(foreign_secret)), absent)
+        _assert_same_refusal(fetch(f"{_account(confirmed)}; {screen(foreign_secret)}"), absent)
+        _assert_same_refusal(fetch(screen(retired_secret)), nobody, clears_grant=True)
 
         for player in (world.owner, confirmed, awaiting):
             response = fetch(_account(player))
             if lifecycle == "live":
                 check_view(response, own=player == confirmed)
             else:
-                same_refusal(response, absent)
+                _assert_same_refusal(response, absent)
 
         fallback = fetch(f"{_account(confirmed)}; {screen(retired_secret)}")
         if lifecycle == "live":
             check_view(fallback, own=True)
-            [cookie] = fallback.headers.get_list("set-cookie")
-            assert cookie.startswith(f'{table_api.SCREEN_COOKIE}=""') and "Max-Age=0" in cookie
+            _assert_clears_screen(fallback)
             assert live_secret is not None
             check_view(fetch(screen(live_secret)))
             check_view(fetch(f"{_account(confirmed)}; {screen(live_secret)}"))
         else:
-            same_refusal(fallback, absent, clears_grant=True)
+            _assert_same_refusal(fallback, absent, clears_grant=True)
             if live_secret is not None:
-                same_refusal(fetch(screen(live_secret)), nobody, clears_grant=True)
+                _assert_same_refusal(fetch(screen(live_secret)), nobody, clears_grant=True)
 
     with closing(_http(world, monkeypatch)) as snapshot, _stream_client(dsn, world) as stream:
         check_route("snapshot", snapshot)
@@ -640,3 +630,150 @@ def test_campaign_deletion_revokes_signed_audio_before_erasing_its_files(
         assert delete() == ()
         assert runner.run_job(job_id).ran == 0
         assert listed_keys() == retained_keys
+
+
+def _assert_clears_screen(reply) -> None:
+    [cookie] = reply.headers.get_list("set-cookie")
+    assert cookie.startswith(f'{table_api.SCREEN_COOKIE}=""') and "Max-Age=0" in cookie
+
+
+def _assert_same_refusal(reply, baseline, *, clears_grant: bool = False) -> None:
+    assert (reply.status_code, reply.content) == (baseline.status_code, baseline.content)
+    headers = reply.headers.multi_items()
+    if clears_grant:
+        _assert_clears_screen(reply)
+        headers = [item for item in headers if item[0] != "set-cookie"]
+    assert sorted(headers) == sorted(baseline.headers.multi_items())
+
+
+@pytest.mark.parametrize("lifecycle", ["live", "ended", "expired", "missing"])
+def test_signed_audio_ranges_and_presence_require_the_current_table_grant(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, lifecycle: str, request: pytest.FixtureRequest,
+) -> None:
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    campaign, foreign = _campaign(world), _campaign(world, owner=world.other_owner)
+    foreign_session = _session(world, foreign, owner=world.other_owner)
+    confirmed, awaiting, offered, removed, foreign_seat, outsider = world.players[:6]
+    standings = ((confirmed, "confirmed"), (awaiting, "accepted"), (offered, "offered"), (removed, "removed"))
+    for user, standing in standings:
+        _seat(world, campaign, standing, user)
+    _seat(world, foreign, "confirmed", foreign_seat)
+
+    def screen_cookie(secret: str) -> str:
+        return f"{table_api.SCREEN_COOKIE}={secret}"
+
+    with world.db.transaction() as unit:
+        _, secret = world.sessions.mint_screen(unit, foreign, foreign_session.id, owner_id=world.other_owner)
+    foreign_screen = screen_cookie(secret)
+    unknown_handle = "z" * 32
+    unknown_campaign = "cmp_" + "z" * 22
+    handle = unknown_handle
+    stale_screen = screen_cookie("z" * 43)
+    live_screen = None
+    session = None
+    audio_content = b""
+    objects = InMemoryObjectStore()
+    if lifecycle != "missing":
+        session = _session(world, campaign)
+        asset, _, handle, _ = _playing(dsn, world, campaign, session)
+        audio_content = bytes(i % 251 for i in range(asset["size_bytes"]))
+        objects.put_stream(asset["object_key"], [audio_content], max_bytes=len(audio_content))
+        with world.db.transaction() as unit:
+            _, secret = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+            retired, stale = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+            assert world.sessions.revoke_screen(unit, campaign, retired.id, owner_id=world.owner)
+        live_screen, stale_screen = screen_cookie(secret), screen_cookie(stale)
+
+    audio = TableAudioMedia(world.db, objects)
+    monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.setitem(appmod.app.dependency_overrides, appmod.get_table_audio_media, lambda: audio)
+    registrations: set[str] = set()
+
+    with closing(_http(world, monkeypatch)) as client:
+        _fresh_table_http_budgets(monkeypatch)
+        owner, seated, waiting = (_account(user) for user in (world.owner, confirmed, awaiting))
+        eligible = (owner, seated, waiting)
+        contexts: dict[str, str] = {}
+        if session is not None:
+            assert live_screen is not None
+            for cookie in (*eligible, live_screen):
+                picture = client.get(f"/table/snapshot?campaign_id={campaign}", headers={"cookie": cookie})
+                assert picture.status_code == 200
+                contexts[cookie] = picture.headers["x-table-audio-context"]
+            if lifecycle == "ended":
+                with world.db.transaction() as unit:
+                    assert world.sessions.end(unit, campaign, session.id, owner_id=world.owner)
+            elif lifecycle == "expired":
+                now = datetime.now(UTC)
+                with connect(dsn) as conn:
+                    row = conn.execute(
+                        "UPDATE campaign.table_sessions SET started_at=%s, expires_at=%s WHERE id=%s RETURNING state",
+                        (now - timedelta(hours=2), now - timedelta(seconds=1), session.id),
+                    ).fetchone()
+                    assert row == ("live",)
+
+        def check_route(route: str) -> None:
+            _fresh_table_http_budgets(monkeypatch)
+
+            def fetch(cookie: str = "", *, absent: bool = False, as_principal: str | None = None):
+                headers = {"cookie": cookie}
+                if route == "range":
+                    target = unknown_handle if absent else handle
+                    return client.get(f"/table/assets/{target}", headers=headers | {"range": "bytes=5-12"})
+                target = unknown_campaign if absent else campaign
+                return client.post("/table/presence", params={"campaign_id": target}, headers=headers, json={
+                    "schema_version": 1, "action": "open", "page_id": str(uuid4()),
+                    "context": contexts.get(as_principal or cookie, contexts.get(owner, "a" * 64)),
+                })
+
+            def assert_open(reply) -> None:
+                assert reply.headers["cache-control"] == "no-store"
+                assert reply.headers["cross-origin-resource-policy"] == "same-origin"
+                if route == "range":
+                    assert reply.status_code == 206 and reply.content == audio_content[5:13]
+                    assert reply.headers["content-range"] == f"bytes 5-12/{len(audio_content)}"
+                else:
+                    assert reply.status_code == 200
+                    result = reply.json()
+                    assert set(result) == {"schema_version", "registration"} and result["schema_version"] == 1
+                    assert result["registration"] not in registrations
+                    registrations.add(result["registration"])
+
+            denied = fetch(_account(outsider), absent=True)
+            assert denied.status_code == 404 and denied.json() == {"detail": dict(INACTIVE_DETAIL)}
+            assert "content-range" not in denied.headers
+            no_cookie = fetch()
+            assert no_cookie.status_code == 401
+            _assert_same_refusal(fetch(absent=True), no_cookie)
+            for user in (offered, removed, foreign_seat, outsider, world.other_owner):
+                _assert_same_refusal(fetch(_account(user)), denied)
+            _assert_same_refusal(fetch(foreign_screen), denied)
+            _assert_same_refusal(fetch(f"{seated}; {foreign_screen}", as_principal=seated), denied)
+            _assert_same_refusal(fetch(stale_screen), no_cookie, clears_grant=True)
+
+            fallback = fetch(f"{seated}; {stale_screen}", as_principal=seated)
+            if lifecycle == "live":
+                assert live_screen is not None
+                for cookie in (*eligible, live_screen):
+                    assert_open(fetch(cookie))
+                assert_open(fetch(f"{seated}; {live_screen}", as_principal=live_screen))
+                if route == "presence":
+                    _assert_same_refusal(fetch(f"{seated}; {live_screen}", as_principal=seated), denied)
+                assert_open(fallback)
+                _assert_clears_screen(fallback)
+            else:
+                for cookie in eligible:
+                    _assert_same_refusal(fetch(cookie), denied)
+                _assert_same_refusal(fallback, denied, clears_grant=True)
+                if live_screen is not None:
+                    _assert_same_refusal(fetch(live_screen), no_cookie, clears_grant=True)
+                    stale_with_account = fetch(f"{seated}; {live_screen}", as_principal=seated)
+                    _assert_same_refusal(stale_with_account, denied, clears_grant=True)
+
+        check_route("range")
+        check_route("presence")
+
+    with connect(dsn) as conn:
+        durable = {key for (key,) in conn.execute("SELECT registration FROM campaign.audio_presence").fetchall()}
+    assert durable == registrations and len(durable) == (6 if lifecycle == "live" else 0)
