@@ -238,6 +238,7 @@ def test_ci_scope_skips_only_the_expected_pull_request_jobs():
         "ui-e2e": {"docs"},
         "retrieval-metrics": {"docs", "ui"},
         "contract-parity": {"docs"},
+        "release-image-security": {"docs"},
     }
     for name, excluded_scopes in excluded.items():
         assert re.search(r"^ {4}needs: changes$", jobs[name], re.M), name
@@ -465,6 +466,15 @@ def test_python_db_tests_gates_deploy():
     assert needs, "the deploy job must keep a one-line `needs:` list"
     assert "python-db-tests" in [name.strip() for name in needs.group(1).split(",")]
     assert "needs.python-db-tests.result == 'success'" in _deploy_gates()
+
+
+def test_release_image_security_gates_deploy():
+    jobs = _jobs()
+    release = jobs["release-image-security"]
+    assert "-f Dockerfile.cloud" in release and "tests/run_release_image_security.py --image" in release
+    needs = re.search(r"^ {4}needs: \[([^\]]*)\]", jobs["deploy"], re.M)
+    assert needs and "release-image-security" in [name.strip() for name in needs[1].split(",")]
+    assert "needs.release-image-security.result == 'success'" in _deploy_gates()
 
 
 def test_the_ffmpeg_cache_key_carries_the_runner_image():
