@@ -1,7 +1,4 @@
-/* ── ProfilePage (swe1.7) ─────────────────────────────────────────────────────
-   Centered profile card: avatar preview, name field, avatar-tone picker, role
-   toggle, and a note about the fields that await real accounts.
-   ─────────────────────────────────────────────────────────────────────────── */
+/* Signed-in Profile inputs and browser preferences. */
 
 .profile-page {
   min-height: 100dvh; /* LAYOUT-8 */
@@ -161,29 +158,10 @@
   margin: var(--aether-space-3) 0 0;
 }
 
-.profile-page__deferred {
-  padding: 16px;
-  border-radius: var(--aether-radius-card, 12px);
-  background: var(--md-sys-color-surface-container-low);
-  color: var(--md-sys-color-on-surface-variant);
-}
-
-.profile-page__deferred-title {
-  margin: 0 0 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--md-sys-color-on-surface);
-}
-
-.profile-page__deferred-list {
-  margin: 0 0 8px;
-  padding-left: 20px;
-  font-size: 14px;
-}
-
-.profile-page__deferred-note {
+.profile-page__local-note {
   margin: 0;
-  font-size: 13px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 14px;
 }
 
 .profile-page__back {

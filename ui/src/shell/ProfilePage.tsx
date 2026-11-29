@@ -1,12 +1,6 @@
 /**
- * ProfilePage — the current user's profile (swe1.7).
- *
- * Edits the locally-stubbed cosmetics: display name and avatar tone. The
- * player/DM role is shown for reference only — as of x5bz.2 it is
- * server-authoritative (fixed by the invite that created the account) and no
- * longer user-togglable here. Real accounts — username, email/password,
- * per-user server storage, and social fields — arrived with the pilot-auth
- * work (x5bz.2); remaining deferred fields are documented below.
+ * Signed-in Profile. The account supplies the role. The display name,
+ * avatar color, and response preferences are saved in the browser.
  */
 
 import * as React from 'react'
@@ -28,10 +22,6 @@ const TONE_OPTIONS: readonly { tone: AvatarTone; label: string }[] = [
   { tone: 'verdigris', label: 'Verdigris' },
   { tone: 'arcane', label: 'Arcane' },
 ]
-
-// Fields still not implemented even now that real accounts exist (x5bz.2
-// shipped email/password + invite-based signup — those are no longer deferred).
-const DEFERRED_FIELDS = ['Username', 'Status & game preferences']
 
 export function ProfilePage(): React.JSX.Element {
   const { user, setDisplayName, setAvatarTone } = useCurrentUser()
@@ -74,6 +64,7 @@ export function ProfilePage(): React.JSX.Element {
             ))}
           </div>
         </fieldset>
+        <p className="profile-page__local-note">Your display name and avatar are saved in this browser.</p>
 
         <div className="profile-page__role">
           <span id="profile-role-label">Dungeon Master</span>
@@ -90,18 +81,6 @@ export function ProfilePage(): React.JSX.Element {
 
         <GoogleOutcomeNotice scope="profile" />
         <ProfileGoogleSection />
-
-        <section className="profile-page__deferred" aria-label="Awaiting sign-in">
-          <h2 className="profile-page__deferred-title">Available once you have an account</h2>
-          <ul className="profile-page__deferred-list">
-            {DEFERRED_FIELDS.map((field) => (
-              <li key={field}>{field}</li>
-            ))}
-          </ul>
-          <p className="profile-page__deferred-note">
-            Your display name and avatar are stored locally in this browser for now.
-          </p>
-        </section>
 
         <Button
           variant="filled"
