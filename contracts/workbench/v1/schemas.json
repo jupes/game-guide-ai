@@ -20,6 +20,7 @@
     "DocumentDeleteRequest",
     "CampaignDeleteRequest",
     "EditRequest",
+    "EditRetryRequest",
     "EditInvocation",
     "LibraryQuery",
     "LibraryPage",

@@ -901,13 +901,19 @@ nothing and writes no row.
 | `POST /campaigns/{campaign_id}/documents/{document_id}/edits` | `200 EditInvocation` for a new attempt, a replay, or a retry |
 | `GET /campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}` | `200 EditInvocation` |
 | `POST /campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}/cancel` | `200 EditInvocation` |
+| `POST /campaigns/{campaign_id}/documents/{document_id}/edits/{invocation_id}/retry` | `200 EditInvocation` for the same saved invocation |
 
 The create body is limited to 294,912 bytes. The route checks origin, account,
 role, body and path agreement, and ownership before it checks the edit switch
 or document state. A refusal before admission creates no attempt. Once admitted,
 provider failures, conflicts, cancellation, and expiry appear on the invocation.
-Retries use the stored scope and instruction with the new base revision from the
-request. A working or final invocation replays without a new provider call.
+The retry route accepts `EditRetryRequest` with `schema_version`, the existing
+`conversation_id` and the last observed `attempt`. It reads the current
+document revision under the admission lock and reuses the stored scope and
+instruction. A stale attempt, an active attempt or an invocation that cannot
+be retried returns the current invocation without a new provider call.
+The create route continues to accept older clients' retries with a supplied
+base revision.
 If the proposed revision would exceed the owner's document storage limit,
 the attempt fails with `account_limit_reached` and the saved document keeps
 its previous revision.

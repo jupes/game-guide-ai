@@ -110,6 +110,15 @@ class EditTimeline(TimelineStore, EditTurnStore, Protocol):
 
 
 @dataclass(frozen=True)
+class RetryEdit:
+    campaign_id: str
+    conversation_id: str
+    document_id: str
+    invocation_id: str
+    attempt: int
+
+
+@dataclass(frozen=True)
 class EditStores:
     edits: DocumentEditStore
     campaigns: CampaignStore
@@ -288,7 +297,7 @@ def edit_model(session: SessionData) -> str | None:
 
 
 def _submit(
-    db: TransactionalDatabase, stores: EditStores, session: SessionData, request: EditRequest, *,
+    db: TransactionalDatabase, stores: EditStores, session: SessionData, request: EditRequest | RetryEdit, *,
     enabled: bool, clock: Clock, chat_turns_today: int | Callable[[UnitOfWork, datetime], int],
 ) -> EditAdmission | EditInvocation:
     owner, campaign, document, key = session.user_id, request.campaign_id, request.document_id, request.invocation_id
@@ -301,12 +310,16 @@ def _submit(
         if linked != campaign or stores.documents.get(unit, campaign, document) is None:
             raise NotFound()
         existing = stores.edits.get_for_update(unit, owner, campaign, key)
+        if existing is None and isinstance(request, RetryEdit):
+            raise NotFound()
         if existing is not None:
             if existing.document_id != document or existing.conversation_id != request.conversation_id:
                 raise NotFound()
             to_wire(existing)
             existing = _expire(unit, stores, existing, clock())
             stored_invocation = to_wire(existing)
+            if isinstance(request, RetryEdit) and existing.attempt != request.attempt:
+                return stored_invocation
             error = stored_invocation.error
             if error is None or not error.retryable or existing.attempt >= ATTEMPT_MAX:
                 return stored_invocation
@@ -321,11 +334,15 @@ def _submit(
         if record is None:
             raise NotFound()
         try:
-            scope = request.scope if existing is None else _scope(existing)
-            instruction = request.instruction if existing is None else _instruction(existing)
+            if existing is None and isinstance(request, EditRequest):
+                scope, instruction = request.scope, request.instruction
+            elif existing is not None:
+                scope, instruction = _scope(existing), _instruction(existing)
+            else:
+                raise NotFound()
         except ValidationError:
             raise Unreadable() from None
-        base = request.base_write_revision
+        base = record.write_revision if isinstance(request, RetryEdit) else request.base_write_revision
         target = _target(record, scope, instruction, base)
         now = clock()
         running = stores.edits.in_flight_for_document(unit, owner, campaign, document, now=now)
@@ -334,7 +351,7 @@ def _submit(
                           in_flight=running[:1], retryable=True)
         admit_attempt(unit, stores.load, owner, now=now, chat_turns_today=chat_turns_today)
         operation_id, deadline = uuid4().hex, now + timedelta(seconds=ATTEMPT_TTL_S)
-        if existing is None:
+        if isinstance(request, EditRequest) and existing is None:
             new = _new_edit(request, record, dict(target.data))
             working = EditInvocation(
                 schema_version=WIRE_VERSION, invocation_id=key, document_id=document,
@@ -349,7 +366,7 @@ def _submit(
                 )
             except (EntryNotStored, EditNotStored):
                 raise _AdmissionLost() from None
-        else:
+        elif existing is not None:
             try:
                 row = stores.edits.start_retry(
                     unit, owner_id=owner, campaign_id=campaign, invocation_id=key, attempt=existing.attempt,
@@ -358,13 +375,15 @@ def _submit(
             except EditNotStored:
                 raise _AdmissionLost() from None
             _rewrite(unit, stores, row)
+        else:
+            raise NotFound()
         if stores.documents.seal(unit, campaign, document, now=now) is None:
             raise NotFound()
         return EditAdmission(row, target, operation_id, alias)
 
 
 def submit(
-    db: TransactionalDatabase, stores: EditStores, session: SessionData, request: EditRequest, *,
+    db: TransactionalDatabase, stores: EditStores, session: SessionData, request: EditRequest | RetryEdit, *,
     enabled: bool, clock: Clock, chat_turns_today: int | Callable[[UnitOfWork, datetime], int],
 ) -> EditAdmission | EditInvocation:
     try:

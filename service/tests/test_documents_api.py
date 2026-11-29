@@ -1084,6 +1084,7 @@ def test_the_openapi_of_the_document_routes_names_no_owner() -> None:
         edits: {"post"},
         edits + "/{invocation_id}": {"get"},
         edits + "/{invocation_id}/cancel": {"post"},
+        edits + "/{invocation_id}/retry": {"post"},
     }
     text = json.dumps(paths)
     assert "owner_id" not in text and "password" not in text

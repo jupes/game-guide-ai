@@ -1,4 +1,4 @@
-"""The GM's create, read and cancel routes for AI document edits."""
+"""The GM's create, read, retry and cancel routes for AI document edits."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .campaigns_api import invalid, logged_outage, parse_body
 from .conversation_store import PostgresConversationStore
 from .db import CampaignAuthzMissing, TransactionalDatabase, UnitOfWork
 from .document_edit_store import DocumentEditStoreError, PostgresDocumentEditStore
-from .document_edits import UNAVAILABLE, EditAdmission, EditInvariantBroken, EditStores
+from .document_edits import UNAVAILABLE, EditAdmission, EditInvariantBroken, EditStores, RetryEdit
 from .document_store import PostgresDocumentStore
 from .models import ChatMode
 from .providers import ProviderClientFactory
@@ -27,7 +27,7 @@ from .timeline_store import PostgresTimelineStore, TimelineStoreError
 from .tool_invocations import Clock, NotFound, Refused, Unreadable
 from .usage_ledger import PostgresUsageLedgerStore, UsageLedgerStore, utc_midnight
 from .workbench_api import SessionDependency, body_reader, not_found, workbench_router
-from .workbench_contracts import EditInvocation, EditRequest, ErrorBody, ErrorCode, InvocationId
+from .workbench_contracts import EditInvocation, EditRequest, EditRetryRequest, ErrorBody, ErrorCode, InvocationId
 from .workbench_load import PostgresWorkbenchLoad
 
 EDIT_BODY_MAX_BYTES = 294_912
@@ -104,6 +104,31 @@ def _chat_turns(ledger: UsageLedgerStore, unit: UnitOfWork, now: datetime) -> in
     raise failure
 
 
+def _run_request(
+    request: Request, body: EditRequest | RetryEdit, user: SessionData, stores: EditStores, *,
+    enabled: bool, db: TransactionalDatabase | None, ledger: UsageLedgerStore, clock: Clock,
+    factory: ProviderClientFactory,
+) -> EditInvocation:
+    if db is None:
+        raise _unavailable()
+    admitted = _answered(lambda: document_edits.submit(
+        db, stores, user, body, enabled=enabled, clock=clock,
+        chat_turns_today=lambda unit, now: _chat_turns(ledger, unit, now),
+    ))
+    if not isinstance(admitted, EditAdmission):
+        return admitted
+    token = usage_capture.begin_operation(
+        mode=ChatMode.gm.value, billed_account_id=user.user_id, actor_kind=usage_capture.ACTOR_ACCOUNT,
+        campaign_id=body.campaign_id, request=request, operation=usage_capture.OPERATION_DOCUMENT_EDIT,
+        operation_id=admitted.operation_id,
+    )
+    try:
+        outcome = document_edits.execute_edit(db, stores, admitted, factory, clock)
+        return _answered(lambda: document_edits.complete(db, stores, admitted, outcome, clock=clock))
+    finally:
+        usage_capture.end_operation(token)
+
+
 def build_router(
     gm: SessionDependency, database: Callable[[], TransactionalDatabase | None],
 ) -> APIRouter:
@@ -145,22 +170,24 @@ def build_router(
         if db is None:
             raise _unavailable()
         _shape(campaign_id, document_id)
-        admitted = _answered(lambda: document_edits.submit(
-            db, stores, user, body, enabled=enabled, clock=clock,
-            chat_turns_today=lambda unit, now: _chat_turns(ledger, unit, now),
-        ))
-        if not isinstance(admitted, EditAdmission):
-            return admitted
-        token = usage_capture.begin_operation(
-            mode=ChatMode.gm.value, billed_account_id=user.user_id, actor_kind=usage_capture.ACTOR_ACCOUNT,
-            campaign_id=campaign_id, request=request, operation=usage_capture.OPERATION_DOCUMENT_EDIT,
-            operation_id=admitted.operation_id,
+        return _run_request(
+            request, body, user, stores, enabled=enabled, db=db, ledger=ledger, clock=clock, factory=factory,
         )
-        try:
-            outcome = document_edits.execute_edit(db, stores, admitted, factory, clock)
-            return _answered(lambda: document_edits.complete(db, stores, admitted, outcome, clock=clock))
-        finally:
-            usage_capture.end_operation(token)
+
+    @router.post(base + "/{invocation_id}/retry", response_model=EditInvocation)
+    def retry(
+        campaign_id: str, document_id: str, invocation_id: str, request: Request,
+        user: SessionData = Depends(gm), raw: bytes = Depends(read_edit_body),
+        stores: EditStores = Depends(get_edit_stores), enabled: bool = Depends(get_edit_settings),
+        db: TransactionalDatabase | None = Depends(database), ledger: UsageLedgerStore = Depends(get_edit_ledger),
+        clock: Clock = Depends(get_clock), factory: ProviderClientFactory = Depends(get_provider_factory),
+    ) -> EditInvocation:
+        body = parse_body(EditRetryRequest, raw)
+        _shape(campaign_id, document_id, invocation_id)
+        command = RetryEdit(campaign_id, body.conversation_id, document_id, invocation_id, body.attempt)
+        return _run_request(
+            request, command, user, stores, enabled=enabled, db=db, ledger=ledger, clock=clock, factory=factory,
+        )
 
     def answer(
         campaign_id: str, document_id: str, invocation_id: str, user: SessionData,

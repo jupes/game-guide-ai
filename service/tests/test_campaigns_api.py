@@ -837,6 +837,7 @@ def test_the_openapi_models_of_this_family_expose_no_secret(client: TestClient) 
     edits = {path: spec for path, spec in family.items() if path.startswith(base)}
     assert {path: set(spec) for path, spec in edits.items()} == {
         base: {"post"}, base + "/{invocation_id}": {"get"}, base + "/{invocation_id}/cancel": {"post"},
+        base + "/{invocation_id}/retry": {"post"},
     }
     for spec in edits.values():
         [operation] = spec.values()

@@ -1676,8 +1676,7 @@ def _require_action_on_a_selection(scope_kind: str, instruction: TextInstruction
 
 class EditRequest(_Contract):
     """Decisions CANVAS-21 to CANVAS-25. The same lifecycle and cap as a tool
-    (X-5). After a conflict, Try again re-sends the same ``invocation_id`` with a
-    fresh ``base_write_revision``; the body of a replay is otherwise ignored."""
+    (X-5). The create route also accepts legacy retries with a supplied base."""
 
     schema_version: SchemaVersion
     invocation_id: InvocationId
@@ -1692,6 +1691,14 @@ class EditRequest(_Contract):
     def _action_needs_a_selection(self) -> Self:
         _require_action_on_a_selection(self.scope.kind, self.instruction)
         return self
+
+
+class EditRetryRequest(_Contract):
+    """Retry a saved invocation using its stored scope and instruction."""
+
+    schema_version: SchemaVersion
+    conversation_id: OpaqueId
+    attempt: Annotated[WireInt, Field(ge=1, le=100)]
 
 
 class _EditResultBase(_Contract):
@@ -4172,6 +4179,7 @@ CONTRACT_SCHEMAS: dict[str, TypeAdapter[Any]] = {
     "DocumentDeleteRequest": TypeAdapter(DocumentDeleteRequest),
     "CampaignDeleteRequest": TypeAdapter(CampaignDeleteRequest),
     "EditRequest": TypeAdapter(EditRequest),
+    "EditRetryRequest": TypeAdapter(EditRetryRequest),
     "EditInvocation": TypeAdapter(EditInvocation),
     "LibraryQuery": TypeAdapter(LibraryQuery),
     "LibraryPage": TypeAdapter(LibraryPage),
