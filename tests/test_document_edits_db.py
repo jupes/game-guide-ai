@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -15,12 +16,15 @@ import openai
 import pytest
 from _pg import connect, needs_db, throwaway_database
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from test_tool_invocation_db import PATIENT, _someone_waits_on_a_lock
 
 import config
+import service.app as appmod
 from service import (
     document_edits,
+    document_edits_api,
     document_lifecycle_api,
     generate,
     migrations,
@@ -28,6 +32,7 @@ from service import (
     tool_invocations,
     tool_invocations_api,
 )
+from service.auth_store import PostgresAuthStore
 from service.campaign_store import PostgresCampaignStore
 from service.conversation_store import PostgresConversationStore
 from service.db import AdvisoryLock, Database, PgTransaction, PoolSettings
@@ -35,8 +40,10 @@ from service.document_edit_store import PostgresDocumentEditStore
 from service.document_editing import EditProposal
 from service.document_store import PostgresDocumentStore
 from service.providers import ProviderClientFactory
-from service.session import SessionData
+from service.session import SessionData, encode_session
 from service.timeline_store import PostgresTimelineStore
+from service.usage_ledger import PostgresUsageLedgerStore, UsageDay
+from service.workbench_api import NOT_FOUND_DETAIL
 from service.workbench_contracts import (
     Author,
     DocumentTypeId,
@@ -638,3 +645,143 @@ def test_selection_deleted_while_the_provider_call_is_in_flight_keeps_the_termin
     with selection.db.transaction() as unit:
         [entry] = selection.stores.timeline.entry_window(unit, request.conversation_id, before=None, limit=10)
         assert EditEntry.model_validate(entry.payload).invocation == result
+
+
+@pytest.mark.parametrize("state", ["working", "failed"])
+def test_signed_tool_and_edit_attempts_hide_foreign_receipts(
+    world: World, monkeypatch: pytest.MonkeyPatch, state: str,
+) -> None:
+    """T-2 through the mounted APIs with two signed GM accounts and durable attempts."""
+    with connect(world.dsn) as connection:
+        connection.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (world.user.user_id,))
+        other_id = connection.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('other@example.com', 'x', 'dm') RETURNING id"
+        ).fetchone()[0]
+    with world.db.transaction() as unit:
+        campaign = world.stores.campaigns.create(unit, owner_id=other_id, name="Distant Harbour", now=NOW).id
+        conversation = world.stores.conversations.create(
+            unit, owner_id=other_id, campaign_id=campaign, title=None, started_mode="gm",
+        ).id
+        document = world.stores.documents.create(
+            unit, campaign, doc_type=DocumentTypeId.NPC, type_version=1, author=Author.GM,
+            data={"name": "Iona", "wants": "A safe passage"}, now=NOW,
+        ).id
+    other = replace(
+        world, user=SessionData(other_id, "dm"),
+        request=world.request.model_copy(update={
+            "campaign_id": campaign, "conversation_id": conversation, "document_id": document,
+            "invocation_id": "inv_foreign_edit_000002",
+        }),
+    )
+    tool_stores = tool_invocations_api.get_invocation_stores()
+    executors = tool_invocations_api.get_tool_executors()
+    settings = tool_invocations.ToolSettings(frozenset({ToolId.NPC}))
+    secret = "signed-attempt-ownership-local-test"
+    clock = lambda: NOW  # noqa: E731 - the routes and fixtures use the same instant
+    blocked_execution = Mock(side_effect=AssertionError("a refused request reached provider work"))
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    overrides = {
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=world.db),
+        appmod.get_timeline_database: lambda: world.db,
+        appmod.get_usage_day: lambda: UsageDay(PostgresUsageLedgerStore(), world.db),
+        tool_invocations_api.get_tool_settings: lambda: settings,
+        tool_invocations_api.get_clock: lambda: clock,
+        document_edits_api.get_edit_settings: lambda: True,
+        document_edits_api.get_clock: lambda: clock,
+    }
+    for dependency, override in overrides.items():
+        monkeypatch.setitem(appmod.app.dependency_overrides, dependency, override)
+    monkeypatch.setattr(tool_invocations_api, "execute", blocked_execution)
+    monkeypatch.setattr(document_edits, "execute_edit", blocked_execution)
+
+    def canary(scope: World) -> str:
+        return f"Private fixture receipt {scope.user.user_id}"
+
+    def seed(scope: World) -> ToolInvocationRequest:
+        tool = ToolInvocationRequest(
+            schema_version=1, invocation_id=f"inv_foreign_tool_{scope.user.user_id:06d}",
+            tool_id=ToolId.NPC, brief=canary(scope),
+            campaign_id=scope.request.campaign_id, conversation_id=scope.request.conversation_id,
+        )
+        tool_attempt = tool_invocations.submit(
+            world.db, tool_stores, executors, settings, scope.user, tool, now=NOW, chat_turns_today=0,
+        )
+        edit_attempt = scope.submit()
+        assert isinstance(tool_attempt, tool_invocations.Admission)
+        assert isinstance(edit_attempt, document_edits.EditAdmission)
+        if state == "failed":
+            error = ErrorInfo(code=ErrorCode.PROVIDER_TIMEOUT, message=canary(scope), retryable=True)
+            context = tool_invocations.ExecutionContext(
+                tool_attempt, clock=clock, factory=ProviderClientFactory(client_builders={}), probe=lambda: None,
+            )
+            tool_invocations.complete(
+                world.db, tool_stores, executors[ToolId.NPC], tool_attempt, tool_invocations.Outcome(error=error),
+                context, now=NOW,
+            )
+            document_edits.complete(world.db, scope.stores, edit_attempt, error, clock=clock)
+        return tool
+
+    def route(scope: World, *, edit: bool) -> str:
+        request = scope.request
+        campaign_path = f"/campaigns/{request.campaign_id}"
+        return f"{campaign_path}/documents/{request.document_id}/edits" if edit else f"{campaign_path}/tool-invocations"
+
+    def attempt_history(scope: World, tool: ToolInvocationRequest):
+        with world.db.transaction() as unit:
+            owner = scope.user.user_id
+            campaign_id = scope.request.campaign_id
+            return (
+                tool_stores.invocations.attempts(unit, owner, campaign_id, tool.invocation_id),
+                scope.stores.edits.attempts(unit, owner, campaign_id, scope.request.invocation_id),
+            )
+
+    tools = {scope.user.user_id: seed(scope) for scope in (world, other)}
+    missing = "missing_attempt_000001"
+    with closing(TestClient(appmod.app, base_url="https://testserver")) as client:
+        def send(scope: World, method: str, path: str, body=None) -> httpx.Response:
+            token = encode_session(scope.user, secret)
+            return client.request(method, path, json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={token}", "Origin": "https://testserver",
+            })
+
+        def denied(foreign: httpx.Response, absent: httpx.Response, victim: World) -> None:
+            assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+            assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+            assert foreign.headers["Cache-Control"] == "no-store"
+            assert canary(victim) not in foreign.text + repr(foreign.headers.multi_items())
+
+        for caller, victim in ((world, other), (other, world)):
+            tool = tools[victim.user.user_id]
+            original_attempts = attempt_history(victim, tool)
+            for edit, key in ((False, tool.invocation_id), (True, victim.request.invocation_id)):
+                path = route(victim, edit=edit)
+                caller_path = route(caller, edit=edit)
+                owner_response = send(victim, "GET", f"{path}/{key}")
+                assert owner_response.status_code == 200
+                assert owner_response.json()["status"] == state
+                assert owner_response.json()["attempt"] == 1
+                if state == "failed":
+                    assert owner_response.json()["error"]["retryable"] is True
+                    assert canary(victim) in owner_response.text
+                for method, suffix in (("GET", ""), ("POST", "/cancel")):
+                    for base in (path, caller_path):
+                        denied(
+                            send(caller, method, f"{base}/{key}{suffix}"),
+                            send(caller, method, f"{base}/{missing}{suffix}"),
+                            victim,
+                        )
+                if edit:
+                    for base, scope in ((path, victim), (caller_path, caller)):
+                        retry = {"schema_version": 1, "conversation_id": scope.request.conversation_id, "attempt": 1}
+                        denied(send(caller, "POST", f"{base}/{key}/retry", retry),
+                               send(caller, "POST", f"{base}/{missing}/retry", retry), victim)
+                else:
+                    # Resubmitting the same tool ID is the retry path. Keep the same foreign campaign and thread.
+                    retry = tool.model_dump(mode="json")
+                    denied(send(caller, "POST", path, retry),
+                           send(caller, "POST", path, {**retry, "invocation_id": missing}), victim)
+                assert send(victim, "GET", f"{path}/{key}").content == owner_response.content
+            assert attempt_history(victim, tool) == original_attempts
+    blocked_execution.assert_not_called()
