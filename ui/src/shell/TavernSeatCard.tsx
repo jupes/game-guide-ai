@@ -21,6 +21,7 @@ import { Chip } from '../ds/Chip'
 import type { PlayerSeat } from '../gm/contracts'
 import { tableAddress } from '../table/address'
 import { SYSTEM_LABELS, tavernDate } from './tavernOrder'
+import '../ds/Button.css'
 import './TavernCampaignCard.css'
 import './TavernSeatCard.css'
 
@@ -76,8 +77,16 @@ export function TavernSeatCard({ seat, now, headingRef }: TavernSeatCardProps): 
         <Note icon="history">{`Last played ${tavernDate(seat.last_played_at, now)}`}</Note>
       )}
       {live && (
-        <a className="tavern-seat__join" href={tableAddress(seat.campaign_id)} aria-label={`Join table ${seat.campaign_name}`}>
-          Join table
+        <a
+          className="aether-btn tavern-seat__join"
+          data-variant="filled"
+          data-size="medium"
+          data-touch-target="true"
+          href={tableAddress(seat.campaign_id)}
+          aria-label={`Join table ${seat.campaign_name}`}
+        >
+          <span className="aether-btn__state" aria-hidden="true" />
+          <span className="aether-btn__label">Join table</span>
         </a>
       )}
     </Card>

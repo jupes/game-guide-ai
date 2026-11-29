@@ -34,17 +34,6 @@
 
 .tavern-seat__join {
   align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  min-block-size: 44px;
-  color: var(--md-sys-color-primary);
-  font-weight: 700;
-  overflow-wrap: anywhere;
-}
-
-.tavern-seat__join:focus-visible {
-  outline: 2px solid var(--md-sys-color-primary);
-  outline-offset: 3px;
 }
 
 .tavern-seat .tavern-card__name:focus-visible {
