@@ -499,9 +499,28 @@ def _chat(svc: RagService, mode: str) -> httpx.Response:
     return response
 
 
+@pytest.mark.parametrize(
+    ("minimum_s", "require_refusal"),
+    [
+        (TURN_CALL_MIN_S, False),
+        (TURN_S - DEADLINE_S + CLOCK_SLACK_S, True),
+    ],
+    ids=["normal", "spell-card-cannot-fit"],
+)
 def test_a_spell_turn_answers_within_its_budget_while_its_structuring_calls_trickle(
-    stalled: Callable[..., StalledProvider], turn: None,
+    stalled: Callable[..., StalledProvider], turn: None, monkeypatch: pytest.MonkeyPatch,
+    minimum_s: float, require_refusal: bool,
 ) -> None:
+    monkeypatch.setattr(provider_deadline, "TURN_CALL_MIN_S", minimum_s)
+    admits: list[bool] = []
+    turn_affords = provider_deadline.turn_affords
+
+    def record_admission(wait_s: float = 0.0) -> bool:
+        allowed = turn_affords(wait_s)
+        admits.append(allowed)
+        return allowed
+
+    monkeypatch.setattr(provider_deadline, "turn_affords", record_admission)
     provider = stalled(_JSON_HEADERS, drip_s=DRIP_S)
     first = _AnswersFirst(ProviderClientFactory().client_for(DEFAULT_ALIAS))
     factory = ProviderClientFactory(client_builders={DEFAULT_ALIAS: first})
@@ -511,11 +530,18 @@ def test_a_spell_turn_answers_within_its_budget_while_its_structuring_calls_tric
     body = response.json()
     assert body["answer"] == "Fire Bolt hurls a mote of fire."
     assert (body["suggestions"], body["spell_content"]) == (None, None)
-    # The suggestions got one whole attempt and one the turn's deadline cut
-    # short; the third and the spell card never started. Unbudgeted: 3 + 1 whole.
-    assert provider.hung_up_on(2)
-    assert provider.accepted == 2
     assert svc.elapsed < TURN_S + TURN_SLACK_S
+    # The answer and suggestions get one call each. The spell card can start
+    # only if there is still room after the suggestions time out. Even with
+    # the smaller minimum, scheduler delay can use up that room (fryp).
+    answer, suggestions, spell_card = admits
+    assert answer and suggestions
+    if require_refusal:
+        assert not spell_card
+    expected_requests = 1 + int(spell_card)
+    assert first.calls == 1 + expected_requests  # the first answer was local
+    assert provider.hung_up_on(expected_requests)
+    assert provider.accepted == expected_requests
 
 
 def test_a_turn_whose_answer_trickles_ends_at_its_budget_with_the_existing_timeout_502(
