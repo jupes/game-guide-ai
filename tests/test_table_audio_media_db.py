@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -15,13 +16,16 @@ from test_reveal_db import dsn as dsn
 from test_table_stream_reads_db import _ready_ambience
 
 import config
-from service import account_session, cue_playback, media_serving, ratelimit, table_api
+from service import account_session, asset_jobs, cue_playback, cues_api, media_serving, ratelimit, table_api
 from service import app as appmod
+from service.asset_store import AssetRecord, Measured, PostgresAssetStore
 from service.auth_store import PostgresAuthStore
+from service.campaign_deletion import delete_campaign
 from service.campaign_store import pg
 from service.campaigns_api import confirm_seat
 from service.db import Database, PoolSettings
-from service.media_objects import CHUNK_BYTES, InMemoryObjectStore, MediaSettings
+from service.jobs import JobRunner
+from service.media_objects import CHUNK_BYTES, FilesystemObjectStore, InMemoryObjectStore, MediaSettings
 from service.reveal_scope import ParticipantsAudience
 from service.reveals import StopDocument
 from service.session import SessionData, encode_session
@@ -31,22 +35,27 @@ from service.table_reads import TableReads
 from service.table_streams import TableStreams
 from service.tests.canary import Audience, CanarySet, CanaryWorld, LeakCapture
 from service.workbench_api import INACTIVE_DETAIL, install_workbench
-from service.workbench_contracts import CuePlayRequest, CueStopRequest, DocumentTypeId
+from service.workbench_contracts import CueCreateRequest, CueKind, CuePlayRequest, CueStopRequest, DocumentTypeId
 
 pytestmark = [needs_db, pytest.mark.real_auth]
 
 
 def _playing(dsn, world, campaign, session, *, loop=True):
     asset, cue = _ready_ambience(dsn, campaign, world.owner)
+    handle, start = _start_ambience(world.db, campaign, session.id, world.owner, cue, loop=loop)
+    return asset, cue, handle, start
+
+
+def _start_ambience(db, campaign, session_id, owner_id, cue, *, loop=True):
     start = datetime.now(UTC)
-    with world.db.transaction() as unit:
-        cue_playback.play(pg(unit), campaign, session.id, world.owner, CuePlayRequest(
+    with db.transaction() as unit:
+        cue_playback.play(pg(unit), campaign, session_id, owner_id, CuePlayRequest(
             schema_version=1, command_id=_command(), cue_id=cue, audio_epoch=0, loop=loop,
         ), start)
         handle = pg(unit).conn.execute(
-            "SELECT handle FROM campaign.audio_slots WHERE session_id = %s AND slot = 'ambience'", (session.id,),
+            "SELECT handle FROM campaign.audio_slots WHERE session_id = %s AND slot = 'ambience'", (session_id,),
         ).fetchone()[0]
-    return asset, cue, handle, start
+    return handle, start
 
 
 def _http(world, monkeypatch):
@@ -531,3 +540,103 @@ def test_signed_snapshot_and_stream_follow_the_same_table_grants(
     with closing(_http(world, monkeypatch)) as snapshot, _stream_client(dsn, world) as stream:
         check_route("snapshot", snapshot)
         check_route("stream", stream)
+
+
+def test_campaign_deletion_revokes_signed_audio_before_erasing_its_files(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, request: pytest.FixtureRequest,
+) -> None:
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    removed, retained = _campaign(world), _campaign(world, owner=world.other_owner)
+    removed_table = _session(world, removed)
+    retained_table = _session(world, retained, owner=world.other_owner)
+    removed_player, retained_player = world.players[:2]
+    _seat(world, removed, "confirmed", removed_player)
+    _seat(world, retained, "confirmed", retained_player)
+    served = _serve(world)
+    assets = PostgresAssetStore(served.jobs)
+    objects = FilesystemObjectStore(tmp_path)
+
+    def create_audio(campaign: str, session_id: str, owner: int, marker: bytes) -> tuple[AssetRecord, str, set[str]]:
+        payload = marker * 900
+        with world.db.transaction() as unit:
+            asset = assets.create(unit, campaign, owner_id=owner, kind="audio", media_type="audio/mpeg",
+                                  size_bytes=len(payload))
+        with world.db.transaction() as unit:
+            assets.start_processing(unit, campaign, asset.id, owner_id=owner)
+            assets.mark_ready(unit, campaign, asset.id, owner_id=owner,
+                              measured=Measured("audio/mpeg", len(payload), duration_ms=12000))
+            cue = cues_api.create(pg(unit), campaign, owner, CueCreateRequest(
+                schema_version=1, command_id=_command(), campaign_id=campaign,
+                asset_id=asset.id, title="Ambience", kind=CueKind.AMBIENCE,
+            ))
+        handle, _ = _start_ambience(world.db, campaign, session_id, owner, cue.cue_id)
+        original, temporary = asset.object_key, asset.tmp_key
+        objects.put_stream(original, [payload], max_bytes=len(payload))
+        derivatives = {original + "/waveform", original + "/preview"}
+        for key in derivatives | {temporary}:
+            objects.put_stream(key, [marker], max_bytes=1)
+        return asset, handle, derivatives | {original, temporary}
+
+    removed_audio, removed_handle, removed_keys = create_audio(removed, removed_table.id, world.owner, b"A")
+    _, retained_handle, retained_keys = create_audio(retained, retained_table.id, world.other_owner, b"B")
+    listing_cutoff = datetime.now(UTC) + timedelta(seconds=1)
+
+    def listed_keys() -> set[str]:
+        keys: set[str] = set()
+        for prefix in ("assets/", "tmp/"):
+            page = objects.list_objects(prefix, older_than=listing_cutoff, limit=16)
+            assert page.cursor is None
+            keys.update(page.keys)
+        return keys
+
+    _fresh_table_http_budgets(monkeypatch)
+    audio = TableAudioMedia(world.db, objects)
+    monkeypatch.setitem(appmod.app.dependency_overrides, appmod.get_table_audio_media, lambda: audio)
+    monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(
+        enabled=True, store="filesystem", media_dir=tmp_path,
+    ))
+
+    def delete() -> tuple[int, ...]:
+        return delete_campaign(
+            world.db, campaign_id=removed, owner_id=world.owner,
+            sessions=served.lifecycle, queue=served.jobs, now=datetime.now(UTC),
+        )
+
+    def read(client: TestClient, handle: str, player: int):
+        return client.get(f"/table/assets/{handle}", headers={"cookie": _account(player), "range": "bytes=0-7"})
+
+    with closing(_http(world, monkeypatch)) as client:
+        assert listed_keys() == removed_keys | retained_keys
+        first = read(client, removed_handle, removed_player)
+        assert (first.status_code, first.content, first.headers["cache-control"]) == (206, b"A" * 8, "no-store")
+        other = read(client, retained_handle, retained_player)
+        assert (other.status_code, other.content) == (206, b"B" * 8)
+
+        jobs = delete()
+        assert listed_keys() == removed_keys | retained_keys
+        refused = read(client, removed_handle, removed_player)
+        assert refused.status_code == 404 and refused.json() == {"detail": dict(INACTIVE_DETAIL)}
+        assert "content-range" not in refused.headers
+        other = read(client, retained_handle, retained_player)
+        assert (other.status_code, other.content) == (206, b"B" * 8)
+
+        with connect(dsn) as conn:
+            [(job_id,)] = conn.execute(
+                "SELECT id FROM app.jobs WHERE kind='asset.delete' AND payload->>'asset_id'=%s",
+                (removed_audio.id,),
+            ).fetchall()
+        assert job_id in jobs
+        runner = JobRunner(served.jobs)
+        asset_jobs.register_jobs(runner, db=world.db, queue=served.jobs, objects=objects)
+        result = runner.run_job(job_id)
+        assert (result.ran, result.failed) == (1, 0)
+        assert listed_keys() == retained_keys
+        after = read(client, removed_handle, removed_player)
+        assert (after.status_code, after.content) == (refused.status_code, refused.content)
+        other = read(client, retained_handle, retained_player)
+        assert (other.status_code, other.content) == (206, b"B" * 8)
+
+        assert delete() == ()
+        assert runner.run_job(job_id).ran == 0
+        assert listed_keys() == retained_keys
