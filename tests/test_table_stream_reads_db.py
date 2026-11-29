@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from uuid import uuid4
 
+import anyio
 import psycopg
 import pytest
 from _pg import connect, needs_db
@@ -1170,3 +1172,75 @@ def test_admitted_stream_frames_keep_each_document_inside_its_mask(
         for label in viewers
     }
     leak_capture.assert_clean(visible=allowed, must_see=allowed)
+
+
+@needs_db
+def test_last_table_disconnect_lets_a_running_postgres_read_finish_cancelling(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T-12: disconnect during a real read, then borrow from the same one-slot pool."""
+    caplog.set_level(logging.WARNING, logger="psycopg")
+    cancel_query = psycopg.AsyncConnection._try_cancel
+
+    async def scenario() -> None:
+        db = Database(dsn, PoolSettings(sync_max=0, async_max=1))
+        cancel_started = asyncio.Event()
+        allow_cancel = asyncio.Event()
+        cancel_completed = asyncio.Event()
+
+        async def controlled_cancel(connection, *, timeout):
+            if connection.info.parameter_status("application_name") != "game-guide-ai:async":
+                return await cancel_query(connection, timeout=timeout)
+            # Pause at the real driver's cancel handshake so a second cancellation
+            # from the disconnected request has a chance to interrupt it.
+            cancel_started.set()
+            await allow_cancel.wait()
+            await cancel_query(connection, timeout=timeout)
+            cancel_completed.set()
+
+        class Reading(TableStreamReads):
+            async def snapshots(self, watches, *, now):
+                async with db.async_connection() as connection:
+                    await connection.execute("SELECT pg_sleep(30)")
+                return [None] * len(watches)
+
+        monkeypatch.setattr(psycopg.AsyncConnection, "_try_cancel", controlled_cancel)
+        fanout = TableFanout(Reading(db), partial(listen_table_wakeups, dsn))
+        watch = TableStreamWatch("cmp_disconnect_test", "ses_disconnect_test", 1, account_id=1)
+        disconnect = anyio.CancelScope()
+
+        async def client() -> None:
+            with disconnect:
+                async with aclosing(fanout.stream(watch)) as frames:
+                    await anext(frames)
+
+        try:
+            async with asyncio.timeout(6), await psycopg.AsyncConnection.connect(dsn, autocommit=True) as monitor:
+                async with asyncio.TaskGroup() as tasks:
+                    stream = tasks.create_task(client())
+                    while True:
+                        cursor = await monitor.execute(
+                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                            "WHERE application_name = 'game-guide-ai:async' AND wait_event = 'PgSleep')"
+                        )
+                        if await cursor.fetchone() == (True,):
+                            break
+                        await asyncio.sleep(0.01)
+                    disconnect.cancel()
+                    try:
+                        await cancel_started.wait()
+                        await anyio.wait_all_tasks_blocked()
+                    finally:
+                        allow_cancel.set()
+                    await stream
+
+                assert fanout.stream_count == 0
+                async with db.async_connection() as connection:
+                    assert await (await connection.execute("SELECT 42")).fetchone() == (42,)
+                assert cancel_completed.is_set(), "the outer client cancellation interrupted the driver's cancel"
+        finally:
+            await fanout.close()
+            await db.aclose()
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+    assert not any("error ignored in rollback" in record.getMessage() for record in caplog.records)

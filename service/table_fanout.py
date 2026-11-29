@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
 
+import anyio
 import psycopg
 from psycopg import sql
 
@@ -269,9 +270,12 @@ class TableFanout:
 
     async def _stop_workers(self) -> None:
         workers, self._workers = self._workers, ()
-        for worker in workers:
-            worker.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
+        # A disconnected request is already cancelled. Cancel each worker once
+        # and let psycopg finish cancelling its query before returning the connection.
+        with anyio.CancelScope(shield=True):
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
     async def _refresh(self) -> None:
         loop = asyncio.get_running_loop()
