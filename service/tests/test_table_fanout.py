@@ -6,17 +6,18 @@ import asyncio
 import json
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from uuid import uuid4
 
 import psycopg
 import pytest
 
 from service import table_fanout, table_streams
-from service.metrics import MetricPoint
+from service.metrics import CategoricalMetricPoint, MetricPoint
 from service.table_admission import StreamLease
 from service.table_audio_projection import opening_audio, table_audio_frames
 from service.table_fanout import TableFanout, _Viewer
-from service.table_reads import TableStreamSignal, TableStreamWatch, _frames
+from service.table_reads import TableStreamReads, TableStreamSignal, TableStreamWatch, _frames
 from service.table_stream_events import SESSION_WAKEUP_CHANNEL
 from service.table_streams import TableStreams
 from service.workbench_contracts import AudioSlot, TableAudioEvent, TableSlot, TableSlotName
@@ -132,6 +133,64 @@ def test_polling_continues_without_a_listener_and_rechecks_each_stream() -> None
         assert received[2].startswith(b"event: ready")
         assert received[3].startswith(b"event: inactive")
         assert not fanout.listening and reads.calls == 2
+
+    asyncio.run(scenario())
+
+
+def test_listener_state_counts_outages_and_recovery_without_counting_idle_shutdown() -> None:
+    async def scenario() -> None:
+        attempts = 0
+        drop_live_connection = asyncio.Event()
+        first_listening = asyncio.Event()
+        recovered = asyncio.Event()
+        idle = asyncio.Event()
+        points: list[MetricPoint] = []
+
+        @asynccontextmanager
+        async def listen():
+            nonlocal attempts
+            attempts += 1
+            attempt = attempts
+            if attempt <= 2:
+                raise psycopg.OperationalError("synthetic connect failure")
+
+            async def notices():
+                if attempt == 3:
+                    await drop_live_connection.wait()
+                    raise psycopg.OperationalError("synthetic connection loss")
+                await idle.wait()
+                yield SESSION_WAKEUP_CHANNEL, WATCH.session_id
+
+            yield notices()
+
+        class Sink:
+            def record(self, point: MetricPoint) -> None:
+                points.append(point)
+                if len(points) == 2:
+                    first_listening.set()
+                if len(points) == 4:
+                    recovered.set()
+                raise RuntimeError("synthetic sink unavailable")
+
+        class Reads:
+            async def snapshots(self, watches, *, now):
+                return [_snapshot(1) for _ in watches]
+
+        fanout = TableFanout(cast(TableStreamReads, Reads()), listen, poll_s=0.01, metrics=Sink())
+        async with fanout.subscribe(lambda *_: None):
+            await asyncio.wait_for(first_listening.wait(), 3)
+            assert (fanout.listening, attempts) == (True, 3)
+            drop_live_connection.set()
+            await asyncio.wait_for(recovered.wait(), 3)
+            assert (fanout.listening, attempts) == (True, 4)
+
+        assert not fanout.listening
+        assert points == [
+            CategoricalMetricPoint(
+                name="service.workbench.stream_listener_state", kind="categorical", unit="category", value=state,
+            )
+            for state in ("unavailable", "listening", "unavailable", "listening")
+        ]
 
     asyncio.run(scenario())
 

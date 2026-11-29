@@ -15,6 +15,7 @@ import psycopg
 from psycopg import sql
 
 from .db import CONNECT_TIMEOUT_S
+from .metrics import MetricsSink, NoopMetricsSink, record_stream_listener_state
 from .table_audio_projection import ended, opening_audio
 from .table_reads import TABLE_STREAM_BATCH_MAX, WIRE_VERSION, TableStreamReads, TableStreamSignal, TableStreamWatch
 from .table_stream_events import CAMPAIGN_WAKEUP_CHANNEL, CREDENTIAL_WAKEUP_CHANNEL, SESSION_WAKEUP_CHANNEL
@@ -164,12 +165,14 @@ class TableFanout:
         poll_s: float = _POLL_S,
         heartbeat_s: float = _HEARTBEAT_S,
         lifetime_s: Callable[[], float] = lambda: random.uniform(240, 280),
+        metrics: MetricsSink = NoopMetricsSink(),
     ) -> None:
         self._reads = reads
         self._listen = listen
         self._poll_s = poll_s
         self._heartbeat_s = heartbeat_s
         self._lifetime_s = lifetime_s
+        self._metrics = metrics
         self._viewers: set[_Viewer] = set()
         self._wake_subscribers: dict[object, Callable[[str, str], None]] = {}
         self._dirty: set[_Viewer] = set()
@@ -309,11 +312,14 @@ class TableFanout:
                     viewer.terminal(_reconnect())
 
     async def _receive(self) -> None:
+        reported_unavailable = False
         while True:
             try:
                 async with self._listen() as notices:
                     self.listening = True
                     self._listener_ready.set()
+                    record_stream_listener_state(self._metrics, "listening")
+                    reported_unavailable = False
                     async for channel, payload in notices:
                         for callback in self._wake_subscribers.values():
                             callback(channel, payload)
@@ -334,4 +340,7 @@ class TableFanout:
                 self._listener_ready.set()
             finally:
                 self.listening = False
+            if not reported_unavailable:
+                record_stream_listener_state(self._metrics, "unavailable")
+                reported_unavailable = True
             await asyncio.sleep(self._poll_s)

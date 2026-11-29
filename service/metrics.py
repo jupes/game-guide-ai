@@ -50,6 +50,7 @@ _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
 _MEDIA_LABELS = frozenset({"media_audience", "media_kind"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
 StreamAction = Literal["table.opened", "table.reconnect", "gm.opened", "gm.reconnect"]
+StreamListenerState = Literal["listening", "unavailable"]
 AudioCommandAction = Literal["enable", "disable", "play", "stop"]
 _TABLE_TRANSITIONS = frozenset({
     "session.started", "session.ended", "session.expired", "session.rotated",
@@ -139,6 +140,12 @@ _CATALOG = {
         "labels": frozenset(),
         "required_labels": frozenset(),
         "categories": frozenset(get_args(StreamAction)),
+    },
+    "service.workbench.stream_listener_state": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": frozenset(),
+        "categories": frozenset(get_args(StreamListenerState)),
     },
     "service.workbench.audio_command": {
         "kind": "categorical",
@@ -353,6 +360,12 @@ def record_table_transition(sink: MetricsSink, action: AuditAction) -> None:
 def record_stream_action(sink: MetricsSink, action: StreamAction) -> None:
     record_safely(sink, CategoricalMetricPoint(
         name="service.workbench.stream_action", kind="categorical", unit="category", value=action,
+    ))
+
+
+def record_stream_listener_state(sink: MetricsSink, state: StreamListenerState) -> None:
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.stream_listener_state", kind="categorical", unit="category", value=state,
     ))
 
 

@@ -37,6 +37,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.workbench.document_version_action` | categorical | `fields_saved`, `field_conflict`, `version_restored`, `version_sealed` | GM document routes |
 | `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
 | `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
+| `service.workbench.stream_listener_state` | categorical | `listening`, `unavailable` | shared PostgreSQL wakeup listener |
 | `service.workbench.audio_command` | categorical | `play`, `stop`, `enable`, `disable` | GM table audio controls |
 | `service.workbench.media_egress_bytes` | numeric | `bytes` | GM asset and table audio responses |
 | `service.workbench.asset_processing_outcome` | categorical | `ready`, `unsupported_type`, `too_large`, `too_many_pixels`, `too_long`, `unreadable`, `timed_out`, `quota_exceeded` | media upload and stale-intent sweep |
@@ -93,6 +94,11 @@ point counts creation of the terminal reconnect frame. The Table inactive frame,
 and a client closing its stream produce no reconnect point. The GM protocol uses a reconnect frame
 to prompt a fresh authorized read when its stream closes. Browser receipt and recovery are separate
 from these server counts. Both audiences use bounded categories with an empty label set.
+
+A listener point records the initial outcome and each availability change while
+the PostgreSQL wakeup worker is active. Consecutive failed attempts contribute one
+`unavailable` point until recovery. Idle shutdown contributes zero points.
+Both table and GM streams share the point and it carries no labels.
 
 An audio command point counts one new committed GM command receipt. Replays and refusals produce
 no point. A new Play can preserve the currently looping ambience, and a new Stop can fence older
