@@ -767,10 +767,52 @@ def test_invalid_response_preferences_are_refused_without_spend_or_echo(
     assert run.response.status_code == 422
     assert not run.store.calls and not run.day.calls
     assert_no_spend(run)
+    assert not run.points("service.memory.preference_custom")
     assert CANARY not in run.response.text
     details = run.body["detail"]
     assert isinstance(details, list) and details
     assert all(error["loc"][:2] == ["body", "preferences"] for error in details)
+
+
+def test_response_preference_metrics_count_custom_settings_without_values(
+    post_chat: Callable[..., ChatRun],
+) -> None:
+    metric = "service.memory.preference_custom"
+    default = post_chat(mode="gm", rows=HIT, preferences={"tone": "default"})
+    assert default.response.status_code == 200 and not default.points(metric)
+    selection = {
+        "verbosity": "concise", "rules_citations": "citation_forward",
+        "stat_block_format": "expanded", "tone": "dramatic",
+    }
+    refused = post_chat(mode="rules", preferences=selection)
+    assert_refusal(refused, "rules")
+    assert len(refused.points("service.chat.gate.answerable")) == 1
+    points = [point.model_dump(mode="json", exclude_none=True) for point in refused.points(metric)]
+    assert points == [{
+        "name": metric,
+        "kind": "boolean",
+        "unit": "boolean",
+        "value": True,
+        "labels": {"mode": "rules", "preference_name": name},
+    } for name in selection]
+
+
+def test_a_failing_response_preference_metric_does_not_interrupt_chat(
+    post_chat: Callable[..., ChatRun], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    record = RecordingSink.record
+
+    def fail_on_preference(self: RecordingSink, point: MetricPoint) -> None:
+        if point.name == "service.memory.preference_custom":
+            raise RuntimeError(CANARY)
+        record(self, point)
+
+    monkeypatch.setattr(RecordingSink, "record", fail_on_preference)
+    run = post_chat(rows=HIT, preferences={"tone": "warm"})
+    assert run.response.status_code == 200
+    assert run.rows() == [("user", PROSE), ("assistant", FAKE_ANSWER)]
+    assert "metric recording failed (name=service.memory.preference_custom)" in caplog.text
+    assert CANARY not in caplog.text
 
 
 def test_openapi_describes_the_closed_chat_preferences_object() -> None:

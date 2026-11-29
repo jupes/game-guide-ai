@@ -1078,10 +1078,15 @@ Extend the existing strict allowlist, not a parallel telemetry system.
 | `service.memory.recent_turns` | numeric count | turns_bucket | Window utilization |
 | `service.memory.summary_age_turns` | numeric count | age_bucket | Staleness |
 | `service.memory.summary_refresh` | categorical | outcome, error_category | Worker reliability |
-| `service.memory.preference_custom` | boolean | preference_name, mode | Adoption without values/text |
+| `service.memory.preference_custom` | boolean | preference_name, mode | One true point per nondefault setting after the chat answer pipeline returns |
 | `service.memory.profile_enabled` | boolean | memory_kind | Explicit fact/memo adoption |
 | `service.memory.carry_forward` | categorical | outcome | Accepted/declined/unavailable |
 | `service.chat.followup_eval` | numeric score | memory_variant, model_alias | Offline quality gate |
+
+For each setting and mode, divide its true points by the corresponding count
+of `service.chat.gate.answerable` samples. Both counts include ordinary
+refusals that complete the answer pipeline. The adoption metric carries
+only the setting name and mode.
 
 Use bounded buckets such as `0`, `1-2`, `3-4`, `5+` rather than raw high-cardinality values.
 `call_purpose` extends b8o’s enum to `answer|suggestions|summary|style_memo`. Per-attempt provider,
