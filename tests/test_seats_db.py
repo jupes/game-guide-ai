@@ -1,10 +1,8 @@
 """Seats, offers and the campaign lock against a real PostgreSQL (bead 1kg.2.2).
 
-What no twin can prove: who waits for whom. Every test here runs two
-transactions on two connections, interleaves them explicitly — one holds a
-lock, the other is started, and the SERVER is asked (`pg_stat_activity`)
-whether it is really blocked before the first lets go — so nothing depends on
-timing. `wait_event_type = 'Lock'` covers advisory waits too.
+The concurrency tests interleave two connections and ask `pg_stat_activity`
+which transaction is blocked before the other lets go. The signed HTTP
+regression also checks seat privacy against durable account and offer rows.
 
 The shared behaviour, run in both worlds, is `tests/test_campaign_db.py`'s.
 
@@ -15,20 +13,28 @@ pinned by `service/tests/test_ci_workflow.py`). Without it every test skips.
 from __future__ import annotations
 
 import itertools
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 from _pg import connect, needs_db, throwaway_database
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
+import config
+from service import app as appmod
+from service import campaign_identity as ident
+from service import campaigns_api, seats_api
 from service import migrations as mig
-from service.audit_log import PostgresAuditLog
+from service.audit_log import AuditAction, PostgresAuditLog
+from service.auth_store import PostgresAuthStore
 from service.campaign_store import PostgresCampaignStore, SeatUnavailable
 from service.campaign_summary_store import PostgresCampaignSummaryStore
 from service.campaigns_api import (
@@ -50,6 +56,7 @@ from service.participant_store import PostgresParticipantStore
 from service.reconciliation import RECONCILE_KIND, handler, reconcile_slots
 from service.seat_offer_store import THROTTLE_LIMIT, PostgresSeatOfferStore
 from service.seats_api import accept_offer, decline_offer
+from service.session import SessionData, encode_session
 from service.table_session_store import PostgresTableSessionStore, no_slots
 
 pytestmark = needs_db
@@ -107,6 +114,117 @@ def _stores() -> CampaignStores:
         PostgresAuditLog(),
         PostgresCampaignSummaryStore(),
     )
+
+
+def test_signed_offers_hide_account_standing_and_keep_audit_rows_content_free(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T-24 at the installed HTTP routes, using signed sessions and PostgreSQL."""
+    caplog.set_level(logging.INFO)
+    held_address = "seat-holder-orchid@example.com"
+    unheld_address = "seat-unheld-indigo@example.com"
+    campaign_name = "Canary Lantern Court"
+    aliases = ("Canary Northern Seat", "Canary Southern Seat")
+    invitee = _account(dsn, held_address)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (owner,))
+        conn.execute("UPDATE campaign.campaigns SET name = %s WHERE id = %s", (campaign_name, CAMPAIGN))
+        assert conn.execute("SELECT 1 FROM auth.users WHERE email = %s", (unheld_address,)).fetchone() is None
+
+    db = _database(dsn)
+    request.addfinalizer(db.close)
+    secret = "local-signed-seat-offer-fixture-only"
+    app = appmod.app
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(app.dependency_overrides, appmod.require_session, raising=False)
+    monkeypatch.setitem(app.dependency_overrides, appmod.get_auth_store, lambda: PostgresAuthStore(db=db))
+    monkeypatch.setitem(app.dependency_overrides, appmod.get_timeline_database, lambda: db)
+    monkeypatch.setitem(app.dependency_overrides, campaigns_api.get_clock, lambda: NOW)
+    origin = "https://testserver"
+    gm_cookie = encode_session(SessionData(owner, "dm"), secret)
+    player_cookie = encode_session(SessionData(invitee, "player"), secret)
+    seat_path = f"/campaigns/{CAMPAIGN}/participants"
+
+    def shape(reply: httpx.Response) -> tuple[int, bytes, list[tuple[str, str]]]:
+        return reply.status_code, reply.content, sorted(reply.headers.multi_items())
+
+    with (
+        closing(TestClient(app, base_url=origin, headers={
+            "origin": origin, "cookie": f"{config.SESSION_COOKIE_NAME}={gm_cookie}",
+        })) as gm,
+        closing(TestClient(app, base_url=origin, headers={
+            "origin": origin, "cookie": f"{config.SESSION_COOKIE_NAME}={player_cookie}",
+        })) as player,
+    ):
+        seats = []
+        for alias in aliases:
+            added = gm.post(seat_path, json={"schema_version": 1, "alias": alias})
+            assert added.status_code == 201
+            seats.append(added.json()["participant_id"])
+
+        replies = []
+        for seat, address in zip(seats, (held_address, unheld_address), strict=True):
+            url = f"{seat_path}/{seat}/offer"
+            body = {"schema_version": 1, "email": address}
+            replies.extend((gm.post(url, json=body), gm.post(url, json=body)))
+        assert shape(replies[0])[:2] == (204, b"")
+        assert all(shape(reply) == shape(replies[0]) for reply in replies[1:])
+
+        listing = gm.get(seat_path)
+        assert listing.status_code == 200
+        rows = {row["participant_id"]: row for row in listing.json()["items"]}
+        offered, unheld = rows[seats[0]], rows[seats[1]]
+        assert (offered["alias"], offered["address"], offered["status"]) == (aliases[0], held_address, "offered")
+        assert (unheld["alias"], unheld["address"], unheld["status"]) == (aliases[1], unheld_address, "offered")
+        comparable = {"participant_id", "alias", "address"}
+        assert {k: v for k, v in offered.items() if k not in comparable} == {
+            k: v for k, v in unheld.items() if k not in comparable
+        }
+
+        with connect(dsn) as conn:
+            offer_ids = dict(conn.execute("SELECT participant_id, id FROM campaign.seat_offers").fetchall())
+        assert set(offer_ids) == set(seats)
+        held_offer = offer_ids[seats[0]]
+        offers = player.get("/seats/offers")
+        assert offers.status_code == 200 and offers.json()["items"] == []
+        accept_path = f"/seats/offers/{held_offer}/accept"
+        refused = player.post(accept_path)
+        absent_path = f"/seats/offers/{ident.new_id(ident.SEAT_OFFER)}/accept"
+        absent = player.post(absent_path)
+        assert refused.status_code == 404 and shape(refused) == shape(absent)
+
+        # Production verification is a separate seam. Give just this fixture
+        # account a verified address to drive the existing accept and confirm routes.
+        monkeypatch.setattr(seats_api, "verified_address", lambda user: user.email if user.id == invitee else None)
+        offers = player.get("/seats/offers")
+        assert offers.status_code == 200
+        [eligible] = offers.json()["items"]
+        assert (eligible["offer_id"], eligible["alias"], eligible["campaign_name"]) == (
+            held_offer, aliases[0], campaign_name,
+        )
+        wrong_address = player.post(f"/seats/offers/{offer_ids[seats[1]]}/accept")
+        assert wrong_address.status_code == 404 and shape(wrong_address) == shape(player.post(absent_path))
+        accepted = player.post(accept_path)
+        assert accepted.status_code == 200 and accepted.json()["confirmed"] is False
+        confirmed = gm.post(f"{seat_path}/{seats[0]}/confirm")
+        assert confirmed.status_code == 200 and confirmed.json()["status"] == "confirmed"
+
+    with connect(dsn) as conn:
+        audit = conn.execute(
+            "SELECT e.action, to_jsonb(e)::text FROM audit.events e ORDER BY id",
+        ).fetchall()
+    assert [action for action, _ in audit] == [
+        AuditAction.PARTICIPANT_ADDED,
+        AuditAction.PARTICIPANT_ADDED,
+        AuditAction.SEAT_OFFERED,
+        AuditAction.SEAT_OFFERED,
+        AuditAction.SEAT_ACCEPTED,
+        AuditAction.SEAT_CONFIRMED,
+    ]
+    observed = [raw for _, raw in audit] + [caplog.text, *(repr(record.args) for record in caplog.records)]
+    for private in (held_address, unheld_address, campaign_name, *aliases):
+        assert all(private.casefold() not in raw.casefold() for raw in observed), private
 
 
 def _someone_waits_on_a_lock(dsn: str, waiters: int = 1) -> bool:
