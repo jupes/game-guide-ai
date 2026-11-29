@@ -21,8 +21,7 @@ from itsdangerous import TimestampSigner
 from starlette.requests import Request
 
 import config
-from service import app as app_module
-from service import auth_api, google_oidc, ratelimit
+from service import account_session, auth_api, google_oidc, ratelimit
 from service.app import app, get_auth_store
 from service.auth_store import InMemoryAuthStore, User
 from service.hashing import HashingCapacityError, hash_password
@@ -363,8 +362,8 @@ def test_link_needs_the_accounts_password(store, client, monkeypatch):
     _password_account(store)
     _sign_in_password(client, "pw@example.com")
     calls: list[str] = []
-    real = app_module.verify_password
-    monkeypatch.setattr(app_module, "verify_password", lambda h, p: calls.append(p) or real(h, p))
+    real = account_session.verify_password
+    monkeypatch.setattr(account_session, "verify_password", lambda h, p: calls.append(p) or real(h, p))
 
     for form in ({"intent": "link"}, {"intent": "link", "password": ""}):
         response = _post_start(client, **form)
@@ -388,13 +387,13 @@ def test_link_needs_the_accounts_password(store, client, monkeypatch):
 def test_link_reauthentication_is_throttled_and_a_hashing_outage_is_unavailable(store, client, monkeypatch):
     _password_account(store)
     _sign_in_password(client, "pw@example.com")
-    real = app_module.verify_password
+    real = account_session.verify_password
     monkeypatch.setattr(
-        app_module, "verify_password", lambda h, p: (_ for _ in ()).throw(HashingCapacityError("busy")),
+        account_session, "verify_password", lambda h, p: (_ for _ in ()).throw(HashingCapacityError("busy")),
     )
     busy = _post_start(client, intent="link", password=PASSWORD)
     assert _location(busy) == "/profile?google=unavailable" and not _set_cookies(busy)
-    monkeypatch.setattr(app_module, "verify_password", real)
+    monkeypatch.setattr(account_session, "verify_password", real)
     with pytest.raises(ratelimit.RateLimited):
         for _ in range(config.AUTH_RATE_LIMIT_PER_ACCOUNT):
             ratelimit.account_limiter.check("pw@example.com")
@@ -943,7 +942,7 @@ def test_a_google_only_account_cannot_pass_the_sec40_reauthentication(store):
         "state": {"auth_user": user}, "query_string": b"",
     })
     with pytest.raises(Exception) as caught:
-        app_module.reauthenticate(request, store, "any password at all")
+        account_session.reauthenticate(request, store, "any password at all")
     assert getattr(caught.value, "status_code", None) == 403
 
 

@@ -519,8 +519,8 @@ _CALLED_ONLY_IN: Final = {
     "PolicyFacts": {"service/policy_facts.py", "service/policy.py"},
     "DocumentFacts": {"service/policy_facts.py", "service/policy.py"},
     **{name: {"service/policy.py"} for name in _SEALED_PRINCIPALS},
-    "decode_session": {"service/app.py"},
-    "SessionData": {"service/session.py", "service/app.py"},
+    "decode_session": {"service/account_session.py"},
+    "SessionData": {"service/session.py", "service/account_session.py"},
     "LiveScreen": {"service/table_session_store.py"},
     "Principal": {"service/table_api.py"},
 }

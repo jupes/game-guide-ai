@@ -28,8 +28,8 @@ from fastapi.testclient import TestClient
 from httpx import Response
 
 import config
+from service import account_session, campaigns_api
 from service import app as appmod
-from service import campaigns_api
 from service.app import app, get_auth_store, get_timeline_database, require_session
 from service.audit_log import InMemoryAuditLog
 from service.auth_store import InMemoryAuthStore, User
@@ -650,7 +650,7 @@ def test_the_auth_throttle_and_a_hashing_outage_answer_in_the_workbench_envelope
     def throttle(request: object, account: str) -> None:
         raise RateLimited(42)
 
-    monkeypatch.setattr(appmod, "check_auth_attempt", throttle)
+    monkeypatch.setattr(account_session, "check_auth_attempt", throttle)
     throttled = _remove(client, campaign, seat)
     body = ErrorBody.model_validate(throttled.json())
     assert throttled.status_code == 429 and body.detail.code.value == "throttled_user"
@@ -660,7 +660,7 @@ def test_the_auth_throttle_and_a_hashing_outage_answer_in_the_workbench_envelope
     def busy(stored: str, password: str) -> bool:
         raise HashingCapacityError("busy")
 
-    monkeypatch.setattr(appmod, "verify_password", busy)
+    monkeypatch.setattr(account_session, "verify_password", busy)
     shed = _remove(client, campaign, seat)
     assert shed.status_code == 503 and shed.json()["detail"]["code"] == "backend_unavailable"
     monkeypatch.undo()

@@ -38,8 +38,7 @@ from httpx import Response
 from pydantic import ValidationError
 
 import config
-from service import app as appmod
-from service import document_edits, document_lifecycle_api, documents_api
+from service import account_session, document_edits, document_lifecycle_api, documents_api
 from service.app import app, get_auth_store, get_timeline_database, require_session
 from service.audit_log import AuditEvent, InMemoryAuditLog
 from service.auth_store import InMemoryAuthStore, User
@@ -1842,7 +1841,7 @@ def test_the_password_check_answers_the_throttle_and_a_hashing_outage_in_the_env
     def throttle(request: object, account: str) -> None:
         raise RateLimited(42)
 
-    monkeypatch.setattr(appmod, "check_auth_attempt", throttle)
+    monkeypatch.setattr(account_session, "check_auth_attempt", throttle)
     throttled = _delete(client, campaign, document)
     body = ErrorBody.model_validate(throttled.json())
     assert throttled.status_code == 429 and body.detail.code.value == "throttled_user" and body.detail.retryable
@@ -1853,7 +1852,7 @@ def test_the_password_check_answers_the_throttle_and_a_hashing_outage_in_the_env
     def busy(stored: str, password: str) -> bool:
         raise HashingCapacityError("busy")
 
-    monkeypatch.setattr(appmod, "verify_password", busy)
+    monkeypatch.setattr(account_session, "verify_password", busy)
     shed = _delete(client, campaign, document)
     assert (shed.status_code, shed.json()["detail"]["code"]) == (503, "backend_unavailable")
     monkeypatch.undo()
@@ -1929,7 +1928,7 @@ def test_every_lifecycle_route_answers_the_one_404_for_whatever_is_not_the_calle
     what provokes the owner's `409 document_not_archived` — and then archived.
     The attempt budget is the password tests'; this matrix sends more deletes
     than one window allows, so it is set aside here."""
-    monkeypatch.setattr(appmod, "check_auth_attempt", lambda request, account: None)
+    monkeypatch.setattr(account_session, "check_auth_attempt", lambda request, account: None)
     mine, second, theirs = world.campaign(), world.campaign(name="Second"), world.campaign(GM_B)
     elsewhere, foreign = world.document(second), world.document(theirs)
     reference = _shape(client.get(_doc(mine, MISSING_DOC)))

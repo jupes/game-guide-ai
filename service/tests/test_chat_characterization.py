@@ -73,7 +73,7 @@ import ingestion.rerank as rerank_module
 import ingestion.retrieval as retrieval
 import service.app as service_app
 import service.generate as generate_module
-from service import chat_api, service_runtime
+from service import account_session, chat_api, service_runtime
 from service.app import app, require_session
 from service.history import InMemoryMessageStore, StoredAttachment
 from service.metrics import MetricPoint
@@ -1233,8 +1233,8 @@ def _arrange_gate(
         kwargs.update(session=None, auth=auth)
         return Gate(401, {"detail": "authentication required"}, budget=0), kwargs
     if case == "session_backend_down":
-        assert len(_SESSION_SECRET) >= service_app.MIN_SESSION_SECRET_LENGTH
-        assert _SESSION_SECRET.lower() not in service_app._PLACEHOLDER_SESSION_SECRETS
+        assert len(_SESSION_SECRET) >= account_session.MIN_SESSION_SECRET_LENGTH
+        assert _SESSION_SECRET.lower() not in account_session._PLACEHOLDER_SESSION_SECRETS
         monkeypatch.setattr(config, "SESSION_SECRET", _SESSION_SECRET)
         auth = FakeAuthStore(db_down("account lookup"))
         token = encode_session(SessionData(user_id=1, role="dm"), _SESSION_SECRET)

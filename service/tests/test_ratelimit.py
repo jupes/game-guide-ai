@@ -207,7 +207,7 @@ def test_a_throttled_response_is_marked_as_ours(store) -> None:
     code alone cannot prove OUR limiter fired — and the deployed verifier would
     otherwise certify a broken proxy config on a platform hiccup. Every throttle
     response carries the marker; nothing else does."""
-    from service.app import AUTH_THROTTLE_HEADER
+    from service.account_session import AUTH_THROTTLE_HEADER
 
     client = TestClient(app)
     ordinary = _login(client)
