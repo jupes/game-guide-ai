@@ -19,10 +19,16 @@ here: a page cannot fail a build.
 | Wire → design-system adapters | `ui/src/gm/adapters.ts` |
 | The two suites that read the same fixtures | `service/tests/test_workbench_contracts.py`, `ui/src/gm/contracts.test.ts` |
 | The differential fuzz, and the CI job that runs it | `contracts/workbench/tools/differential_fuzz.py` (+ `.ts`), job `contract-parity` |
+| Named integer limits shared by both validators | `numeric_bounds`, `field_bounds`, and `contract_version` in `contracts/workbench/v1/registry.json` |
 
 `schemas.json` lists every schema name. Each suite fails if it lacks one, if a
 schema has no fixture file, or if a fixture has no valid or no invalid example.
 So neither language can quietly fall behind the other.
+
+The parity job discovers the public integer constants in both contract modules
+and requires the same names and values in the shared registry. When a named
+limit changes, update all three definitions together. Boundary examples show
+what each validator accepts for a particular schema.
 
 `registry.json` is the **canonical registry** (`1kg.3.1`): the ten tools with
 their commands, aliases, labels, icons, blurbs, working labels, result kinds,

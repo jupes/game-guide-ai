@@ -5,7 +5,8 @@
  *
  *   bun run differential_fuzz.ts <repo root> <cases.json> [--verbose]     (from ui/)
  *
- * Exit status 1 when either property fails:
+ * Check named numeric bounds against the shared registry, then compare the
+ * validators. Exit status 1 when a check fails:
  *   1. the two validators agree about the contract's own shapes (disagreements
  *      inside the reused /chat models are counted, and listed with --verbose);
  *   2. the client can read everything the server emits.
@@ -40,6 +41,30 @@ const cases = JSON.parse(readFileSync(casesFile, 'utf-8')) as Case[]
 const contracts = (await import(join(root, 'ui', 'src', 'gm', 'contracts.ts'))) as {
   CONTRACT_SCHEMAS: Record<string, SafeParser>
 }
+
+const registry = JSON.parse(readFileSync(join(root, 'contracts', 'workbench', 'v1', 'registry.json'), 'utf-8')) as {
+  contract_version: number
+  field_bounds: Record<string, number>
+  numeric_bounds: Record<string, number>
+}
+const expectedBounds = new Map([
+  ['CONTRACT_VERSION', registry.contract_version] as const,
+  ...Object.entries(registry.field_bounds).map(([name, value]) => [name.toUpperCase(), value] as const),
+  ...Object.entries(registry.numeric_bounds),
+])
+const exportedBounds = new Map(Object.entries(contracts).filter(
+  ([name, value]) => /^[A-Z][A-Z0-9_]*$/.test(name) && typeof value === 'number' && Number.isInteger(value),
+))
+const boundNames = [...new Set([...expectedBounds.keys(), ...exportedBounds.keys()])].sort()
+const drift = boundNames.filter((name) => exportedBounds.get(name) !== expectedBounds.get(name))
+if (drift.length > 0) {
+  console.error('Named Workbench numeric bounds differ:')
+  for (const name of drift) {
+    console.error(`${name}: TypeScript ${exportedBounds.get(name)}, registry ${expectedBounds.get(name)}`)
+  }
+  process.exit(1)
+}
+console.log(`${exportedBounds.size} named numeric bounds match the JSON registry in TypeScript`)
 
 /** Paths INSIDE the service/models.py shapes the contract reuses as they are:
  * lax by an older contract's design, and normalised when emitted. The container
