@@ -65,7 +65,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -109,6 +109,7 @@ from .document_wire import (
     writable,
 )
 from .image_attachments import handout_name, hold_image_thread, ready_image
+from .metrics import MetricsSink, NoopMetricsSink, record_document_version_action
 from .player_document_export import (
     CurrentCopyChanged,
     InvalidCopyMask,
@@ -153,6 +154,7 @@ from .workbench_contracts import (
 )
 
 log = logging.getLogger(__name__)
+_NO_METRICS = NoopMetricsSink()
 
 #: Fixed sentences. A refusal never interpolates anything it was sent (X-7).
 UNAVAILABLE_MESSAGE = "Documents are briefly unavailable. Try again."
@@ -593,6 +595,7 @@ def patch_document(
     owner_id: int,
     request: FieldPatchRequest,
     now: datetime,
+    metrics: MetricsSink = _NO_METRICS,
 ) -> Document:
     """CANVAS-10's autosave, under the document's row lock from `hold` on.
 
@@ -611,29 +614,36 @@ def patch_document(
     never is.
     """
 
-    def work() -> Document:
-        with db.transaction() as unit:
-            _owned(stores, unit, campaign_id, owner_id)
-            unit.lock(AdvisoryLock.ACCOUNT_STORAGE, str(owner_id))
-            record = stores.documents.hold(unit, campaign_id, document_id)
-            if record is None:
-                not_found()
-            if record.type != request.type.value:
-                raise _invalid("type")
-            if request.base_write_revision > record.write_revision:
-                raise _invalid("base_write_revision")
-            changes = effective_fields(writable(record), request.fields)
-            if not changes:
-                return to_document(record)
-            _check_portrait(stores, unit, campaign_id, owner_id, changes)
-            written = stores.documents.write_fields(
-                unit, campaign_id, document_id, fields=changes, author=Author.GM,
-                base_write_revision=request.base_write_revision, now=now,
-                quota=ByteQuota(owner_id, config.WORKBENCH_DOCUMENT_BYTES_PER_ACCOUNT_MAX),
-            )
-            return to_document(written)
+    def work() -> tuple[Document, bool]:
+        try:
+            with db.transaction() as unit:
+                _owned(stores, unit, campaign_id, owner_id)
+                unit.lock(AdvisoryLock.ACCOUNT_STORAGE, str(owner_id))
+                record = stores.documents.hold(unit, campaign_id, document_id)
+                if record is None:
+                    not_found()
+                if record.type != request.type.value:
+                    raise _invalid("type")
+                if request.base_write_revision > record.write_revision:
+                    raise _invalid("base_write_revision")
+                changes = effective_fields(writable(record), request.fields)
+                if not changes:
+                    return to_document(record), False
+                _check_portrait(stores, unit, campaign_id, owner_id, changes)
+                written = stores.documents.write_fields(
+                    unit, campaign_id, document_id, fields=changes, author=Author.GM,
+                    base_write_revision=request.base_write_revision, now=now,
+                    quota=ByteQuota(owner_id, config.WORKBENCH_DOCUMENT_BYTES_PER_ACCOUNT_MAX),
+                )
+                return to_document(written), True
+        except FieldConflict:
+            record_document_version_action(metrics, request.type, "field_conflict")
+            raise
 
-    return _guarded(work)
+    document, changed = _guarded(work)
+    if changed:
+        record_document_version_action(metrics, document.type, "fields_saved")
+    return document
 
 
 def read_history(
@@ -688,6 +698,7 @@ def restore_document(
     owner_id: int,
     version_number: int,
     now: datetime,
+    metrics: MetricsSink = _NO_METRICS,
 ) -> Document:
     """CANVAS-26: additive, and a no-op when the document already equals the
     chosen version. A stored document this build cannot write over is refused
@@ -698,7 +709,7 @@ def restore_document(
     account's stored bytes past its cap (agent-forge-harness-531x) — the
     equal-content no-op above never is."""
 
-    def work() -> Document:
+    def work() -> tuple[Document, bool]:
         with db.transaction() as unit:
             _owned(stores, unit, campaign_id, owner_id)
             unit.lock(AdvisoryLock.ACCOUNT_STORAGE, str(owner_id))
@@ -712,28 +723,34 @@ def restore_document(
             )
             if restored.data.get("portrait") != record.data.get("portrait"):
                 _check_portrait(stores, unit, campaign_id, owner_id, restored.data)
-            return to_document(restored)
+            return to_document(restored), restored.write_revision != record.write_revision
 
-    return _guarded(work, missing="version_number", invalid_content_is_unsupported=True)
+    document, changed = _guarded(work, missing="version_number", invalid_content_is_unsupported=True)
+    if changed:
+        record_document_version_action(metrics, document.type, "version_restored")
+    return document
 
 
 def seal_document(
     db: TransactionalDatabase, stores: DocumentStores, *, campaign_id: str, document_id: str, owner_id: int,
-    now: datetime,
+    now: datetime, metrics: MetricsSink = _NO_METRICS,
 ) -> Document:
     """CANVAS-34's route events — closing or switching the canvas, opening the
     reveal sheet or an export — seal the open version. Idempotent: a document
     with none is answered as it is."""
 
-    def work() -> Document:
+    def work() -> tuple[Document, bool]:
         with db.transaction() as unit:
             _owned(stores, unit, campaign_id, owner_id)
-            sealed = stores.documents.seal(unit, campaign_id, document_id, now=now)
+            sealed, changed = stores.documents.seal_with_outcome(unit, campaign_id, document_id, now=now)
             if sealed is None:
                 not_found()
-            return to_document(sealed)
+            return to_document(sealed), changed
 
-    return _guarded(work)
+    document, changed = _guarded(work)
+    if changed:
+        record_document_version_action(metrics, document.type, "version_sealed")
+    return document
 
 
 # ── The router ───────────────────────────────────────────────────────────────
@@ -742,6 +759,7 @@ def seal_document(
 def build_router(
     gm: SessionDependency, database: Callable[[], TransactionalDatabase | None],
     *, media_enabled: Callable[[], bool] = lambda: False,
+    metrics_sink: Callable[..., MetricsSink | Awaitable[MetricsSink]] = NoopMetricsSink,
 ) -> APIRouter:
     """The document routes on a `workbench_router`, given the app's GM gate and
     its database getter."""
@@ -896,12 +914,13 @@ def build_router(
         stores: DocumentStores = Depends(get_document_stores),
         db: TransactionalDatabase | None = Depends(database),
         now: datetime = Depends(get_clock),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> Document:
         request = _parse(FieldPatchRequest, raw)
         live_db = _database(db)
         _shaped(campaign_id, document_id)
         return patch_document(live_db, stores, campaign_id=campaign_id, document_id=document_id,
-                              owner_id=user.user_id, request=request, now=now)
+                              owner_id=user.user_id, request=request, now=now, metrics=metrics)
 
     @router.get("/campaigns/{campaign_id}/documents/{document_id}/versions", response_model=DocumentHistoryPage)
     def history(
@@ -957,12 +976,13 @@ def build_router(
         stores: DocumentStores = Depends(get_document_stores),
         db: TransactionalDatabase | None = Depends(database),
         now: datetime = Depends(get_clock),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> Document:
         request = _parse(RestoreRequest, raw)
         live_db = _database(db)
         _shaped(campaign_id, document_id)
         return restore_document(live_db, stores, campaign_id=campaign_id, document_id=document_id,
-                                owner_id=user.user_id, version_number=request.version_number, now=now)
+                                owner_id=user.user_id, version_number=request.version_number, now=now, metrics=metrics)
 
     @router.post("/campaigns/{campaign_id}/documents/{document_id}/seal", response_model=Document)
     def seal(
@@ -972,11 +992,12 @@ def build_router(
         stores: DocumentStores = Depends(get_document_stores),
         db: TransactionalDatabase | None = Depends(database),
         now: datetime = Depends(get_clock),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> Document:
         """No body: one sent is not read."""
         live_db = _database(db)
         _shaped(campaign_id, document_id)
         return seal_document(live_db, stores, campaign_id=campaign_id, document_id=document_id,
-                             owner_id=user.user_id, now=now)
+                             owner_id=user.user_id, now=now, metrics=metrics)
 
     return router

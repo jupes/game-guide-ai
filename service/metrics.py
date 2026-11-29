@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, get_args
 
 from pydantic import (
     BaseModel,
@@ -38,6 +38,8 @@ _UI_LABELS = frozenset(
     {"environment", "release", "route_template", "browser_family"}
 )
 _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
+_DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
+DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
 
 _CATALOG = {
     "service.chat.duration_ms": {
@@ -98,9 +100,16 @@ _CATALOG = {
     "ui.workbench.document_export_requested": {
         "kind": "categorical",
         "unit": "category",
-        "labels": frozenset({"document_type"}),
-        "required_labels": frozenset({"document_type"}),
+        "labels": _DOCUMENT_TYPE_LABEL,
+        "required_labels": _DOCUMENT_TYPE_LABEL,
         "categories": frozenset({"gm_markdown", "gm_json", "player_markdown", "gm_print", "player_print"}),
+    },
+    "service.workbench.document_version_action": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": _DOCUMENT_TYPE_LABEL,
+        "required_labels": _DOCUMENT_TYPE_LABEL,
+        "categories": frozenset(get_args(DocumentVersionAction)),
     },
 }
 
@@ -276,3 +285,12 @@ def record_safely(sink: MetricsSink, point: MetricPoint) -> None:
         sink.record(point)
     except Exception:
         log.warning("metric recording failed (name=%s)", point.name)
+
+
+def record_document_version_action(
+    sink: MetricsSink, document_type: DocumentTypeId, action: DocumentVersionAction,
+) -> None:
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.document_version_action", kind="categorical", unit="category",
+        value=action, labels=MetricLabels(document_type=document_type),
+    ))

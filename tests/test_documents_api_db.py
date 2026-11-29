@@ -38,7 +38,7 @@ from service.asset_store import Measured, PostgresAssetStore
 from service.audit_log import PostgresAuditLog
 from service.campaign_store import InMemoryCampaignStore, PostgresCampaignStore
 from service.conversation_store import PostgresConversationStore
-from service.db import AdvisoryLock, CampaignLockSettings, Database, InMemoryDatabase, PoolSettings
+from service.db import AdvisoryLock, CampaignLockSettings, Database, InMemoryDatabase, PoolSettings, UnitOfWork
 from service.document_edit_store import PostgresDocumentEditStore
 from service.document_lifecycle_api import (
     NOT_APPLIED_MESSAGE,
@@ -70,6 +70,7 @@ from service.documents_api import (
 )
 from service.image_attachments import attach_image
 from service.jobs import PostgresJobQueue
+from service.metrics import MetricPoint
 from service.table_session_store import PostgresTableSessionStore, TableSession, no_slots
 from service.timeline_store import PostgresTimelineStore, new_entry_id
 from service.workbench_api import NOT_FOUND_DETAIL
@@ -140,6 +141,50 @@ def _patch(db: Any, stores: DocumentStores, owner: int, document: str, base: int
         "schema_version": 1, "type": "npc", "type_version": 1, "base_write_revision": base, "fields": fields})
     return patch_document(db, stores, campaign_id=CAMPAIGN, document_id=document, owner_id=owner,
                           request=request, now=now)
+
+
+def test_document_version_metrics_count_one_concurrent_seal_and_exclude_a_rolled_back_write(
+    dsn: str, owner: int,
+) -> None:
+    db, stores = _database(dsn), _stores()
+    document = _create(db, stores, owner)
+    points: list[MetricPoint] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+
+    class RefusingCommit:
+        @contextmanager
+        def transaction(self) -> Iterator[UnitOfWork]:
+            with db.transaction() as unit:
+                yield unit
+                raise psycopg.OperationalError("commit refused")
+
+    sink = Sink()
+
+    def seal() -> Document:
+        return seal_document(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id,
+                             owner_id=owner, now=NOW, metrics=sink)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first, second = workers.submit(seal), workers.submit(seal)
+        assert first.result(timeout=PATIENCE).version.sealed
+        assert second.result(timeout=PATIENCE).version.sealed
+    assert [point.value for point in points] == ["version_sealed"]
+
+    request = FieldPatchRequest.model_validate({
+        "schema_version": 1, "type": "npc", "type_version": 1, "base_write_revision": document.write_revision,
+        "fields": {"voice": "Private rollback fixture"},
+    })
+    with pytest.raises(HTTPException) as refused:
+        patch_document(RefusingCommit(), stores, campaign_id=CAMPAIGN, document_id=document.document_id,
+                       owner_id=owner, request=request, now=NOW, metrics=sink)
+    assert refused.value.status_code == 503
+    current = read_document(db, stores, campaign_id=CAMPAIGN, document_id=document.document_id, owner_id=owner)
+    assert current.write_revision == document.write_revision
+    assert "voice" not in current.data
+    assert [point.value for point in points] == ["version_sealed"]
 
 
 def test_portraits_require_a_ready_image_in_the_documents_campaign_and_keep_old_versions(dsn: str, owner: int) -> None:
