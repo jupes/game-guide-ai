@@ -953,3 +953,97 @@ def test_admission_rechecks_identity_and_enforces_principal_session_and_lease_li
             await db.aclose()
 
     asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+
+
+@needs_db
+def test_replacing_a_table_at_the_same_generation_closes_both_old_streams(dsn: str) -> None:
+    """T-20: a newly live session cannot inherit an earlier session's streams."""
+    world = _pg_world(dsn, fill=True)
+    campaign = _campaign(world)
+    original = _session(world, campaign)
+    player = world.players[0]
+    _seat(world, campaign, "confirmed", player)
+    before = _document(world, campaign, name="Original lighthouse handout")
+    after = _document(world, campaign, name="Replacement lighthouse handout")
+    _write(world, campaign, original.id, before, TableTarget())
+    with world.db.transaction() as unit:
+        screen, _ = world.sessions.mint_screen(unit, campaign, original.id, owner_id=world.owner)
+
+    async def data_frame(stream):
+        async with asyncio.timeout(5):
+            while (frame := await anext(stream)).startswith(b":"):
+                pass
+        return frame
+
+    async def opening_picture(stream, title: bytes) -> None:
+        frames = [await data_frame(stream) for _ in range(5)]
+        assert [frame.splitlines()[0] for frame in frames] == [
+            b"event: session", b"event: snapshot", b"event: audio", b"event: audio", b"event: ready",
+        ]
+        assert title in frames[1]
+
+    async def scenario() -> None:
+        async with AsyncExitStack() as cleanup:
+            listeners = []
+            hubs = []
+            for _ in range(2):
+                db = Database(dsn, PoolSettings(sync_max=0, async_max=2))
+                cleanup.push_async_callback(db.aclose)
+                # Make the test depend on wakeups within its assertion timeout.
+                fanout = TableFanout(
+                    TableStreamReads(db), partial(listen_table_wakeups, dsn), poll_s=20, heartbeat_s=0.2,
+                )
+                hub = TableStreams(TableAdmission(db), fanout)
+                cleanup.push_async_callback(hub.close)
+                listeners.append(fanout)
+                hubs.append(hub)
+
+            async def admit(hub, *, account=None, grant=None):
+                lease = await hub.admission.open(
+                    campaign, account_id=account, grant_id=grant, now=datetime.now(UTC),
+                )
+                assert lease is not None
+                stream = await cleanup.enter_async_context(aclosing(hub.bytes(lease)))
+                return lease, stream
+
+            player_lease, player_stream = await admit(hubs[0], account=player)
+            screen_lease, screen_stream = await admit(hubs[1], grant=screen.id)
+            assert player_lease.watch.session_id == screen_lease.watch.session_id == original.id
+            await asyncio.gather(*(
+                opening_picture(stream, b"Original lighthouse handout")
+                for stream in (player_stream, screen_stream)
+            ))
+            assert all(listener.listening for listener in listeners)
+
+            # All three writes commit before control returns to either listener.
+            # They cannot observe an intermediate period with no live session.
+            with world.db.transaction() as unit:
+                assert world.sessions.end(unit, campaign, original.id, owner_id=world.owner)
+            replacement = _session(world, campaign)
+            assert replacement.id != original.id
+            assert replacement.link_generation == original.link_generation == 1
+            _write(world, campaign, replacement.id, after, TableTarget())
+
+            expected = b'event: inactive\ndata: {"schema_version":1,"event":"inactive"}\n\n'
+            assert await asyncio.gather(data_frame(player_stream), data_frame(screen_stream)) == [expected, expected]
+            for stream in (player_stream, screen_stream):
+                with pytest.raises(StopAsyncIteration):
+                    await data_frame(stream)
+            assert all(listener.stream_count == 0 for listener in listeners)
+            with connect(dsn) as conn:
+                assert conn.execute(
+                    "SELECT lease_id FROM campaign.table_stream_connections WHERE lease_id IN (%s, %s)",
+                    (player_lease.id, screen_lease.id),
+                ).fetchall() == []
+
+            assert await hubs[0].admission.open(
+                campaign, account_id=None, grant_id=screen.id, now=datetime.now(UTC),
+            ) is None
+            fresh_lease, fresh_stream = await admit(hubs[1], account=player)
+            assert fresh_lease.watch.session_id == replacement.id
+            await opening_picture(fresh_stream, b"Replacement lighthouse handout")
+
+    try:
+        asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+    finally:
+        world.db.close()
