@@ -225,7 +225,7 @@ export async function streamGmState(campaign: string, request: typeof fetch, sig
     })
     return read === 'eof' && live ? { kind: 'disconnected' } : end
   } catch (error) {
-    if (live && !timed.aborted && error instanceof TypeError) return { kind: 'disconnected' }
+    if (!timed.aborted && error instanceof TypeError) return { kind: 'disconnected' }
     return { kind: 'retry' }
   } finally {
     clearTimeout(frameDeadline)

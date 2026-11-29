@@ -32,11 +32,12 @@ afterEach(() => vi.useRealTimers())
 
 describe('a live campaign with media disabled', () => {
   it.each([
-    { navigating: false, drop: false },
-    { navigating: true, drop: false },
-    { navigating: true, drop: true },
-  ])('leaves time for pagehide after a stream disconnects ($navigating, $drop)',
-    async ({ navigating, drop }) => {
+    { navigating: false, drop: false, initial: true },
+    { navigating: true, drop: false, initial: true },
+    { navigating: true, drop: true, initial: true },
+    { navigating: true, drop: true, initial: false },
+  ])('leaves time for pagehide after a stream disconnects ($navigating, $drop, $initial)',
+    async ({ navigating, drop, initial }) => {
       const { sink, apply } = observer()
       const { frames } = await snapshot(1).json()
       const opening = frames.map((frame: { event: string }) => `event: ${frame.event}\ndata: ${JSON.stringify(frame)}\n\n`).join('')
@@ -44,7 +45,7 @@ describe('a live campaign with media disabled', () => {
       const stream = new ReadableStream<Uint8Array>({
         start(target) {
           controller = target
-          target.enqueue(new TextEncoder().encode(opening))
+          if (initial) target.enqueue(new TextEncoder().encode(opening))
         },
       })
       const request = vi.fn<typeof fetch>(async path => String(path).endsWith('/stream')
@@ -52,7 +53,7 @@ describe('a live campaign with media disabled', () => {
       const transport = startGmProjection(campaign, session, request, sink, null, { retryAt: 0 })
       try {
         await vi.advanceTimersByTimeAsync(0)
-        expect(apply).toHaveBeenCalledExactlyOnceWith(state(1))
+        expect(apply.mock.calls).toEqual(initial ? [[state(1)]] : [])
         if (drop) controller?.error(new TypeError('Load failed'))
         else controller?.close()
         await vi.advanceTimersByTimeAsync(10)
@@ -61,7 +62,7 @@ describe('a live campaign with media disabled', () => {
         await vi.advanceTimersByTimeAsync(100)
         if (navigating) {
           expect(request).toHaveBeenCalledTimes(1)
-          expect(apply).toHaveBeenCalledExactlyOnceWith(state(1))
+          expect(apply.mock.calls).toEqual(initial ? [[state(1)]] : [])
         } else {
           expect(request.mock.calls[1]?.[0]).toBe(`/campaigns/${campaign}/snapshot`)
           expect(apply).toHaveBeenLastCalledWith(state(2))
