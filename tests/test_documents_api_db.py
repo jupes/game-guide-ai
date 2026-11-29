@@ -1145,6 +1145,11 @@ def test_every_signed_player_copy_keeps_unselected_fields_out_of_the_artifact(
             assert artifact["filename"].startswith(f"nocturne-{title.lower().replace(' ', '-')}-players-")
             assert artifact["filename"].endswith(".md")
             assert all(token not in artifact["filename"] for token in allowed.tokens)
+            raw = exported.content + repr(exported.headers.multi_items()).encode()
+            ids = (campaign, session.id, document, source.get("disclosure_id", missing))
+            assert all(identifier.encode() not in raw for identifier in ids)
+            if isinstance(portrait, dict):
+                assert data["portrait"]["asset_id"].encode() not in raw
             for header in exported.headers.values():
                 assert all(token not in header.lower() for token in allowed.tokens)
             visible[label] = allowed
