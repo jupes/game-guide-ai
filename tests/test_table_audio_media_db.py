@@ -1,7 +1,7 @@
 """Signed HTTP table snapshots and reauthorized byte ranges from real PostgreSQL."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -366,13 +366,7 @@ def test_signed_snapshots_keep_each_document_inside_its_mask(
     private_name = private.field("name")
     assert public_name and private_qualifier and private_name
 
-    # Each database fixture reuses account IDs and the TestClient source address.
-    monkeypatch.setattr(ratelimit, "source_limiter", ratelimit.SlidingWindowLimiter(
-        config.AUTH_RATE_LIMIT_PER_SOURCE, config.AUTH_RATE_LIMIT_WINDOW_S,
-    ))
-    monkeypatch.setattr(ratelimit, "table_read_limiter", ratelimit.SlidingWindowLimiter(
-        config.TABLE_READ_RATE_LIMIT_PER_PRINCIPAL, config.TABLE_READ_RATE_LIMIT_WINDOW_S,
-    ))
+    _fresh_table_http_budgets(monkeypatch)
     client = _http(world, monkeypatch)
     path = f"/table/snapshot?campaign_id={campaign}"
     visible: dict[str, CanarySet] = {}
@@ -416,3 +410,124 @@ def test_signed_snapshots_keep_each_document_inside_its_mask(
     finally:
         client.close()
         world.db.close()
+
+
+def _fresh_table_http_budgets(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each database fixture reuses account IDs and the TestClient source address.
+    monkeypatch.setattr(ratelimit, "source_limiter", ratelimit.SlidingWindowLimiter(
+        config.AUTH_RATE_LIMIT_PER_SOURCE, config.AUTH_RATE_LIMIT_WINDOW_S,
+    ))
+    monkeypatch.setattr(ratelimit, "table_read_limiter", ratelimit.SlidingWindowLimiter(
+        config.TABLE_READ_RATE_LIMIT_PER_PRINCIPAL, config.TABLE_READ_RATE_LIMIT_WINDOW_S,
+    ))
+
+
+@pytest.mark.parametrize("lifecycle", ["live", "ended", "expired", "missing"])
+def test_signed_snapshot_and_stream_follow_the_same_table_grants(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, lifecycle: str, request: pytest.FixtureRequest,
+) -> None:
+    """T-6 and SEC-46 on signed HTTP requests and real PostgreSQL admission."""
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    confirmed, awaiting, offered, removed, foreign_seat, outsider = world.players[:6]
+    campaign = _campaign(world)
+    other = _campaign(world, owner=world.other_owner)
+    other_session = _session(world, other, owner=world.other_owner)
+    _seat(world, other, "confirmed", foreign_seat)
+    target = _seat(world, campaign, "confirmed", confirmed)
+    for player, standing in ((awaiting, "accepted"), (offered, "offered"), (removed, "removed")):
+        _seat(world, campaign, standing, player)
+
+    with world.db.transaction() as unit:
+        _, foreign_secret = world.sessions.mint_screen(unit, other, other_session.id, owner_id=world.other_owner)
+    live_secret = None
+    retired_secret = "z" * 43  # A well-formed grant that was never issued.
+    public_title, private_title = "Public lighthouse notice", "Private east pier directions"
+    if lifecycle != "missing":
+        session = _session(world, campaign)
+        served = _serve(world)
+        shared_id = _doc_of(world, campaign, DocumentTypeId.NPC, {"name": public_title})
+        private_id = _doc_of(world, campaign, DocumentTypeId.NPC, {"name": private_title})
+        _confirm(served, campaign, session.id, shared_id)
+        _confirm(served, campaign, session.id, private_id, ParticipantsAudience(frozenset({target})))
+        with world.db.transaction() as unit:
+            _, live_secret = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+            retired, retired_secret = world.sessions.mint_screen(unit, campaign, session.id, owner_id=world.owner)
+            assert world.sessions.revoke_screen(unit, campaign, retired.id, owner_id=world.owner)
+            if lifecycle == "ended":
+                assert world.sessions.end(unit, campaign, session.id, owner_id=world.owner)
+        if lifecycle == "expired":
+            now = datetime.now(UTC)
+            with connect(dsn) as conn:
+                conn.execute(
+                    "UPDATE campaign.table_sessions SET started_at = %s, expires_at = %s WHERE id = %s",
+                    (now - timedelta(hours=2), now - timedelta(seconds=1), session.id),
+                )
+
+    def screen(secret: str) -> str:
+        return f"{table_api.SCREEN_COOKIE}={secret}"
+
+    def same_refusal(answer, baseline, *, clears_grant: bool = False) -> None:
+        assert (answer.status_code, answer.content) == (baseline.status_code, baseline.content)
+        headers = sorted(answer.headers.multi_items())
+        if clears_grant:
+            [cookie] = answer.headers.get_list("set-cookie")
+            assert cookie.startswith(f'{table_api.SCREEN_COOKIE}=""') and "Max-Age=0" in cookie
+            headers = [item for item in headers if item[0] != "set-cookie"]
+        assert headers == sorted(baseline.headers.multi_items())
+
+    def check_route(route: str, client: TestClient) -> None:
+        # Each route matrix starts with the same production rate-limit budget.
+        _fresh_table_http_budgets(monkeypatch)
+        def fetch(cookie: str = "", address: str = campaign):
+            return client.get(f"/table/{route}?campaign_id={address}", headers={"cookie": cookie})
+
+        unknown = "cmp_" + "z" * 22
+        absent = fetch(_account(outsider), unknown)
+        assert (absent.status_code, absent.json()) == (404, {"detail": dict(INACTIVE_DETAIL)})
+        nobody = fetch()
+        assert nobody.status_code == 401
+        same_refusal(fetch(address=unknown), nobody)
+
+        def check_view(answer, own: bool = False) -> None:
+            assert answer.status_code == 200
+            if route == "stream":
+                assert answer.headers["content-type"].startswith("text/event-stream")
+                assert answer.content == b": heartbeat\n\n"
+                return
+            frame = next(frame for frame in answer.json()["frames"] if frame["event"] == "snapshot")
+            slots = {slot["slot"]: slot["content"] for slot in frame["slots"]}
+            expected = {"table": public_title}
+            if own:
+                expected["mine"] = private_title
+            assert {slot: content["fields"][0]["value"] for slot, content in slots.items()} == expected
+
+        for player in (offered, removed, foreign_seat, outsider, world.other_owner):
+            same_refusal(fetch(_account(player)), absent)
+        same_refusal(fetch(screen(foreign_secret)), absent)
+        same_refusal(fetch(f"{_account(confirmed)}; {screen(foreign_secret)}"), absent)
+        same_refusal(fetch(screen(retired_secret)), nobody, clears_grant=True)
+
+        for player in (world.owner, confirmed, awaiting):
+            response = fetch(_account(player))
+            if lifecycle == "live":
+                check_view(response, own=player == confirmed)
+            else:
+                same_refusal(response, absent)
+
+        fallback = fetch(f"{_account(confirmed)}; {screen(retired_secret)}")
+        if lifecycle == "live":
+            check_view(fallback, own=True)
+            [cookie] = fallback.headers.get_list("set-cookie")
+            assert cookie.startswith(f'{table_api.SCREEN_COOKIE}=""') and "Max-Age=0" in cookie
+            assert live_secret is not None
+            check_view(fetch(screen(live_secret)))
+            check_view(fetch(f"{_account(confirmed)}; {screen(live_secret)}"))
+        else:
+            same_refusal(fallback, absent, clears_grant=True)
+            if live_secret is not None:
+                same_refusal(fetch(screen(live_secret)), nobody, clears_grant=True)
+
+    with closing(_http(world, monkeypatch)) as snapshot, _stream_client(dsn, world) as stream:
+        check_route("snapshot", snapshot)
+        check_route("stream", stream)
