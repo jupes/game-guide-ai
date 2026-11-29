@@ -35,6 +35,17 @@
       }
     },
     {
+      "name": "a throttle can request up to one day of waiting",
+      "value": {
+        "detail": {
+          "code": "throttled_user",
+          "message": "Please wait before trying again.",
+          "retryable": true,
+          "retry_after_s": 86400
+        }
+      }
+    },
+    {
       "name": "cap reached names what is in flight",
       "value": {
         "detail": {
@@ -312,6 +323,18 @@
     }
   ],
   "invalid": [
+    {
+      "name": "a throttle asks the client to wait longer than a day",
+      "why": "retry_after_s is at most 86400",
+      "value": {
+        "detail": {
+          "code": "throttled_user",
+          "message": "Please wait before trying again.",
+          "retryable": true,
+          "retry_after_s": 86401
+        }
+      }
+    },
     {
       "name": "legacy string detail is not the Workbench envelope",
       "why": "Workbench errors are structured; the tolerant reader for legacy bodies is a separate client helper",

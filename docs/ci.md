@@ -50,10 +50,12 @@ On pull requests, `changes` compares the proposed merge with its base.
 ## Contract parity
 
 `contract-parity` is the one job that installs both toolchains. It runs
-`contracts/workbench/tools/differential_fuzz.py`, which mutates every valid
-example of the Workbench wire contract and checks two things: that the Pydantic
-models and the Zod schemas give the same verdict, and that the client can read
-whatever the server emits. The shared fixtures already run inside `python-tests`
+`contracts/workbench/tools/differential_fuzz.py`. The job first compares the
+named Python and TypeScript contract limits against the shared registry,
+including error, legacy asset, invocation and realtime ceilings. It then
+mutates every valid example of the Workbench wire contract. Pydantic and Zod
+must agree on the verdict, and the client must be able to read whatever the
+server emits. The shared fixtures already run inside `python-tests`
 and `ui-tests`; this covers the cases nobody thought to write. It gates
 `deploy`: the conversation timeline route serves that contract, so a Pydantic/Zod
 disagreement is a screen that breaks after a deploy with nothing red anywhere.
