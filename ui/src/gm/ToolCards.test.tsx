@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ToolCardBody } from './ToolCards'
 import { TOOL_CARD_FIXTURES } from './laneFixtures'
 import type { CardContent } from './contracts'
@@ -22,7 +22,7 @@ describe('compact Workbench card renderers', () => {
     const icon = container.querySelector('.game-content-card__kicker-icon')
     expect(icon).toHaveTextContent(meta.icon)
     expect(icon).toHaveAttribute('aria-hidden', 'true')
-    expect(within(group).queryByRole('button')).toBeNull()
+    expect(within(group).getByRole('button', { name: `Copy ${kind} card` })).toBeVisible()
     expect(within(group).queryByRole('link')).toBeNull()
   })
 
@@ -40,6 +40,54 @@ describe('compact Workbench card renderers', () => {
     const [first, second] = screen.getAllByRole('listitem')
     expect(first).toHaveTextContent(/^\[2\] Half cover/)
     expect(second).toHaveTextContent(/^\[4\] Attacks/)
+  })
+
+  it.each([
+    ['loot', 'The offering box\n\nTarnished silver censer ×2 · 30 gp\nSmells of cedar.\n\nWax seal'],
+    ['names', 'Names for the coast\n\nIlyra · A family name from the north.\nMeren'],
+    ['hooks', 'Riverside hooks\n\n1. A missing bell\nThe ferryman wants someone to find it.'],
+    ['rules', 'Using cover\n\nTake half cover [2].\nCheck the attack [4].\n\n[2] Half cover — Core Rules, p.34\n[4] Attacks — Core Rules, p.37'],
+  ] as const)('copies plain text for the %s card', async (kind, expected) => {
+    const user = userEvent.setup()
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    try {
+      render(<ToolCardBody card={TOOL_CARD_FIXTURES[kind]} />)
+      const copy = screen.getByRole('button', { name: `Copy ${kind} card` })
+      await user.click(copy)
+      expect(write).toHaveBeenCalledExactlyOnceWith(expected)
+      expect(screen.getByRole('status')).toHaveTextContent('Card copied.')
+      expect(copy).toHaveFocus()
+      expect(screen.queryByRole('textbox')).toBeNull()
+    } finally {
+      write.mockRestore()
+    }
+  })
+
+  it.each([false, true])('keeps the text selectable after a delayed denial (moved focus: %s)', async (moves) => {
+    const user = userEvent.setup()
+    let deny: (reason: Error) => void = () => {}
+    const write = vi.spyOn(navigator.clipboard, 'writeText')
+      .mockReturnValue(new Promise((_, reject) => { deny = reject }))
+    try {
+      render(<><ToolCardBody card={TOOL_CARD_FIXTURES.names} /><button>Next</button></>)
+      await user.click(screen.getByRole('button', { name: 'Copy names card' }))
+      const next = screen.getByRole('button', { name: 'Next' })
+      if (moves) await user.click(next)
+      await act(async () => { deny(new Error('Clipboard denied')) })
+      const text = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Card text' })
+      expect(text).toHaveAttribute('readonly')
+      expect(text.value).toContain('Ilyra')
+      expect(screen.getByRole('status')).toHaveTextContent('Select the card text and copy it.')
+      if (moves) {
+        expect(next).toHaveFocus()
+      } else {
+        expect(text).toHaveFocus()
+        expect(text.selectionStart).toBe(0)
+        expect(text.selectionEnd).toBe(text.value.length)
+      }
+    } finally {
+      write.mockRestore()
+    }
   })
 
   it('treats all model-facing fields and source text as inert text', async () => {
