@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from .workbench_contracts import DocumentTypeId
+from .workbench_contracts import AssetFailure, DocumentTypeId
 
 if TYPE_CHECKING:
     from .audit_log import AuditAction
@@ -152,6 +152,12 @@ _CATALOG = {
         "unit": "bytes",
         "labels": _MEDIA_LABELS,
         "required_labels": _MEDIA_LABELS,
+    },
+    "service.workbench.asset_processing_outcome": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": frozenset(),
+        "categories": frozenset({"ready", *(failure.value for failure in AssetFailure)}),
     },
 }
 
@@ -360,4 +366,11 @@ def record_media_bytes(sink: MetricsSink, audience: MediaAudience, media_kind: M
     record_safely(sink, NumericMetricPoint(
         name="service.workbench.media_egress_bytes", kind="numeric", unit="bytes", value=size,
         labels=MetricLabels(media_audience=audience, media_kind=media_kind),
+    ))
+
+
+def record_asset_processing(sink: MetricsSink, failure: AssetFailure | None) -> None:
+    record_safely(sink, CategoricalMetricPoint(
+        name="service.workbench.asset_processing_outcome", kind="categorical", unit="category",
+        value="ready" if failure is None else failure.value,
     ))

@@ -53,6 +53,7 @@ grouping dimension matters** (discovered live):
 | Stream opens and reconnect signals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.stream_action` by audience and action. Reconnect signals include planned connection rollover. |
 | GM audio commands | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.audio_command` for newly accepted play, stop and settings commands. |
 | Media response bytes | scores-numeric | `value` / sum | time | filter to `service.workbench.media_egress_bytes` for app-observed bytes, including partial reads. |
+| Media processing outcomes | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.asset_processing_outcome` for committed ready and failure outcomes. |
 
 Model observations describe explicitly traced synthetic evaluations. For authenticated chat, obtain
 provider attempts, tokens and estimated cost from the [usage ledger](../runbooks/usage-capture.md).

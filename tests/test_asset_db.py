@@ -85,6 +85,7 @@ from service.db import (
 from service.document_store import InMemoryDocumentStore, PostgresDocumentStore
 from service.jobs import InMemoryJobQueue, JobRunner, JobRunResult, PostgresJobQueue, check_payload
 from service.media_objects import InMemoryObjectStore, ObjectPage, ObjectStat, ObjectStoreUnavailable
+from service.metrics import CategoricalMetricPoint, MetricPoint, MetricsSink, NoopMetricsSink
 from service.workbench_contracts import Asset, AssetFailure, AssetKind, AssetState, Author, DocumentTypeId
 
 SERVICE = Path(__file__).resolve().parents[1] / "service"
@@ -1246,14 +1247,14 @@ class Jobs:
 
 
 def _jobs(world: World, *, between_read_and_fence: Callable[[], None] | None = None,
-          monotonic: Callable[[], float] = time.monotonic) -> Jobs:
+          monotonic: Callable[[], float] = time.monotonic, metrics: MetricsSink = NoopMetricsSink()) -> Jobs:
     clock = Clock(T0)
     memory = InMemoryObjectStore(clock=clock)
     objects = Recording(memory, world.db)
     runner = JobRunner(world.queue, clock=clock, monotonic=monotonic)
     register_jobs(
         runner, db=world.db, queue=world.queue, objects=objects, system=world.system, clock=clock,
-        between_read_and_fence=between_read_and_fence,
+        between_read_and_fence=between_read_and_fence, metrics=metrics,
     )
     return Jobs(runner, clock, objects, memory)
 
@@ -1445,6 +1446,14 @@ def test_a_return_to_uploading_gets_a_fresh_deadline_and_the_old_sweeps_do_nothi
     assert world.rows()[record.id].state == "failed"
 
 
+class ProcessingMetrics:
+    def __init__(self) -> None:
+        self.points: list[MetricPoint] = []
+
+    def record(self, point: MetricPoint) -> None:
+        self.points.append(point)
+
+
 def test_a_lost_fence_deletes_nothing(world: World) -> None:
     """AC-8's second form, in both worlds: the sweep read the row before `ready`
     committed and writes after. The fence changes nothing, so the handler owns
@@ -1455,13 +1464,15 @@ def test_a_lost_fence_deletes_nothing(world: World) -> None:
     def ready_meanwhile() -> None:
         _act(world, campaign, record.id, "mark_ready", size=700, now=T0 + timedelta(minutes=11))
 
-    jobs = _jobs(world, between_read_and_fence=ready_meanwhile)
+    metrics = ProcessingMetrics()
+    jobs = _jobs(world, between_read_and_fence=ready_meanwhile, metrics=metrics)
     jobs.put(record.object_key, b"processed original")
     jobs.run(T0 + timedelta(minutes=11))
     row = world.rows()[record.id]
     assert (row.state, row.size_bytes) == ("ready", 700)
     assert world.usage(campaign) == (700, 1), "the real-size reservation survives"
     assert jobs.objects.deleted() == [] and record.object_key in jobs.keys()
+    assert metrics.points == []
 
 
 def test_a_fresh_entry_into_the_same_state_between_read_and_fence_wins(world: World) -> None:
@@ -1504,7 +1515,8 @@ def test_a_sweep_whose_store_failed_after_its_fence_deletes_both_objects_on_retr
     attempt fails by class alone, and the retry reads `failed`: a failed row's
     objects — the `tmp/` object as well as the original — are its to delete, so
     nothing is left for the reconcile or the bucket's lifecycle rule."""
-    jobs = _jobs(world)
+    metrics = ProcessingMetrics()
+    jobs = _jobs(world, metrics=metrics)
     campaign = _campaign(world)
     record = _in_state(world, campaign, "uploading")
     jobs.put(record.tmp_key)
@@ -1518,10 +1530,14 @@ def test_a_sweep_whose_store_failed_after_its_fence_deletes_both_objects_on_retr
     assert (swept.state, swept.failure) == ("failed", AssetFailure.TIMED_OUT)
     assert world.usage(campaign) == (0, 0), "the fence released the reservation"
     assert {record.tmp_key, record.object_key} <= jobs.keys(), "the failed attempt deleted nothing"
+    assert len(metrics.points) == 1
     jobs.run(due + timedelta(minutes=5))
     assert _states(world, SWEEP_JOB) == [], "the retry completed"
     assert jobs.keys() == set()
     assert world.usage(campaign) == (0, 0), "and released nothing a second time"
+    assert metrics.points == [CategoricalMetricPoint(
+        name="service.workbench.asset_processing_outcome", kind="categorical", unit="category", value="timed_out",
+    )]
 
 
 def _ready_rows(world: World, count: int) -> list[asset_store.AssetRecord]:
