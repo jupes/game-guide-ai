@@ -86,6 +86,12 @@
       "count_count": 2
     },
     {
+      "name": "service.workbench.stream_listener_state",
+      "stringValue": "unavailable",
+      "time_dimension": "2026-07-22T00:00:00Z",
+      "count_count": 1
+    },
+    {
       "name": "service.workbench.audio_command",
       "stringValue": "play",
       "time_dimension": "2026-07-22T00:00:00Z",

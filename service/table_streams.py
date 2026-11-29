@@ -112,4 +112,5 @@ def build_table_streams(db: Database, *, metrics: MetricsSink = NoopMetricsSink(
     if db.settings.async_max == 0:
         raise ValueError("WORKBENCH_TABLE_STREAMS_ENABLED requires a table async database pool")
     listen = partial(listen_table_wakeups, default_dsn())
-    return TableStreams(TableAdmission(db), TableFanout(TableStreamReads(db), listen), metrics=metrics)
+    fanout = TableFanout(TableStreamReads(db), listen, metrics=metrics)
+    return TableStreams(TableAdmission(db), fanout, metrics=metrics)

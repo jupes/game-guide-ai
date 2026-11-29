@@ -113,6 +113,7 @@ _CATEGORICAL_RUNTIME_NAMES = {
     "service.workbench.document_version_action",
     "service.workbench.table_transition",
     "service.workbench.stream_action",
+    "service.workbench.stream_listener_state",
     "ui.interaction.chat_outcome",
     "ui.workbench.document_export_requested",
 }
