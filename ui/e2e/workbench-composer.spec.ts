@@ -69,6 +69,9 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
   expect(scrollAfterManualMove).toBe(0)
 
   await page.setViewportSize({ width: 390, height: 844 })
+  // Keep the wide layout for a paint so the two viewport changes are delivered
+  // as separate observations, as they are when someone rotates the device.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
   await page.setViewportSize({ width: 320, height: 700 })
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
