@@ -11,7 +11,8 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { installMatchMediaWidth, type MatchMediaWidthStub } from '../testing/matchMediaWidth'
 import {
-  campaignFixture, defaultWorkbenchRoute, flush, historyBody, live, mountSelected, revealPicture, run, seatBody, type Call, type Route,
+  campaignFixture, defaultWorkbenchRoute, documentBody, flush, historyBody, live, mountSelected, revealPicture, run,
+  seatBody, versionBody, type Call, type Route,
 } from '../testing/workbenchHarness'
 import { CanvasHost } from './CanvasHost'
 import { ANA, BRANN, liveFixture } from './revealFixtures'
@@ -398,6 +399,42 @@ describe('version history (CANVAS-27, C-13)', () => {
     await run(() => open('doc_a'))
     await user.click(screen.getByRole('button', { name: 'v3 — version history' }))
     await waitFor(() => expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument())
+  })
+
+  it.each(['edit', 'switch'] as const)('clears the live restore highlight after a document %s', async (action) => {
+    const user = userEvent.setup()
+    const version = { ...versionBody(4), changed_fields: ['voice'], restored_from: 1 }
+    const restored = documentBody('cmp_A', 'doc_a', { version, write_revision: 8 })
+    let saved = false
+    const route: Route = (call) => {
+      if (call.url === '/campaigns/cmp_A/documents/doc_a/restore') {
+        saved = true
+        return { status: 200, body: restored }
+      }
+      if (saved && call.url === '/campaigns/cmp_A/documents/doc_a' && call.method === 'GET') {
+        return { status: 200, body: restored }
+      }
+      return defaultWorkbenchRoute(call)
+    }
+    const { view: { container } } = await mountSelected(host, { route })
+    await run(() => open('doc_a'))
+    await user.click(screen.getByRole('button', { name: 'v3 — version history' }))
+    await user.click(await screen.findByRole('button', { name: 'Restore v1' }))
+    expect(await screen.findByRole('button', { name: 'Got it' })).toBeVisible()
+    const fields = container.querySelectorAll('[data-changed="true"]')
+    expect(fields).toHaveLength(1)
+    expect(fields[0]).toHaveTextContent('Voice')
+    if (action === 'edit') {
+      await user.click(screen.getByRole('button', { name: 'Edit Wants' }))
+      await user.type(screen.getByRole('textbox', { name: 'Wants' }), ' revised')
+    } else {
+      await run(() => open('doc_b'))
+      expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull()
+      await run(() => open('doc_a'))
+      expect(screen.getByRole('heading', { name: 'Ondrey' })).toBeVisible()
+    }
+    expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull()
+    expect(container.querySelector('[data-changed="true"]')).toBeNull()
   })
 })
 

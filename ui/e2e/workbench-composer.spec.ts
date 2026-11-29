@@ -493,7 +493,7 @@ test('history restore on a phone flushes drafts and appends a new version', asyn
     expect(route.request().postDataJSON()).toEqual({ schema_version: 1, version_number: 1 })
     writes.push('restore')
     if (writes.filter((write) => write === 'restore').length === 1) return route.fulfill({ status: 503, json: {} })
-    const version = { ...server.version, number: 3, restored_from: 1 }
+    const version = { ...server.version, number: 3, restored_from: 1, changed_fields: ['voice'] }
     server = { ...server, write_revision: 6, version, data: { ...server.data, voice: 'The first voice' } }
     history = { ...history, items: [version, ...history.items] }
     return route.fulfill({ json: server })
@@ -526,6 +526,30 @@ test('history restore on a phone flushes drafts and appends a new version', asyn
   await expect(canvas.getByText('The first voice', { exact: true })).toBeVisible()
   await expect(canvas.getByRole('heading', { name: DOCUMENT_TITLE })).toBeFocused()
   await expect(versions.getByRole('alert')).toBeHidden()
+
+  const highlighted = canvas.locator('[data-changed="true"]')
+  await expect(highlighted).toHaveCount(1)
+  await expect(highlighted).toContainText('Voice')
+  const acknowledge = canvas.getByRole('button', { name: 'Got it', exact: true })
+  await expect(acknowledge).toBeVisible()
+  expect((await acknowledge.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await page.route('**/chat', (route) => route.fulfill({ json: {
+    answer: 'The southern gate is open.', sources: [], answerable: true, mode: 'gm', conversation_id: THREAD,
+  } }))
+  await page.getByRole('button', { name: 'Chat', exact: true }).tap()
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Which gate is open?')
+  await page.getByRole('button', { name: 'Send message', exact: true }).tap()
+  await expect(page.getByText('The southern gate is open.', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Canvas', exact: true }).tap()
+  await expect(highlighted).toHaveCount(1)
+  await acknowledge.focus()
+  await page.keyboard.press('Enter')
+  await expect(acknowledge).toBeHidden()
+  await expect(highlighted).toHaveCount(0)
+  await expect(canvas.getByRole('heading', { name: DOCUMENT_TITLE })).toBeFocused()
+  await page.reload()
+  await expect(canvas.getByText('The first voice', { exact: true })).toBeVisible()
+  await expect(highlighted).toHaveCount(0)
 })
 
 test('a phone retries a portrait upload without reserving a second asset', async ({ page }) => {
