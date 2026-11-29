@@ -340,8 +340,8 @@ def test_the_queues_bound_is_transaction_local_and_does_not_leak(db, dsn):
     quietly become session-wide and outlive the queue's own work, so this pins
     both halves against the real server.
 
-    These are the database's bounds, not a client wall clock: they do not cover
-    COMMIT and do nothing about a black-holed network (`1kg.2.8`).
+    These settings bound work at the server. See `docs/migrations.md` section 4
+    for what the client can observe if the transport fails (`1kg.2.8`).
     """
     from service.jobs import _bound
 

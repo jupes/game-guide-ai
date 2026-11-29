@@ -300,22 +300,59 @@ synchronous runner in the thread pool, never on the event loop, and nothing that
 goes wrong in job work reaches a response or a log beyond a kind, an id, an
 exception class and a SQLSTATE.
 
-**The bound is soft — this is exactly what it covers.** Every transaction the
+**What the job timeouts cover.** Every transaction the
 queue opens (`claim`, `complete`, `fail`) begins with `set_config(..., true)` for
 `lock_timeout` 2 s, `statement_timeout` 2 s and `transaction_timeout` 5 s,
-transaction-scoped because `Database.connection()` is not in autocommit. Beside
-them stands the driver's `connect_timeout`. These are **server-side defence in
-depth for the database, not a client wall clock**: they do **not** cover `COMMIT`,
-and they do nothing against a black-holed network, where the client waits on a
-socket the server never answers. A handler is given a `JobContext` deadline that
-is **advisory** — nothing interrupts a running handler, so it must bound its own
-I/O — and `/internal/jobs`' budget is **cooperative**: it stops starting jobs and
-never interrupts one. From outside, Cloud Run's request timeout and Cloud
-Scheduler's attempt deadline bound the call. Every ordinary synchronous route in
-this service has the same exposure; the job path is held to that standard, not a
-higher one. A hard client-side deadline is `1kg.2.8`'s question. An attempt whose
-commit outcome is unknown is already safe: `complete` is an idempotent delete,
-`fail` is fenced by `attempts`, and a lease that is never finalised runs out.
+transaction-scoped because `Database.connection()` opens a transaction. The
+database also uses a 10 s `connect_timeout`. The settings limit separate phases
+of the operation. Connection time can accumulate over multiple endpoints, and
+server errors still have to reach the client. Each handler bounds its own I/O
+using the advisory `JobContext` deadline. The `/internal/jobs` budget stops
+starting jobs and lets the current one finish. Cloud Run and Scheduler bound
+the external call. [PostgreSQL client connection options](https://www.postgresql.org/docs/17/libpq-connect.html)
+
+Keep these bounds for the current queue consumers (`1kg.2.8`). The synchronous
+runner holds one connection at a time and the driver skips overlapping attempts
+on that instance. Reconciliation is durable and resumes after its lease expires.
+If the connection drops during commit, its outcome can be unknown to the client.
+The queue can recover through its existing idempotent `complete` delete,
+attempt-fenced `fail`, and lease expiry. PostgreSQL documents when its
+transaction timer applies, including the exemption for prepared transactions.
+[PostgreSQL server timeouts](https://www.postgresql.org/docs/17/runtime-config-client.html)
+
+#### PostgreSQL deadline measurements
+
+The isolated probe used separate Linux Docker containers, PostgreSQL 17.10,
+psycopg 3.3.4 and libpq 18. The synchronous checks used the queue's configured
+values. The transport checks used a real psycopg async connection under uvloop
+0.22.1 on an isolated direct TCP network.
+
+| Fault | Observed result |
+|---|---|
+| Blocked row update with the 2 s lock limit in isolation | 2.00 s (`55P03`). The queue also sets a 2 s statement limit, so either timer can fire first. |
+| In-flight statement with the queue's 2 s statement limit | 2.00 s (`57014`). |
+| Transaction holding a connection across several short statements with the queue's 5 s transaction limit | 5.00 s total (`25P04`). |
+| One TCP peer accepts a connection and never finishes PostgreSQL startup | 10.03 s with `connect_timeout=10`. |
+| Peer detached after PostgreSQL began a 45 s query | `OperationalError` 2.34–2.53 s after the cut marker over three runs. |
+| Query first sent on an established socket after the peer was detached | `OperationalError` 3.43–3.44 s after the cut marker over three runs. |
+| Healthy connection running an untimed 6 s statement | Succeeded in 6.01 s with the same TCP options. |
+
+For the two transport failures, set `keepalives=1 keepalives_idle=2`
+`keepalives_interval=1 keepalives_count=3 tcp_user_timeout=3000` in a test DSN.
+The probe checked the actual socket options, waited for the query to reach
+`PgSleep` in `pg_stat_activity`, then disconnected the peer before sending the
+second query. The longest observed failure was about 3.44 s after the cut
+marker. This is a direct-TCP observation with those test settings. Linux TCP
+probes and unacknowledged data have their own timers, and these libpq options
+have no effect over Unix-domain sockets. Validate a proxy or production path
+separately before choosing its settings. The application keeps its current DSNs.
+[PostgreSQL keepalive and TCP timeout options](https://www.postgresql.org/docs/17/libpq-connect.html)
+
+An async caller deadline would need a separate cancellation and connection
+ownership design. In psycopg 3.3.4, `AsyncConnection.wait()` requests cancellation
+and waits again for a still-active operation after cancellation of its caller.
+The current synchronous queue can continue to use its existing lease and
+single-attempt handling. [Psycopg cancellation](https://www.psycopg.org/psycopg3/docs/advanced/async.html#interrupting-async-operations)
 
 ## 5. Connections
 
