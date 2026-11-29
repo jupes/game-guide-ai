@@ -14,8 +14,8 @@ from test_reveal_db import dsn as dsn
 from test_table_stream_reads_db import _ready_ambience
 
 import config
+from service import account_session, cue_playback, media_serving, ratelimit, table_api
 from service import app as appmod
-from service import cue_playback, media_serving, ratelimit, table_api
 from service.auth_store import PostgresAuthStore
 from service.campaign_store import pg
 from service.db import Database, PoolSettings
@@ -78,7 +78,7 @@ def _stream_client(dsn, world):
     local = FastAPI(lifespan=lifespan)
     install_workbench(local)
     local.include_router(table_api.build_router(
-        appmod.require_session, lambda: PostgresAuthStore(db=world.db), appmod._clear_session_cookie,
+        appmod.require_session, lambda: PostgresAuthStore(db=world.db), account_session.clear_cookie,
         lambda: _serve(world).lifecycle, lambda: None, table_streams=lambda: stream, media_enabled=lambda: True,
     ))
     return TestClient(local, base_url="https://testserver")

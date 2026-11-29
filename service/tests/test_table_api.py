@@ -41,8 +41,16 @@ from starlette.requests import ClientDisconnect
 from starlette.types import Message, Scope
 
 import config
+from service import (
+    account_session,
+    gm_stream_api,
+    ratelimit,
+    reveals_api,
+    security_headers,
+    table_api,
+    table_session_api,
+)
 from service import app as appmod
-from service import gm_stream_api, ratelimit, reveals_api, security_headers, table_api, table_session_api
 from service.app import app, get_auth_store
 from service.audit_log import InMemoryAuditLog
 from service.auth_store import InMemoryAuthStore, User
@@ -559,7 +567,7 @@ def test_fetch_metadata_is_refused_before_any_cookie_or_row(
     local = FastAPI()
     install_workbench(local)
     local.include_router(table_api.build_router(
-        appmod.require_session, lambda: world.auth, appmod._clear_session_cookie,
+        appmod.require_session, lambda: world.auth, account_session.clear_cookie,
         lambda: world.lifecycle, unreachable, table_streams=unreachable,
         table_media=unreachable, presence_database=unreachable, media_enabled=lambda: True,
     ))
@@ -822,7 +830,7 @@ def test_stream_is_off_by_default_and_opt_in_reuses_the_table_route_guards(world
     local = FastAPI()
     install_workbench(local)
     local.include_router(table_api.build_router(
-        appmod.require_session, lambda: world.auth, appmod._clear_session_cookie,
+        appmod.require_session, lambda: world.auth, account_session.clear_cookie,
         # The route only uses the admission and streaming interfaces on this fake.
         lambda: world.lifecycle, lambda: None, table_streams=lambda: cast(TableStreams, streams),
     ))
@@ -1021,7 +1029,7 @@ def test_table_stream_releases_the_admitted_lease_before_asgi_request_returns(
     local = FastAPI()
     install_workbench(local)
     local.include_router(table_api.build_router(
-        appmod.require_session, lambda: reading.world.auth, appmod._clear_session_cookie,
+        appmod.require_session, lambda: reading.world.auth, account_session.clear_cookie,
         lambda: reading.world.lifecycle, lambda: None, table_streams=lambda: streams,
     ))
     local.dependency_overrides[table_api.get_clock] = lambda: T0
