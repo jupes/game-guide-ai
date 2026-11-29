@@ -1,4 +1,5 @@
 import type { Exchange } from './useChat'
+import { downloadText } from './downloadText'
 import type { DocumentLink, TimelineItem, ToolResult } from './gm/contracts'
 import { pathForScreen } from './shell/routes'
 import { fragmentWithKeys } from './shell/workspaceFragment'
@@ -87,12 +88,6 @@ export function buildExportPayload(exchanges: readonly Exchange[], workbench?: W
 /** Triggers a browser file-download with the full conversation as JSON. */
 export function exportChat(exchanges: readonly Exchange[], workbench?: WorkbenchChatExport): void {
   const json = JSON.stringify(buildExportPayload(exchanges, workbench), null, 2)
-  const blob = new Blob([json], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
   const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  a.href = url
-  a.download = `dnd-chat-${ts}.json`
-  a.click()
-  URL.revokeObjectURL(url)
+  downloadText(`dnd-chat-${ts}.json`, 'application/json', json)
 }

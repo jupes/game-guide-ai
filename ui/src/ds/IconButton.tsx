@@ -2,6 +2,7 @@ import * as React from 'react'
 import './IconButton.css'
 
 export interface IconButtonProps {
+  ref?: React.Ref<HTMLButtonElement>
   /** Material Symbols Rounded ligature name, e.g. "menu", "send", "casino". */
   icon: string
   variant?: 'standard' | 'filled' | 'tonal' | 'outlined'
@@ -11,6 +12,9 @@ export interface IconButtonProps {
   disabled?: boolean
   /** Temporarily unavailable, while staying in the focus order. */
   'aria-disabled'?: boolean
+  'aria-haspopup'?: 'menu'
+  'aria-expanded'?: boolean
+  'aria-controls'?: string
   /** Accessible label — required since the button has no text. */
   ariaLabel?: string
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void
@@ -19,12 +23,16 @@ export interface IconButtonProps {
 }
 
 export function IconButton({
+  ref,
   icon,
   variant = 'standard',
   size = 'medium',
   selected = false,
   disabled = false,
   'aria-disabled': ariaDisabled,
+  'aria-haspopup': ariaHasPopup,
+  'aria-expanded': ariaExpanded,
+  'aria-controls': ariaControls,
   ariaLabel,
   onClick,
   style,
@@ -34,10 +42,14 @@ export function IconButton({
 
   return (
     <button
+      ref={ref}
       type="button"
       aria-label={ariaLabel}
-      aria-pressed={selected}
+      aria-pressed={ariaHasPopup ? undefined : selected}
       aria-disabled={ariaDisabled}
+      aria-haspopup={ariaHasPopup}
+      aria-expanded={ariaExpanded}
+      aria-controls={ariaControls}
       disabled={disabled}
       onClick={ariaDisabled ? undefined : onClick}
       data-variant={variant}
