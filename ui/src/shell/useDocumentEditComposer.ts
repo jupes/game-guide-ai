@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { CONTRACT_VERSION, type EditInvocation, type EditRequest } from '../gm/contracts'
 import { getDocument, submitAssistantEdit } from '../gm/documentApi'
+import { assistantCanEdit, documentFieldReads } from '../gm/documentFields'
 import { documentTitle } from '../gm/documentTitle'
 import type { DraftStore } from '../gm/drafts'
 import { documentTypeById } from '../gm/registry'
@@ -42,7 +43,10 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
 
   React.useLayoutEffect(() => {
     if (!active || mode !== 'gm') return
-    return registerAssistantArm((document) => {
+    return registerAssistantArm((document, key) => {
+      const field = key === undefined ? undefined : documentFieldReads(document.type)
+        .find((candidate) => candidate.key === key && assistantCanEdit(candidate))
+      if (key !== undefined && field === undefined) return
       // Return the narrow layout to the composer for either the target or the
       // explanation, so the keyboard and the error are in the same view.
       setView('chat')
@@ -56,8 +60,10 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
       }
       const title = documentTitle(document)
       setIssue(null)
-      setAssistantTarget(conversationId, { documentId: document.document_id, title })
-      notice(`Editing ${title} · whole document`)
+      setAssistantTarget(conversationId, {
+        documentId: document.document_id, title, field: field && { key: field.key, label: field.label },
+      })
+      notice(`Editing ${title} · ${field?.label ?? 'whole document'}`)
     })
   }, [active, mode, registerAssistantArm, drafts.draft, conversationId, focus, notice, setAssistantTarget, setView])
 
@@ -132,10 +138,13 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
         schema_version: CONTRACT_VERSION, invocation_id: id, document_id: document.document_id,
         status: 'working', attempt: 1, cancel_requested: false, created_at: now, updated_at: now, result: null, error: null,
       }
+      const editScope: Extract<EditRequest['scope'], { kind: 'document' | 'field' }> = target.field
+        ? { kind: 'field', field: target.field.key }
+        : { kind: 'document' }
       const request: EditRequest = {
         schema_version: CONTRACT_VERSION, invocation_id: id, campaign_id: document.campaign_id,
         conversation_id: thread, document_id: document.document_id, base_write_revision: document.write_revision,
-        scope: { kind: 'document' }, instruction: { kind: 'text', text: instruction },
+        scope: editScope, instruction: { kind: 'text', text: instruction },
       }
       setAssistantTarget(conversationId)
       setIssue(null)
@@ -143,7 +152,7 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
       if (session.current.draft === originalDraft) drafts.setDraft('')
       else if (conversationId === null) drafts.moveToThread(thread)
       setAssistantRun(id, {
-        conversationId: thread, instruction, invocation: working, transport: 'sending',
+        conversationId: thread, instruction, invocation: working, scope: editScope, transport: 'sending',
         link: { document_id: document.document_id, title: documentTitle(document), type: type.id, library_category: type.library_category },
       })
       if (conversationId === null && selectedId === null) setConversationId(thread)
@@ -157,7 +166,8 @@ export function useDocumentEditComposer({ active, conversationId, drafts, focus,
   return {
     runs: assistantRuns,
     editTarget: target && {
-      title: target.title, preparing: preparing || documentBusy, onSubmit: (text: string) => void submit(text), onClear: clear,
+      title: target.title, field: target.field?.label, preparing, documentBusy,
+      onSubmit: (text: string) => void submit(text), onClear: clear,
     },
     editIssue: issue?.thread === conversationId && issue.draft === drafts.draft ? issue.message : undefined,
     clear,

@@ -31,7 +31,7 @@
 
 import * as React from 'react'
 import { flushSync } from 'react-dom'
-import type { Document, DocumentLink, EditInvocation } from '../gm/contracts'
+import type { Document, DocumentLink, EditInvocation, EditScope } from '../gm/contracts'
 import { getDocument, type DocumentReadResult } from '../gm/documentApi'
 import { documentTitle } from '../gm/documentTitle'
 import { useAppNav } from './AppNav'
@@ -67,6 +67,7 @@ export interface GuardDialogState {
 export interface AssistantEditTarget {
   readonly documentId: string
   readonly title: string
+  readonly field?: { readonly key: string; readonly label: string }
 }
 
 export interface AssistantEditRun {
@@ -74,6 +75,7 @@ export interface AssistantEditRun {
   readonly link: DocumentLink
   readonly instruction: string
   readonly invocation: EditInvocation
+  readonly scope: Extract<EditScope, { kind: 'document' | 'field' }>
   readonly transport?: 'sending' | 'lost'
 }
 
@@ -124,8 +126,8 @@ export interface CanvasActions {
   refreshDocument(documentId: string): Promise<void>
   acceptDocument(document: Document): void
   readOpenDocument(): Document | null
-  registerAssistantArm(handler: (document: Document) => void): () => void
-  requestAssistantArm(): void
+  registerAssistantArm(handler: (document: Document, field?: string) => void): () => void
+  requestAssistantArm(field?: string): void
   readAssistantTarget(conversationId: string | null): AssistantEditTarget | undefined
   setAssistantTarget(conversationId: string | null, target?: AssistantEditTarget): void
   setAssistantRun(id: string, run?: AssistantEditRun): void
@@ -227,7 +229,7 @@ class CanvasStore {
   private sources: readonly CanvasDirtySource[] = []
   private dialogResolve: ((proceed: boolean) => void) | null = null
   private listening = false
-  private assistantArm: ((document: Document) => void) | null = null
+  private assistantArm: ((document: Document, field?: string) => void) | null = null
 
   constructor(refs: Refs, fetchImpl: typeof fetch | undefined) {
     this.refs = refs
@@ -366,16 +368,16 @@ class CanvasStore {
     this.set({ ...this.snap, documentsVersion, doc: { kind: 'open', document } })
   }
 
-  registerAssistantArm = (handler: (document: Document) => void): (() => void) => {
+  registerAssistantArm = (handler: (document: Document, field?: string) => void): (() => void) => {
     this.assistantArm = handler
     return () => {
       if (this.assistantArm === handler) this.assistantArm = null
     }
   }
 
-  requestAssistantArm = (): void => {
+  requestAssistantArm = (field?: string): void => {
     const { doc } = this.snap
-    if (this.active && doc.kind === 'open' && !doc.document.archived) this.assistantArm?.(doc.document)
+    if (this.active && doc.kind === 'open' && !doc.document.archived) this.assistantArm?.(doc.document, field)
   }
 
   setAssistantTarget(scopeKey: string | null, conversationId: string | null, target?: AssistantEditTarget): void {

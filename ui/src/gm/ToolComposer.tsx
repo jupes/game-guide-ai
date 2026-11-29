@@ -69,7 +69,10 @@ export interface ToolComposerProps {
   workbenchBusy?: boolean
   /** CANVAS-22: slash parsing is off while an edit is armed. */
   slashEnabled?: boolean
-  editTarget?: { title: string; preparing: boolean; onSubmit: (instruction: string) => void; onClear: () => void }
+  editTarget?: {
+    title: string; field?: string; preparing: boolean; documentBusy: boolean
+    onSubmit: (instruction: string) => void; onClear: () => void
+  }
   editIssue?: string
   placeholder?: string
   hint?: string | null
@@ -195,7 +198,8 @@ export function ToolComposer({
     if (chatPending || workbenchBusy) return
     if (editTarget) {
       const instruction = trimWire(draft)
-      if (!editTarget.preparing && instruction !== '' && codePointLength(instruction) <= BRIEF_MAX_CHARS) {
+      if (!editTarget.preparing && !editTarget.documentBusy &&
+          instruction !== '' && codePointLength(instruction) <= BRIEF_MAX_CHARS) {
         editTarget.onSubmit(instruction)
       }
       return
@@ -243,10 +247,12 @@ export function ToolComposer({
   const plainLength = editTarget === undefined && (parse.kind === 'plain' || parse.kind === 'escaped') ? codePointLength(draft) : 0
   const plainOverLength = plainLength > CHAT_TEXT_MAX_CHARS
   const overLength = length > BRIEF_MAX_CHARS || plainOverLength
-  const sendUnavailable = chatPending || workbenchBusy || editTarget?.preparing === true
+  const documentBusy = editTarget?.documentBusy === true
+  const sendUnavailable = chatPending || workbenchBusy || documentBusy || editTarget?.preparing === true
   const message = editIssue ?? (plainOverLength
     ? `${plainLength} of ${CHAT_TEXT_MAX_CHARS} characters — shorten your message to send it.`
-    : overLength ? briefCounterMessage(length) : workbenchBusy ? WAITING_MESSAGE : (blocked?.message ?? null))
+    : overLength ? briefCounterMessage(length) : documentBusy ? 'Wait for the current document edit to finish.'
+      : workbenchBusy ? WAITING_MESSAGE : (blocked?.message ?? null))
   const dialog = (
     <CustomiseRailDialog
       open={customising}
@@ -305,7 +311,7 @@ export function ToolComposer({
 
         {editTarget && (
           <div className="gm-composer__edit-target">
-            <span>Editing {editTarget.title} · whole document</span>
+            <span>Editing {editTarget.title} · {editTarget.field ?? 'whole document'}</span>
             <IconButton icon="close" ariaLabel="Clear document edit target" onClick={() => {
               editTarget.onClear()
               fieldRef.current?.focus()
@@ -372,13 +378,15 @@ export function ToolComposer({
             {...(menu.open ? { 'aria-controls': menu.listboxId } : {})}
             {...(menu.activeOptionId ? { 'aria-activedescendant': menu.activeOptionId } : {})}
             aria-invalid={overLength || undefined}
-            aria-describedby={overLength || editIssue ? messageId : undefined}
+            aria-describedby={overLength || editIssue || documentBusy ? messageId : undefined}
             ref={attachField}
           />
         </div>
         {editTarget ? (
           <Button variant="tonal" size="small" className="gm-composer__edit-submit" onClick={submit}
-            disabled={sendUnavailable || overLength || trimWire(draft) === ''}>Edit document</Button>
+            disabled={sendUnavailable || overLength || trimWire(draft) === ''}>
+            {editTarget.field ? 'Edit field' : 'Edit document'}
+          </Button>
         ) : <IconButton
           icon="send"
           // RAIL-3: the Send button says what it will run.
