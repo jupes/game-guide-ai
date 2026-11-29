@@ -45,6 +45,34 @@ Judge = a **fixed, independent** model (gpt-4o-mini), kept separate from the gen
 comparisons stay valid and free of self-enhancement bias (see the eval-strategy ADR). An
 "Unknown" judge verdict is excluded from pass-rate, not counted as a fail.
 
+## Response preference comparisons
+
+`ingestion.eval_response_preferences` runs Sage, Spell, Rules, and GM against
+the built-in answer references. It compares each default answer with the five
+model-facing choices. It also compares default and customized refusals on
+off-topic questions in Sage, Spell, and Rules. Stat-block density is a browser
+setting covered by the Profile and chat renderer tests.
+
+Run against the same seeded corpus and configured generator for the entire
+comparison. This explicit command performs 42 answer-pipeline runs. Each run
+can include retrieval, generation, and auxiliary model calls. Review the
+model and budget before running it with paid credentials. The command writes
+a new local file at the supplied path.
+
+```bash
+uv run python -m ingestion.eval_response_preferences --output response-preference-results.json
+```
+
+The report flags changed evidence, missing reference facts, bad citations,
+refusal failures, and a structured card lost relative to the default. It
+includes answer lengths, first citation positions, and answer text for
+reviewing whether the style was honored. For tone and factual review, present
+the two answers in a randomized order with the same question and references.
+Check which answer follows the intended style and whether either changes a
+rules fact or loses evidence. The process exits nonzero when the deterministic
+checks flag a pair. The unit tests use injected replies and spend no provider
+tokens.
+
 ## Known limitations (tracked follow-ups)
 
 - **Seed key-facts are sparse/conservative** — `CURATED_ANSWERS` is a starter set; expand toward
