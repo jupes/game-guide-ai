@@ -339,7 +339,7 @@ _CURRENT: ContextVar[Operation | None] = ContextVar("usage_capture_operation", d
 # KeyboardInterrupt cannot arrive inside it. Widening to BaseException would
 # swallow KeyboardInterrupt, SystemExit and genuine cancellation — strictly
 # worse than the hypothetical it guards against — and would diverge from
-# `service/metrics.record_safely` and `app._persist_turn`, which catch
+# `service/metrics.record_safely` and `chat_api._persist_turn`, which catch
 # Exception on this same path. Keep them aligned: change all three or none.
 def _warn(stage: str, exc: BaseException) -> None:
     """One bounded warning. The exception CLASS only — never its message, which

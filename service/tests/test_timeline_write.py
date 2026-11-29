@@ -34,7 +34,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from service import app as app_module
+from service import chat_api
 from service.app import (
     app,
     get_message_store,
@@ -399,7 +399,7 @@ def test_the_entry_write_is_never_reached_on_a_path_that_produced_no_answer(
     world: _World, client: TestClient, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     reached: list[str] = []
-    monkeypatch.setattr(app_module, "_record_timeline_entry", lambda *a, **k: reached.append("reached"))
+    monkeypatch.setattr(chat_api, "_record_timeline_entry", lambda *a, **k: reached.append("reached"))
     assert _ask(client, prompt="a control turn").status_code == 200
     assert reached == ["reached"], "the spy is not wired, so the assertion below would prove nothing"
     reached.clear()
@@ -483,20 +483,21 @@ def _span(source: str, node: ast.expr | ast.stmt | ast.arg) -> tuple[int, int]:
 
 
 def test_chat_gains_two_dependencies_and_one_call_and_nothing_else() -> None:
-    """Requirement 8: two dependency parameters, one call — placed after the
-    paired `_persist_turn` call, whose ids it passes on, and before `return
-    resp`, inside the `try:` — and no other mention of the timeline. A diff
-    can be read once; this fails the day someone moves the call.
+    """The route forwards both dependencies. A turn writes the timeline once,
+    after the paired history write and before returning the response."""
+    builder = ast.parse(inspect.getsource(chat_api.build_router)).body[0]
+    assert isinstance(builder, ast.FunctionDef)
+    [route] = [node for node in builder.body if isinstance(node, ast.FunctionDef) and node.name == "chat"]
+    args = route.args.args
+    defaults = dict(zip((a.arg for a in args[-len(route.args.defaults):]), route.args.defaults, strict=True))
+    assert ast.unparse(defaults["timeline"]) == "Depends(deps.get_timeline_store)"
+    assert ast.unparse(defaults["tdb"]) == "Depends(deps.get_timeline_database)"
+    [forward] = route.body
+    assert isinstance(forward, ast.Return) and isinstance(forward.value, ast.Call)
+    assert ast.unparse(forward.value.func) == "_answer_turn"
+    assert [ast.unparse(arg) for arg in forward.value.args[6:8]] == ["timeline", "tdb"]
 
-    F2 (PR #94 review): the `ast.Name` check below (`mentions`) only catches a
-    *new reference to the `timeline`/`tdb` parameters*. Mutant W6 added a call
-    to `get_timeline_store()`/`get_timeline_database()` — the dependency
-    *providers*, a different identifier — before `svc.answer`, and it
-    survived. The substring scan at the end of this test is independent of
-    identifiers: every place the text "timeline" (any case) appears anywhere
-    in this function's source must fall inside the two dependency parameters
-    or the one helper call."""
-    source = textwrap.dedent(inspect.getsource(app_module.chat))
+    source = textwrap.dedent(inspect.getsource(chat_api._answer_turn))
     tree = ast.parse(source)
     handler = tree.body[0]
     assert isinstance(handler, ast.FunctionDef)
@@ -519,19 +520,12 @@ def test_chat_gains_two_dependencies_and_one_call_and_nothing_else() -> None:
         "the timeline is named somewhere other than the one call"
     )
 
-    # F2: no other TEXT names it either (mutant W6). `timeline`/`tdb` are two
-    # adjacent parameters (agent-forge-harness-u2uj added `day` after them, so
-    # they are no longer necessarily the LAST two) and share no other tokens
-    # with the rest of the signature, so their combined span — name through
-    # default, for both — runs from the first parameter's start to the
-    # second's default's end. Found by name, not position, so an unrelated
-    # parameter added after `tdb` cannot silently widen this span.
+    # Catch additional provider names as well as uses of the parameter names.
     args = handler.args.args
     timeline_param, tdb_param = next(a for a in args if a.arg == "timeline"), next(a for a in args if a.arg == "tdb")
     assert args.index(tdb_param) == args.index(timeline_param) + 1, "timeline and tdb must stay adjacent"
-    defaulted = dict(zip(args[-len(handler.args.defaults):], handler.args.defaults, strict=True))
     allowed = [
-        (_span(source, timeline_param)[0], _span(source, defaulted[tdb_param])[1]),
+        (_span(source, timeline_param)[0], _span(source, tdb_param)[1]),
         _span(source, record),
     ]
     lowered = source.lower()

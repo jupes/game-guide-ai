@@ -23,7 +23,7 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.tracers.context import collect_runs
 
 from service import tool_invocations
-from service.app import ERROR_STATUS, normalize_llm_error
+from service.chat_api import ERROR_STATUS, normalize_llm_error
 from service.model_catalog import CATALOG, DEFAULT_ALIAS, workbench_profile
 from service.providers import ProviderClientFactory
 from service.tool_invocation_store import ATTEMPT_MAX, InvocationRow
@@ -56,7 +56,7 @@ def _status(code: int) -> httpx.Response:
     return httpx.Response(code, request=_REQUEST)
 
 
-#: One instance of every class `service.app.normalize_llm_error` names.
+#: One instance of every class `service.chat_api.normalize_llm_error` names.
 PROVIDER_ERRORS: list[BaseException] = [
     openai.RateLimitError("x", response=_status(429), body=None),
     openai.ContentFilterFinishReasonError(),
