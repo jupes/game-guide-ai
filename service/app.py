@@ -15,7 +15,6 @@ from __future__ import annotations
 import email.message
 import logging
 import threading
-import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -45,6 +44,7 @@ from . import (
     groups_api,
     job_driver,
     media_objects,
+    platform_api,
     reveals_api,
     seats_api,
     service_runtime,
@@ -58,21 +58,7 @@ from .db import Database
 from .gm_streams import GmStreams
 from .history import ConversationUnavailable, MessageStore
 from .jobs import PostgresJobQueue
-from .metrics import (
-    BooleanMetricPoint,
-    CategoricalMetricPoint,
-    MetricBatch,
-    MetricLabels,
-    MetricsSink,
-    NoopMetricsSink,
-    NumericMetricPoint,
-    record_safely,
-)
-from .model_catalog import (
-    AUTO_PUBLIC_ENTRY,
-    enabled_profiles,
-    public_model_entry,
-)
+from .platform_api import capture_chat_metrics, get_metrics_sink
 from .rag import RagService
 from .reveals import Reveals
 from .route_errors import RouteErrors
@@ -159,12 +145,6 @@ def get_timeline_database() -> Database | None:
     return _state.get("db") if "timeline" in _state else None
 
 
-async def get_metrics_sink(request: Request) -> MetricsSink:
-    # A sync dependency hands this Request, including its parsed body, to a worker thread.
-    # This app-state lookup needs no worker and can release the request on the event loop.
-    return getattr(request.app.state, "metrics_sink", NoopMetricsSink())
-
-
 # ── Auth (x5bz.2) ─────────────────────────────────────────────────────────────
 
 def get_auth_store() -> AuthStore:
@@ -201,63 +181,10 @@ def require_session(
     return account_session.require_session(request, store)
 
 
-def _chat_error_category(status_code: int) -> str:
-    if status_code == 422:
-        return "validation"
-    if status_code in {502, 503}:
-        return "dependency"
-    if status_code >= 500:
-        return "handler"
-    return "unknown"
-
-
 # Convert unhandled route and dependency errors before chat metrics and the
 # security-header layer see the response.
 app.add_middleware(RouteErrors)
-
-
-@app.middleware("http")
-async def capture_chat_metrics(request: Request, call_next):
-    if request.url.path != "/chat":
-        return await call_next(request)
-
-    started_at = time.perf_counter()
-    response = await call_next(request)
-    sink = await get_metrics_sink(request)
-    labels = MetricLabels(route_template="/chat")
-    record_safely(
-        sink,
-        NumericMetricPoint(
-            name="service.chat.duration_ms",
-            kind="numeric",
-            unit="ms",
-            value=(time.perf_counter() - started_at) * 1000,
-            labels=labels,
-        ),
-    )
-    is_error = response.status_code >= 400
-    record_safely(
-        sink,
-        BooleanMetricPoint(
-            name="service.chat.error",
-            kind="boolean",
-            unit="boolean",
-            value=is_error,
-            labels=labels,
-        ),
-    )
-    if is_error:
-        record_safely(
-            sink,
-            CategoricalMetricPoint(
-                name="service.chat.error_category",
-                kind="categorical",
-                unit="category",
-                value=_chat_error_category(response.status_code),
-                labels=labels,
-            ),
-        )
-    return response
+app.middleware("http")(capture_chat_metrics)
 
 
 # The job hook wraps capture_chat_metrics so job time stays outside chat duration.
@@ -277,35 +204,10 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 @app.get("/healthz")
 def healthz() -> dict[str, object]:
-    # `migrations` (1kg.1.5) is a field of its own: `status` and `ready` are what
-    # both Compose health checks assert, and neither changes meaning. It says
-    # `current`, `ahead` (an older build on a newer schema, mid-rollout),
-    # `unavailable` (no database yet; the instance keeps looking), `failed` (the
-    # database came back with a schema this build refuses) or `unchecked` (a
-    # process that never ran the startup path, like the E2E stub) — and never a
-    # version.
-    status: dict[str, object] = {
-        "status": "ok",
-        "ready": "rag" in _state,
-        "migrations": str(_state.get("migrations", "unchecked")),
-    }
-    streams = _state.get("table_streams")
-    if streams is not None:
-        gm = _state.get("gm_streams")
-        status["realtime"] = streams.health(gm_count=gm.stream_count if gm is not None else None)
-    return status
+    return platform_api.health_payload(_state)
 
 
-@app.get("/models")
-def get_models() -> dict[str, object]:
-    """Server-owned model catalog (agent-forge-harness-b8o.1, Checkpoint 1),
-    as the client may know it: public ids and tier labels only (D-9, au3).
-    Never an alias, model or provider name, secret name, base URL, or the
-    exact provider model/snapshot string — see model_catalog.PUBLIC_MODELS."""
-    return {
-        "default": "auto",
-        "models": [dict(AUTO_PUBLIC_ENTRY), *(public_model_entry(p) for p in enabled_profiles())],
-    }
+app.get("/models")(platform_api.get_models)
 
 
 def _require_json(request: Request) -> None:
@@ -333,16 +235,7 @@ app.include_router(chat_api.build_router(chat_api.ChatDeps(
 )))
 
 
-@app.post("/metrics/ui", status_code=status.HTTP_202_ACCEPTED)
-def record_ui_metrics(
-    batch: MetricBatch,
-    sink: MetricsSink = Depends(get_metrics_sink),
-) -> dict[str, int]:
-    if any(not point.name.startswith("ui.") for point in batch.points):
-        raise HTTPException(status_code=422, detail="only UI metrics are accepted")
-    for point in batch.points:
-        record_safely(sink, point)
-    return {"accepted": len(batch.points)}
+app.post("/metrics/ui", status_code=status.HTTP_202_ACCEPTED)(platform_api.record_ui_metrics)
 
 
 app.include_router(conversation_history_api.build_router(
