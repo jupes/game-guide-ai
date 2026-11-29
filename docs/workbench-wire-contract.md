@@ -894,6 +894,21 @@ removed seat's sheet stays linked until an explicit unlink, and `GET
 campaign's archived or concluded state. The read takes no lock, advances
 nothing and writes no row.
 
+### Player-safe document copy
+
+`POST /campaigns/{campaign_id}/documents/{document_id}/player-copy` prepares
+one Markdown artifact for the owning GM. Send a versioned
+`PlayerDocumentCopyRequest` with `source.kind` set to `table` or `current`.
+The table source uses the live table-wide slot's exact pinned version and mask.
+When that slot is empty or holds a different document, the route responds
+with a conflict. The current source accepts a mask and seals the current
+saved version. Both sources use the same table field projection.
+
+`PlayerDocumentCopy` returns the source, document type, saved version number,
+safe filename and exact Markdown for both the preview and download. The
+filename uses the server's UTC date. The document name contributes to the
+title and filename only when it is in the selected mask.
+
 ### AI edits
 
 | Route | Successful response |

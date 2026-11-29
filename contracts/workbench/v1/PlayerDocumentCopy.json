@@ -1,0 +1,22 @@
+{
+  "schema": "PlayerDocumentCopy",
+  "direction": "response",
+  "note": "The preview and download use these exact Markdown bytes. The filename is derived from the allowlisted projection.",
+  "valid": [
+    { "name": "a prepared current copy", "value": {
+      "schema_version": 1, "source": "current", "type": "npc", "version_number": 2,
+      "filename": "coast-npc-dossier-players-20261128.md", "markdown": "# NPC Dossier\n\n## Voice\n\nQuiet\n"
+    } }
+  ],
+  "invalid": [
+    { "name": "a filename with a directory separator", "why": "The document suggests a safe filename only", "value": {
+      "schema_version": 1, "source": "table", "type": "npc", "version_number": 2,
+      "filename": "../coast.md", "markdown": "# NPC Dossier\n"
+    } },
+    { "name": "a copied resource identifier", "why": "No linked resource IDs are emitted", "value": {
+      "schema_version": 1, "source": "current", "type": "npc", "version_number": 2,
+      "filename": "coast-npc-dossier-players-20261128.md", "markdown": "# NPC Dossier\n",
+      "document_id": "doc_exportcanary"
+    } }
+  ]
+}

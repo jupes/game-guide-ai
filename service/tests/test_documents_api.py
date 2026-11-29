@@ -60,6 +60,7 @@ from service.document_wire import encode_history_cursor, encode_library_cursor
 from service.hashing import HashingCapacityError, hash_password
 from service.history import InMemoryMessageStore
 from service.ratelimit import RateLimited
+from service.reveal_store import LiveCopy, PictureEntry, RevealPicture
 from service.session import SessionData
 from service.table_session_store import InMemoryTableSessionStore, TableSession, no_slots
 from service.timeline_store import InMemoryTimelineStore, new_entry_id
@@ -326,6 +327,8 @@ def _routes(campaign: str, document: str, *, base: int = 1, number: str = "1") -
         ("GET", _doc(campaign, document, f"/versions/{number}"), None),
         ("POST", _doc(campaign, document, "/restore"), {"schema_version": 1, "version_number": 1}),
         ("POST", _doc(campaign, document, "/seal"), None),
+        ("POST", _doc(campaign, document, "/player-copy"),
+         {"schema_version": 1, "source": {"kind": "current", "mask": ["name"]}}),
     ]
 
 
@@ -389,6 +392,77 @@ def test_citation_attachment_uses_gm_origin_and_body_guards(client: TestClient, 
     assert client.post(path, json=body, headers={"origin": "https://elsewhere.example"}).status_code == 403
     refused = client.post(path, json={**body, "bibliography": [CANARY]})
     assert refused.status_code == 422 and CANARY not in refused.text
+
+
+def test_player_copy_uses_only_projected_fields_and_derives_its_name(client: TestClient, world: _World) -> None:
+    campaign = world.campaign(name="Côte / North")
+    document = world.document(campaign, data={
+        "name": CANARY, "voice": "At dusk. ![pixel](https://example.invalid/secret)",
+        "true_identity": "Private identity", "tags": ["Private tag"],
+    })
+    path = _doc(campaign, document, "/player-copy")
+    body = {"schema_version": 1, "source": {"kind": "current", "mask": ["voice"]}}
+    assert not world.record(campaign, document).version.is_sealed
+    refused = client.post(path, json={"schema_version": 1, "source": {"kind": "current", "mask": ["true_identity"]}})
+    assert refused.status_code == 422 and "Private identity" not in refused.text
+    assert not world.record(campaign, document).version.is_sealed
+
+    copy = client.post(path, json=body)
+    assert copy.status_code == 200 and copy.headers.get_list("cache-control") == ["no-store"]
+    assert copy.json() == {
+        "schema_version": 1, "source": "current", "type": "npc", "version_number": 1,
+        "filename": "cote-north-npc-dossier-players-20260901.md",
+        "markdown": "# NPC Dossier\n\n## Voice\n\nAt dusk\\. \\!［pixel］\\(https:∕∕example\\.invalid/secret\\)\n",
+    }
+    assert CANARY.casefold() not in copy.text.casefold()
+    assert "Private tag" not in copy.text and "Private identity" not in copy.text
+    assert world.record(campaign, document).version.is_sealed
+    assert "https://" not in copy.text
+    world.inject(document, type_version=99)
+    unsupported = client.post(path, json=body)
+    assert unsupported.status_code == 409 and unsupported.json()["detail"]["code"] == "document_unsupported"
+    assert CANARY.casefold() not in unsupported.text.casefold()
+    _as(GM_B)
+    assert client.post(path, json=body).json() == NOT_FOUND
+    _as(PLAYER, "player")
+    assert client.post(path, json=body).status_code == 403
+
+
+def test_player_copy_uses_the_table_pin_and_refuses_a_private_only_slot(
+    client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign = world.campaign()
+    document = world.document(campaign, data={"name": CANARY, "voice": "The first voice"})
+    assert client.post(_doc(campaign, document, "/seal")).status_code == 200
+    newer = _patch(client, campaign, document, 1, {"voice": "Private rewrite"})
+    assert newer.status_code == 200 and newer.json()["version"]["number"] == 2
+    copy = LiveCopy("disclosure", document, "npc", 1, ("voice",))
+    table = PictureEntry("table", None, 1, copy)
+    private = PictureEntry("participant", "seat", 1, copy)
+
+    class PictureSource:
+        entries = (PictureEntry("table", None, 0, None), private)
+
+        def picture(
+            self, unit: InMemoryTransaction, campaign_id: str, *, owner_id: int, now: datetime,
+        ) -> RevealPicture:
+            assert campaign_id == campaign and owner_id == GM_A and now == world.now[0]
+            return RevealPicture("session", campaign, 1, 1, self.entries)
+
+    source = PictureSource()
+    monkeypatch.setitem(app.dependency_overrides, documents_api.get_export_reveals, lambda: source)
+    path = _doc(campaign, document, "/player-copy")
+    body = {"schema_version": 1, "source": {"kind": "table"}}
+    denied = client.post(path, json=body)
+    assert denied.status_code == 409 and "Private rewrite" not in denied.text
+    source.entries = (table, private)
+    old = client.post(path, json=body)
+    assert old.status_code == 200
+    assert old.json()["version_number"] == 1
+    assert old.json()["markdown"] == "# NPC Dossier\n\n## Voice\n\nThe first voice\n"
+    assert CANARY.casefold() not in old.text.casefold() and "Private rewrite" not in old.text
+    assert not world.record(campaign, document).version.is_sealed
+    assert client.post(_doc(campaign, MISSING_DOC, "/player-copy"), json=body).json() == NOT_FOUND
 
 
 # ── A-2 to A-4: create ───────────────────────────────────────────────────────
@@ -951,7 +1025,7 @@ def test_the_first_store_call_of_every_transaction_is_the_ownership_read(client:
     firsts: dict[int, tuple[str, Any]] = {}
     for unit, call, owner in world.calls:
         firsts.setdefault(unit, (call, owner))
-    assert len(firsts) == 8
+    assert len(firsts) == 9
     assert set(firsts.values()) == {("campaigns.get", GM_A)}
 
 
@@ -1074,6 +1148,7 @@ def test_the_openapi_of_the_document_routes_names_no_owner() -> None:
         document + "/versions/{number}": {"get"},
         document + "/restore": {"post"},
         document + "/bibliography": {"post"},
+        document + "/player-copy": {"post"},
         document + "/seal": {"post"},
         document + "/archive": {"post"},
         document + "/unarchive": {"post"},
@@ -1159,8 +1234,8 @@ def test_no_document_route_takes_the_campaign_lock_or_moves_the_revision(client:
     for method, path, body in _routes(campaign, document, base=2):
         assert _send(client, method, path, body).status_code in {200, 201}, path
     units = world.db.units[opened:]
-    assert len(units) == 8
-    assert [unit.campaign_locks for unit in units] == [[]] * 8
+    assert len(units) == 9
+    assert [unit.campaign_locks for unit in units] == [[]] * 9
     assert world.revision(campaign) == revision
 
 

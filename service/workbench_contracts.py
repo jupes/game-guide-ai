@@ -2797,6 +2797,33 @@ class RevealRequest(_Contract):
     audience: RevealAudience
 
 
+class PlayerCopyTable(_Contract):
+    kind: Literal["table"]
+
+
+class PlayerCopyCurrent(_Contract):
+    kind: Literal["current"]
+    mask: Mask
+
+
+class PlayerDocumentCopyRequest(_Contract):
+    """An explicit choice of the table slot or a mask on the current version."""
+
+    schema_version: SchemaVersion
+    source: Annotated[PlayerCopyTable | PlayerCopyCurrent, Field(discriminator="kind")]
+
+
+class PlayerDocumentCopy(_Contract):
+    """The prepared artifact. The preview and file are the same Markdown."""
+
+    schema_version: SchemaVersion
+    source: Literal["table", "current"]
+    type: DocumentTypeId
+    version_number: VersionNumber
+    filename: Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z0-9-]{1,98}\.md$")]
+    markdown: Annotated[str, StringConstraints(strict=True, min_length=1)]
+
+
 class _StopBase(_Contract):
     """Decision X-3: **no epoch on any Stop.** A narrowing is never stale, never
     queued and never refused for state, so there is no number to be stale
@@ -4213,6 +4240,8 @@ CONTRACT_SCHEMAS: dict[str, TypeAdapter[Any]] = {
     "RevealAudience": TypeAdapter(RevealAudience, config=_HIDE_INPUT),
     "RevealSlotRef": TypeAdapter(RevealSlotRef, config=_HIDE_INPUT),
     "RevealRequest": TypeAdapter(RevealRequest),
+    "PlayerDocumentCopyRequest": TypeAdapter(PlayerDocumentCopyRequest),
+    "PlayerDocumentCopy": TypeAdapter(PlayerDocumentCopy),
     "RevealStopRequest": TypeAdapter(RevealStopRequest, config=_HIDE_INPUT),
     "RevealLive": TypeAdapter(RevealLive),
     "RevealState": TypeAdapter(RevealState),
