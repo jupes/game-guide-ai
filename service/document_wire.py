@@ -213,6 +213,7 @@ def to_document(record: DocumentRecord) -> Document:
             "type": record.type,
             "type_version": record.type_version,
             "data": data,
+            "bibliography": record.bibliography,
             "write_revision": record.write_revision,
             "version": to_version(record.version),
             "archived": record.archived_at is not None,
@@ -233,6 +234,7 @@ def to_snapshot(snapshot: VersionSnapshot) -> DocumentVersionSnapshot:
             "type_version": snapshot.type_version,
             "version": to_version(snapshot.version),
             "data": data,
+            "bibliography": snapshot.bibliography,
         },
     )
 

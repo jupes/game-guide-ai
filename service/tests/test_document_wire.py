@@ -15,12 +15,16 @@ from typing import Any
 import pytest
 
 from service import document_wire as wire
+from service.document_editing import build_edit_messages
+from service.document_edits import _target
 from service.document_store import DocumentRecord, LibraryRow, VersionRecord, VersionSnapshot
 from service.workbench_contracts import (
     VERSION_NUMBER_MAX,
     AssetRef,
+    DocumentScope,
     DocumentTypeId,
     LibraryCategory,
+    TextInstruction,
     check_fields,
 )
 
@@ -48,6 +52,41 @@ def _record(data: Any, *, doc_type: str = "npc", type_version: int = 1, archived
         field_revisions={"name": 1}, archived_at=T0 if archived else None, linked_participant_id=None,
         created_at=T0, updated_at=T0, version=_version(),
     )
+
+
+def test_lore_bibliography_is_optional_owner_response_metadata() -> None:
+    data = {"name": "Harbour Notes"}
+    record = _record(data, doc_type="lore")
+    assert "bibliography" not in wire.to_document(record).model_dump()
+    references = [{"n": 2, "book": "Private citation canary", "chapter": None, "section": "Cover", "page": 7}]
+    cited = replace(record, bibliography=references)
+    snapshot = VersionSnapshot(record.version, "lore", 1, data, references)
+    for result in (wire.to_document(cited), wire.to_snapshot(snapshot)):
+        assert result.model_dump()["bibliography"] == references
+        assert result.data == data
+        assert "Private citation canary" not in repr(result)
+    assert "Private citation canary" not in repr(cited)
+    assert "Private citation canary" not in repr(snapshot)
+    assert "bibliography" not in wire.to_version(record.version).model_dump()
+    target = _target(
+        cited, DocumentScope(kind="document"), TextInstruction(kind="text", text="Expand the notes"),
+        cited.write_revision,
+    )
+    messages = build_edit_messages(target)
+    assert any("Harbour Notes" in str(message.content) for message in messages)
+    assert all("Private citation canary" not in str(message.content) for message in messages)
+
+
+def test_bibliography_refuses_wrong_kind_unordered_labels_and_passage_text() -> None:
+    ref = {"n": 2, "book": "Rules reference", "chapter": None, "section": "Cover", "page": None}
+    for kind, bibliography in (
+        ("npc", [ref]),
+        ("lore", [ref, {**ref, "n": 1}]),
+        ("lore", [{**ref, "snippet": "Private passage"}]),
+    ):
+        with pytest.raises(wire.DocumentUnsupported, match="unreadable") as refusal:
+            wire.to_document(replace(_record({"name": "Notes"}, doc_type=kind), bibliography=bibliography))
+        assert "Private passage" not in str(refusal.value)
 
 
 # ── W-1: what is stored ──────────────────────────────────────────────────────

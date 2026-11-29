@@ -1463,7 +1463,40 @@ class _TypedFields(_Contract):
     type_version: Annotated[WireInt, Field(ge=1, le=1000)]
 
 
-class Document(_TypedFields):
+class BibliographicReference(_Contract):
+    """Inert attribution to a cited passage, as it was numbered in Rules."""
+
+    n: Annotated[WireInt, Field(ge=1, le=RULES_MAX_CITATIONS)]
+    book: _CardTitle = Field(repr=False)
+    chapter: _CardTitle | None = Field(repr=False)
+    section: _CardTitle | None = Field(repr=False)
+    page: Annotated[WireInt, Field(ge=0, le=2_147_483_647)] | None
+
+
+def _ordered_references(references: list[BibliographicReference]) -> list[BibliographicReference]:
+    if any(first.n >= second.n for first, second in zip(references, references[1:], strict=False)):
+        raise ValueError("bibliography numbers must strictly increase")
+    return references
+
+
+Bibliography = Annotated[
+    list[BibliographicReference],
+    Field(min_length=1, max_length=RULES_MAX_CITATIONS),
+    AfterValidator(_ordered_references),
+]
+
+
+class _DocumentWithBibliography(_TypedFields):
+    bibliography: Bibliography | None = Field(default=None, repr=False, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _bibliography_is_lore(self) -> Self:
+        if self.bibliography is not None and self.type is not DocumentTypeId.LORE:
+            raise ValueError("only Lore can have a bibliography")
+        return self
+
+
+class Document(_DocumentWithBibliography):
     """The GM-side read of a document, and the answer to every document write.
     It carries its current version only, never its history, and nothing about
     reveal: that is server state with a resource of its own (CANVAS-33)."""
@@ -1490,7 +1523,7 @@ class Document(_TypedFields):
         return self
 
 
-class DocumentVersionSnapshot(_TypedFields):
+class DocumentVersionSnapshot(_DocumentWithBibliography):
     """The content of one version: the history preview, and old text beside new
     when a live reveal is updated (REVEAL-7). It is a read of history, so it
     has no write revision — nobody may base a write on the past."""

@@ -919,6 +919,23 @@ export const DocumentVersionSchema = z
   })
 export type DocumentVersion = z.infer<typeof DocumentVersionSchema>
 
+const BibliographicReferenceSchema = z.strictObject({
+  n: z.number().int().min(1).max(RULES_MAX_CITATIONS),
+  book: cardLine(CARD_TITLE_MAX_CHARS),
+  chapter: cardLine(CARD_TITLE_MAX_CHARS).nullable(),
+  section: cardLine(CARD_TITLE_MAX_CHARS).nullable(),
+  page: z.number().int().min(0).max(2_147_483_647).nullable(),
+})
+
+const bibliography = z.array(BibliographicReferenceSchema).min(1).max(RULES_MAX_CITATIONS)
+  .refine((items) => items.every((item, i) => i === 0 || items[i - 1].n < item.n),
+    'bibliography numbers must strictly increase')
+  .nullish()
+
+function bibliographyFitsDocument(doc: { type: DocumentTypeId; bibliography?: z.infer<typeof bibliography> }) {
+  return doc.type === 'lore' || doc.bibliography == null
+}
+
 /** The GM-side read of a document, and the answer to every document write. It
  * carries its current version only, and nothing about reveal (CANVAS-33). */
 export const DocumentSchema = z
@@ -928,6 +945,7 @@ export const DocumentSchema = z
     campaign_id: OpaqueIdSchema,
     ...typedShape,
     data: rawFields,
+    bibliography,
     write_revision: WriteRevisionSchema,
     version: DocumentVersionSchema,
     /** Decision LIB-16. */
@@ -935,6 +953,7 @@ export const DocumentSchema = z
     created_at: TimestampSchema,
     updated_at: TimestampSchema,
   })
+  .refine(bibliographyFitsDocument, 'only Lore can have a bibliography')
   .transform((doc, ctx) => ({ ...doc, data: readFields(doc, doc.data, 'data', { whole: true, strict: false, required: false }, ctx) }))
 export type Document = z.infer<typeof DocumentSchema>
 
@@ -946,7 +965,9 @@ export const DocumentVersionSnapshotSchema = z
     ...typedShape,
     version: DocumentVersionSchema,
     data: rawFields,
+    bibliography,
   })
+  .refine(bibliographyFitsDocument, 'only Lore can have a bibliography')
   .transform((doc, ctx) => ({ ...doc, data: readFields(doc, doc.data, 'data', { whole: true, strict: false, required: false }, ctx) }))
 export type DocumentVersionSnapshot = z.infer<typeof DocumentVersionSnapshotSchema>
 

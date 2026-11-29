@@ -159,10 +159,16 @@ Rules the runner or CI enforce:
 | `0030_gm_stream_connections.sql` | `campaign` | Reserves four GM stream permits across all service instances. Each one is tied to its campaign and owner and can be reclaimed when its lease expires. The sixteen participant and screen permits remain available to the table. |
 | `0031_table_audio_presence.sql` | `campaign` | Adds up to 16 page registrations for reporting table sound status and a generation check that prevents old registrations from surviving revocation. |
 | `0032_retained_edit_selections.sql` | `campaign` | Indexes owner, campaign and document identifiers for edit rows that still retain a selection. Permanent deletion uses it to clear those copies efficiently. |
+| `0038_document_version_bibliography.sql` | `campaign` | Adds a nullable private bibliography to each document version. Existing versions keep an empty bibliography. |
 
 ## 3. Roll forward, never back
 
 There are no down migrations. A schema mistake is fixed by the next migration.
+
+For versioned Lore citations, deploy the bibliography-aware writers from
+1kg.5.6.1 to all instances before enabling citation attachment in 1kg.5.6.2.
+Once citations exist, the first release is the oldest safe rollback target.
+Earlier writers can omit the bibliography when they create a version.
 
 - **Every migration must work with the previous release's code.** During a rollout
   both builds run against the same database, and rolling back the *image* — sending
