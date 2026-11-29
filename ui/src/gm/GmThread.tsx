@@ -43,6 +43,7 @@
  */
 
 import * as React from 'react'
+import { Button } from '../ds/Button'
 import { ChatMessage } from '../ds/ChatMessage'
 import { DiceRoll } from '../ds/DiceRoll'
 import { SpellCard } from '../ds/SpellCard'
@@ -54,6 +55,7 @@ import { AssistantLane, type AssistantLaneProps } from './AssistantLane'
 import { AssistantDocumentLink } from './AssistantDocumentLink'
 import { AssistantText } from './AssistantText'
 import { toSpellCardProps, toStatBlockCardProps } from './adapters'
+import { recoverAssistantEdit } from './documentApi'
 import type { ChatMode } from '../api'
 import type { DocumentLink, EditInvocation } from './contracts'
 import type { EditAction } from './SelectionBar'
@@ -63,7 +65,7 @@ import { ThreadImageCard } from './ThreadImageCard'
 import { CUE_REMOVED_EVENT, readCue } from './cueApi'
 import type { Cue } from './contracts'
 import type { AnswerState, DividerTurn, ExchangeTurn, GmTurn, LaneAnswer } from './gmTimeline'
-import { LANE_COPY, documentLinkMeta } from './laneState'
+import { LANE_ACTION_LABEL, LANE_COPY, documentLinkMeta } from './laneState'
 import { toolById } from './registry'
 import './AssistantLane.css'
 import './GmThread.css'
@@ -326,7 +328,8 @@ function Outcome({
     case 'unreadable':
       return <AssistantLane invocation={null} onOpenDocument={onOpenDocument ?? noCanvas} />
     case 'edit':
-      return <EditOutcome turn={turn} onOpenDocument={onOpenDocument} />
+      return <EditOutcome key={`${campaignId ?? ''}:${turn.invocation.invocation_id}`}
+        turn={turn} campaignId={campaignId} onOpenDocument={onOpenDocument} />
     case 'attached_image':
       return <ChatMessage role="dm" author="You · attached">
         {campaignId
@@ -361,34 +364,94 @@ function savedEditStatus(invocation: EditInvocation): { state: string; message: 
   }
 }
 
-function EditOutcome({ turn, onOpenDocument }: {
+function EditOutcome({ turn, campaignId, onOpenDocument }: {
   turn: Extract<ExchangeTurn, { kind: 'edit' }>
+  campaignId?: string
   onOpenDocument?: (link: DocumentLink) => void
 }): React.JSX.Element {
-  const { document, invocation } = turn
-  if (invocation.result?.outcome === 'changed') {
-    const { prose, version_number: version } = invocation.result
-    return (
-      <LaneFrame state="done" badge={`EDIT · v${version}`}>
-        {invocation.cancel_requested && <p className="assistant-lane__note">{LANE_COPY.lateFinish}</p>}
-        <div className="assistant-lane__body">
-          {prose !== '' && <AssistantText source={prose} />}
-          {documentLinkMeta(document) === null
-            ? <p className="assistant-lane__placeholder">{LANE_COPY.newerVersion}</p>
-            : onOpenDocument
-              ? <AssistantDocumentLink link={document} onOpen={onOpenDocument} />
-              : <p className="assistant-lane__note gm-thread__edit-title">{document.title}</p>}
-        </div>
-      </LaneFrame>
-    )
-  }
+  const [checked, setChecked] = React.useState<EditInvocation | null>(null)
+  const [workingAction, setWorkingAction] = React.useState<'check' | 'cancel' | null>(null)
+  const [feedback, setFeedback] = React.useState<string | null>(null)
+  const request = React.useRef<AbortController | null>(null)
+  const actionGroup = React.useRef<HTMLDivElement>(null)
+  const cancelButton = React.useRef<HTMLButtonElement>(null)
+  const heading = React.useRef<HTMLDivElement>(null)
+  const recoverFocus = React.useRef(false)
+
+  const invocation = checked ?? turn.invocation
+  const allowRecovery = campaignId !== undefined && turn.invocation.status === 'working'
+  const changed = invocation.result?.outcome === 'changed' ? invocation.result : null
   const { state, message } = savedEditStatus(invocation)
+  const liveMessage = workingAction === 'check' ? 'Checking edit status…'
+    : workingAction === 'cancel' ? 'Requesting cancellation…'
+    : feedback ?? (invocation.cancel_requested && invocation.status === 'working' ? 'Cancellation requested.' : message)
+
+  React.useEffect(() => () => request.current?.abort(), [])
+  React.useLayoutEffect(() => {
+    const active = document.activeElement
+    if (recoverFocus.current && (active === null || active === document.body)) heading.current?.focus()
+    recoverFocus.current = false
+  })
+
+  async function recover(action: 'check' | 'cancel'): Promise<void> {
+    if (!campaignId || request.current || invocation.status !== 'working'
+        || (action === 'cancel' && invocation.cancel_requested)) return
+    const pending = new AbortController()
+    request.current = pending
+    setWorkingAction(action)
+    setFeedback(null)
+    const result = await recoverAssistantEdit(campaignId, turn.document.document_id, invocation.invocation_id, action, pending.signal)
+    if (pending.signal.aborted) return
+    request.current = null
+    setWorkingAction(null)
+    if (result.kind !== 'ok') {
+      setFeedback(result.kind === 'unavailable' ? 'This edit is unavailable.'
+        : action === 'cancel' ? 'Could not confirm the cancellation. Check the current status.'
+          : 'Could not check the edit status. Try again.')
+      return
+    }
+    const active = document.activeElement
+    const next = result.invocation
+    recoverFocus.current = next.status !== 'working'
+      ? actionGroup.current?.contains(active) === true
+      : next.cancel_requested && active === cancelButton.current
+    setChecked(next)
+    if (next.status === 'working' && !next.cancel_requested) setFeedback('The assistant edit is still in progress.')
+  }
+
+  const title = <p className="assistant-lane__note gm-thread__edit-title">{turn.document.title}</p>
   return (
-    <LaneFrame state={state} badge="EDIT">
-      <p className="assistant-lane__note gm-thread__edit-title">{document.title}</p>
+    <LaneFrame state={state} badge={changed ? `EDIT · v${changed.version_number}` : 'EDIT'}
+      headingRef={allowRecovery ? heading : undefined}>
+      {!changed && title}
       {invocation.status === 'done' && invocation.cancel_requested
         && <p className="assistant-lane__note">{LANE_COPY.lateFinish}</p>}
-      <p className="assistant-lane__progress assistant-lane__status-text">{message}</p>
+      {(!changed || allowRecovery) && (
+        <p role={allowRecovery ? 'status' : undefined}
+          className={changed ? 'assistant-lane__sr-only' : 'assistant-lane__progress assistant-lane__status-text'}>
+          {changed ? `Assistant edit saved as version ${changed.version_number}.` : liveMessage}
+        </p>
+      )}
+      {changed && (
+        <div className="assistant-lane__body">
+          {changed.prose !== '' && <AssistantText source={changed.prose} />}
+          {documentLinkMeta(turn.document) === null
+            ? <p className="assistant-lane__placeholder">{LANE_COPY.newerVersion}</p>
+            : onOpenDocument
+              ? <AssistantDocumentLink link={turn.document} onOpen={onOpenDocument} />
+              : title}
+        </div>
+      )}
+      {allowRecovery && invocation.status === 'working' && (
+        <div className="assistant-lane__actions" ref={actionGroup}>
+          <Button variant="text" size="small" aria-disabled={workingAction !== null}
+            onClick={() => void recover('check')}>{LANE_ACTION_LABEL['check-again']}</Button>
+          {!invocation.cancel_requested && (
+            <Button ref={cancelButton} variant="text" size="small" aria-disabled={workingAction !== null}
+              onClick={() => void recover('cancel')}>{LANE_ACTION_LABEL.cancel}</Button>
+          )}
+        </div>
+      )}
     </LaneFrame>
   )
 }
@@ -421,14 +484,15 @@ function AttachedCueCard({ campaignId, cueId }: { campaignId: string; cueId: str
 }
 
 /** The lane's chrome, shared with `AssistantLane` through its stylesheet. */
-function LaneFrame({ state, badge, children }: {
+function LaneFrame({ state, badge, children, headingRef }: {
   state: string
   badge?: string
   children: React.ReactNode
+  headingRef?: React.Ref<HTMLDivElement>
 }): React.JSX.Element {
   return (
     <div className="assistant-lane" data-state={state}>
-      <div className="assistant-lane__header">
+      <div className="assistant-lane__header" ref={headingRef} tabIndex={headingRef ? -1 : undefined}>
         <span className="material-symbols-rounded assistant-lane__icon" aria-hidden="true">
           castle
         </span>

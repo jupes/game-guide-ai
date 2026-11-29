@@ -347,7 +347,7 @@ function text(min: number, max: number) {
 /** Opaque, fragment-safe and log-safe. Conversation ids are UUIDs today and fit. */
 const OpaqueIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 /** Client-minted, and an invocation's idempotency key (RAIL-18). */
-const InvocationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/)
+export const InvocationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/)
 /** One grammar for every timestamp (CANVAS-27): seconds, at most microseconds, and
  * `Z` or a `+HH:MM` offset. The server carries the same pattern; `z.iso.datetime`
  * then checks that the moment exists. Formatting for people is the client's job. */
