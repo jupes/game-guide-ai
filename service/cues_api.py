@@ -392,6 +392,7 @@ def build_router(
     @router.get(f"{PLAYBACK}/presence", include_in_schema=False)
     def presence(
         campaign_id: str, session_id: str, user: User, db: DB, clock: Clock, response: Response,
+        metrics: Metrics,
     ) -> PresenceEvent:
         if not ident.is_id(ident.CAMPAIGN, campaign_id) or not ident.is_id(ident.TABLE_SESSION, session_id):
             not_found()
@@ -404,6 +405,8 @@ def build_router(
             raise unavailable("Table presence is unavailable.") from None
         response.headers["X-Table-Audio-Enabled"] = "1" if enabled_now else "0"
         response.headers["X-Table-Audio-Epoch"] = str(epoch)
+        if enabled_now:
+            gm_audio_presence.record_listener_count(metrics, frame)
         return frame
 
     @narrowing.post(f"{PLAYBACK}/settings", include_in_schema=False)

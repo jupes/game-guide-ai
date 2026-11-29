@@ -13,6 +13,7 @@ import anyio
 import psycopg
 
 from .db import Database
+from .gm_audio_presence import record_snapshot_listener_count
 from .gm_stream_admission import GmAdmission, GmLease
 from .gm_stream_reads import GM_STREAM_LIMIT, GmReads, GmWatch
 from .metrics import MetricsSink, NoopMetricsSink, record_stream_action
@@ -108,8 +109,13 @@ class GmStreams:
     def stream_count(self) -> int:
         return sum(not viewer.closed for viewer in tuple(self._viewers))
 
-    async def snapshot(self, campaign_id: str, *, account_id: int, now: datetime) -> GmSnapshot | None:
-        return (await self._reads.snapshots([GmWatch(campaign_id, account_id)], now=now, fail_on_invalid=True))[0]
+    async def snapshot(
+        self, campaign_id: str, *, account_id: int, now: datetime, sample_presence: bool = False,
+    ) -> GmSnapshot | None:
+        (picture,) = await self._reads.snapshots([GmWatch(campaign_id, account_id)], now=now, fail_on_invalid=True)
+        if sample_presence and picture is not None:
+            record_snapshot_listener_count(self._metrics, picture)
+        return picture
 
     def _notified(self, channel: str, value: str) -> None:
         if any((channel == SESSION_WAKEUP_CHANNEL and (v.checked is None or v.session_id == value))
@@ -201,6 +207,8 @@ class GmStreams:
                             or loop.time() >= expires or loop.time() - viewer.checked >= _FRESH_FOR_S):
                         yield self._reconnect_frame()
                         return
+                    if previous is None and isinstance(frame, PresenceEvent):
+                        record_snapshot_listener_count(self._metrics, current)
                     yield f"event: {frame.event}\ndata: {frame.model_dump_json()}\n\n".encode()
                 previous = current
                 if not updates:

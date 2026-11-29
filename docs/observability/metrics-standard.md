@@ -39,6 +39,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
 | `service.workbench.stream_listener_state` | categorical | `listening`, `unavailable` | shared PostgreSQL wakeup listener |
 | `service.workbench.audio_command` | categorical | `play`, `stop`, `enable`, `disable` | GM table audio controls |
+| `service.workbench.audio_listener_count` | numeric | `count` | opted-in GM stream openings and authorized presence reads while table audio is enabled |
 | `service.workbench.media_egress_bytes` | numeric | `bytes` | GM asset and table audio responses |
 | `service.workbench.asset_processing_outcome` | categorical | `ready`, `unsupported_type`, `too_large`, `too_many_pixels`, `too_long`, `unreadable`, `timed_out`, `quota_exceeded` | media upload and stale-intent sweep |
 | `ui.web_vital.ttfb_ms` | numeric | `ms` | browser |
@@ -54,6 +55,11 @@ With runtime metrics enabled, count the `service.chat.duration_ms` scores for ob
 request volume. Use the provider-attempt ledger for executions that reached a provider, individual attempts, tokens
 and cost estimates. A single turn may call several providers or retry a call. The local synthetic
 answer eval can separately collect node spans for model comparisons. [Usage accounting](../runbooks/usage-capture.md)
+
+Audio listener samples include seats and screens with a current playing handle. The presence
+roll-up counts a seat or screen once even when it has several tabs. The metric carries no
+labels or identities. An opening or authorized read contributes one count, including a zero
+when audio is enabled and nobody is listening. Event updates and heartbeats contribute nothing.
 
 ## Labels
 

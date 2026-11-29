@@ -1,22 +1,33 @@
 """Current, page-local listening evidence across both table transports."""
 
 import asyncio
+from contextlib import aclosing, closing
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from _pg import connect, needs_db
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from test_reveal_db import _campaign, _command, _pg_world, _seat, _serve, _session
 from test_reveal_db import dsn as dsn
 from test_table_stream_reads_db import _ready_ambience
 
-from service import cue_playback, gm_audio_presence, table_presence
+import config
+from service import app as appmod
+from service import cue_playback, cues_api, gm_audio_presence, table_presence
+from service.auth_store import PostgresAuthStore
 from service.campaign_store import pg
 from service.campaigns_api import archive_step_one, archive_step_two, restore
 from service.db import Database, PoolSettings
-from service.gm_stream_reads import GmReads, GmWatch
+from service.gm_streams import build_gm_streams
 from service.metrics import MetricPoint
+from service.session import SessionData, encode_session
+from service.table_admission import TableAdmission
+from service.table_fanout import TableFanout, listen_table_wakeups
 from service.table_reads import TableReads, TableStreamReads, TableStreamWatch
+from service.table_streams import TableStreams
+from service.workbench_api import install_workbench
 from service.workbench_contracts import (
     AudioSettingsRequest,
     CuePlayRequest,
@@ -72,7 +83,7 @@ def _gm(table, now):
         return gm_audio_presence.read(pg(unit), campaign, session.id, world.owner, now)
 
 
-def test_gm_stream_and_fallback_share_seats_screen_counts_and_current_playback_only(table, dsn):
+def test_gm_stream_and_fallback_share_seats_screen_counts_and_current_playback_only(table, dsn, monkeypatch):
     world, campaign, session = table
     now = datetime.now(UTC)
     player, other = world.players[:2]
@@ -101,12 +112,80 @@ def test_gm_stream_and_fallback_share_seats_screen_counts_and_current_playback_o
     assert {p.participant_id: p.audio for p in snapshot.participants} == {seat: "listening", absent: "absent"}
     assert snapshot.guests.model_dump() == {"connected": 1, "listening": 1, "muted": 0, "pending": 0}
 
+    points: list[MetricPoint] = []
+
+    class Sink:
+        broken = False
+
+        def record(self, point: MetricPoint) -> None:
+            if point.name == "service.workbench.audio_listener_count":
+                points.append(point)
+                if self.broken:
+                    raise RuntimeError("metrics unavailable")
+
+    metrics = Sink()
+    secret = "signed-audio-listener-count-fixture"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (world.other_owner,))
+    http = FastAPI()
+    install_workbench(http)
+    http.include_router(cues_api.build_router(
+        appmod.WORKBENCH_GM, lambda: world.db, lambda: None, lambda: True, appmod.reauthenticator,
+        lambda: None, metrics_sink=lambda: metrics,
+    ))
+    http.dependency_overrides[appmod.get_auth_store] = lambda: PostgresAuthStore(db=world.db)
+
+    def present(caller: int):
+        token = encode_session(SessionData(caller, "dm"), secret)
+        with closing(TestClient(http, base_url="https://testserver")) as client:
+            return client.get(
+                f"/campaigns/{campaign}/sessions/{session.id}/audio/presence",
+                headers={"cookie": f"{config.SESSION_COOKIE_NAME}={token}"},
+            )
+
+    assert present(world.other_owner).status_code == 404
+    assert points == []
+    assert present(world.owner).json() == snapshot.model_dump(mode="json")
+    assert [p.value for p in points] == [2]
+
     async def opening():
         db = Database(dsn, PoolSettings(sync_max=0, async_max=1))
+        streams = TableStreams(TableAdmission(db), TableFanout(
+            TableStreamReads(db), lambda notify: listen_table_wakeups(dsn, notify),
+        ))
+        gm = build_gm_streams(db, streams, metrics=metrics)
         try:
-            (gm,) = await GmReads(db).snapshots([GmWatch(campaign, world.owner)], now=now)
-            assert next(f for f in gm.frames if isinstance(f, PresenceEvent)) == snapshot
+            await gm.snapshot(campaign, account_id=world.owner, now=now)
+            assert await gm.snapshot(campaign, account_id=world.other_owner, now=now, sample_presence=True) is None
+            assert [p.value for p in points] == [2]
+            opening_picture = await gm.snapshot(campaign, account_id=world.owner, now=now, sample_presence=True)
+            assert next(f for f in opening_picture.frames if isinstance(f, PresenceEvent)) == snapshot
+            assert [p.value for p in points] == [2, 2]
+
+            lease = await gm.admission.open(campaign, account_id=world.owner, now=now)
+            assert lease is not None
+            async with aclosing(gm.bytes(lease, auth_expires_at=now + timedelta(hours=1))) as events:
+                async with asyncio.timeout(6):
+                    async for event in events:
+                        if event.startswith(b"event: ready\n"):
+                            break
+                    assert [p.value for p in points] == [2, 2, 2]
+                    assert await anext(events) == b": heartbeat\n\n"
+                    assert [p.value for p in points] == [2, 2, 2]
+            lease = await gm.admission.open(campaign, account_id=world.owner, now=datetime.now(UTC))
+            assert lease is not None
+            async with aclosing(gm.bytes(lease, auth_expires_at=now + timedelta(hours=1),
+                                         include_presence=False)) as events:
+                async with asyncio.timeout(6):
+                    async for event in events:
+                        assert not event.startswith(b"event: presence\n")
+                        if event.startswith(b"event: ready\n"):
+                            break
+                    assert [p.value for p in points] == [2, 2, 2]
         finally:
+            await gm.close()
+            await streams.close()
             await db.aclose()
     asyncio.run(opening(), loop_factory=asyncio.SelectorEventLoop)
     with world.db.transaction() as u:
@@ -115,11 +194,25 @@ def test_gm_stream_and_fallback_share_seats_screen_counts_and_current_playback_o
     frame, _, _ = _gm(table, now)
     assert next(p for p in frame.participants if p.participant_id == seat).audio == "idle"
     assert frame.guests.connected == 1 and frame.guests.listening == 0
+    metrics.broken = True
+    assert present(world.owner).json() == frame.model_dump(mode="json")
+    assert [p.model_dump(mode="json", exclude_none=True) for p in points] == [
+        {"name": "service.workbench.audio_listener_count", "kind": "numeric", "unit": "count",
+         "value": value, "labels": {}}
+        for value in (2, 2, 2, 0)
+    ]
     with world.db.transaction() as u:
         world.sessions.revoke_screen(u, campaign, grant.id, owner_id=world.owner, now=now)
     assert _gm(table, now)[0].guests.connected == 0
     with pytest.raises(table_presence.PresenceInactive):
         _report(table, None, grant.id, screen, 2, "muted", now)
+    with world.db.transaction() as u:
+        cue_playback.settings(pg(u), campaign, session.id, world.owner, AudioSettingsRequest(
+            schema_version=1, command_id=_command(), enabled=False,
+        ), now)
+    off = present(world.owner)
+    assert (off.status_code, off.headers["X-Table-Audio-Enabled"]) == (200, "0")
+    assert [point.value for point in points] == [2, 2, 2, 0]
 
 
 def test_registered_pages_are_bounded_expire_and_cannot_overwrite_another_page_or_generation(table):

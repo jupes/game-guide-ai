@@ -861,6 +861,7 @@ def test_gm_stream_and_snapshot_require_the_owner_account_not_a_table_grant(worl
     campaign, session = world.live()
     deadlines: list[datetime] = []
     released = []
+    samples: list[bool] = []
     ready = GmReadyEvent(schema_version=1, event="ready")
     presence = PresenceEvent.model_validate({"schema_version": 1, "event": "presence", "session_id": session,
         "gen": 1, "participants": [{"participant_id": "seat", "alias": "Player", "audio": "idle"}],
@@ -879,10 +880,11 @@ def test_gm_stream_and_snapshot_require_the_owner_account_not_a_table_grant(worl
                 raise self.admission_result
             return "lease" if campaign_id == campaign and account_id == GM_A else None
 
-        async def snapshot(self, campaign_id, *, account_id, now):
+        async def snapshot(self, campaign_id, *, account_id, now, sample_presence):
             if self.projection_error:
                 raise gm_stream_api.GmProjectionUnavailable("private projection details")
             if campaign_id == campaign and account_id == GM_A:
+                samples.append(sample_presence)
                 return GmSnapshot(schema_version=1, frames=[presence, ready])
             return None
 
@@ -932,6 +934,7 @@ def test_gm_stream_and_snapshot_require_the_owner_account_not_a_table_grant(worl
     assert client.get(resources[1], headers=modern).text.startswith("event: presence\n")
     live_media[0] = False
     assert client.get(resources[0], headers=modern).json()["frames"] == [ready.model_dump(mode="json")]
+    assert samples == [False, True, False]
     streams.projection_error = True
     failed = client.get(resources[0], headers=account(GM_A))
     assert failed.status_code == 503 and "private projection details" not in failed.text

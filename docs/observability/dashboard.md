@@ -53,6 +53,7 @@ grouping dimension matters** (discovered live):
 | Stream opens and reconnect signals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.stream_action` by audience and action. Reconnect signals include planned connection rollover. |
 | Shared listener health | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.stream_listener_state` for listener availability and recovery while streams are open. |
 | GM audio commands | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.audio_command` for newly accepted play, stop and settings commands. |
+| Active audio listeners per GM observation | scores-numeric | `value` / avg or p95 | time | filter to `service.workbench.audio_listener_count`. Refreshing or reconnecting can sample the same table again. Average and p95 describe the observations. |
 | Media response bytes | scores-numeric | `value` / sum | time | filter to `service.workbench.media_egress_bytes` for app-observed bytes, including partial reads. |
 | Media processing outcomes | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.asset_processing_outcome` for committed ready and failure outcomes. |
 

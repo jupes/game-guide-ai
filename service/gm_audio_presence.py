@@ -5,8 +5,9 @@ from typing import Any
 
 from .cue_playback import NoSuchSession
 from .db import PgTransaction
+from .metrics import MetricsSink, NumericMetricPoint, record_safely
 from .table_presence import VISIBLE_TTL_S
-from .workbench_contracts import PRESENCE_MAX_PARTICIPANTS, PresenceEvent
+from .workbench_contracts import PRESENCE_MAX_PARTICIPANTS, GmSessionEvent, GmSnapshot, PresenceEvent
 
 # s is the already-authorized session, clock.moment the read's single timestamp.
 # Pick one posture per principal even when its three tabs disagree. A reported
@@ -50,6 +51,22 @@ PRESENCE_ROWS = f"""
 def presence_event(session: str, gen: int, rows: dict[str, Any]) -> PresenceEvent:
     return PresenceEvent.model_validate({"schema_version": 1, "event": "presence", "session_id": session,
                                          "gen": gen, **rows})
+
+
+def record_listener_count(metrics: MetricsSink, presence: PresenceEvent) -> None:
+    """Sample the existing counts, with one contribution per seat or screen grant."""
+    listeners = presence.guests.listening + sum(seat.audio == "listening" for seat in presence.participants)
+    record_safely(metrics, NumericMetricPoint(
+        name="service.workbench.audio_listener_count", kind="numeric", unit="count", value=listeners,
+    ))
+
+
+def record_snapshot_listener_count(metrics: MetricsSink, picture: GmSnapshot) -> None:
+    session = picture.frames[0]
+    if isinstance(session, GmSessionEvent) and session.session.audio:
+        presence = next((frame for frame in picture.frames if isinstance(frame, PresenceEvent)), None)
+        if presence is not None:
+            record_listener_count(metrics, presence)
 
 
 def read(

@@ -50,7 +50,7 @@ def build_router(
         campaign_id: str, user: User, streams: Runtime, now: Now, response: Response, presence: Presence,
     ) -> GmSnapshot:
         try:
-            found = await streams.snapshot(campaign_id, account_id=user.user_id, now=now)
+            found = await streams.snapshot(campaign_id, account_id=user.user_id, now=now, sample_presence=presence)
         except (psycopg.Error, GmProjectionUnavailable):
             failure = unavailable()
         else:
