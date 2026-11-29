@@ -75,9 +75,11 @@
   color: var(--md-sys-color-on-surface-variant);
 }
 
-/* The two session actions share a row on short screens. Let their labels
-   wrap within that row, including when the user enlarges the text. */
-@media (height <= 460px) and (orientation: landscape), (height <= 700px) and (orientation: portrait) {
+/* On phones in portrait, keep the compact row while browser chrome or the
+   keyboard changes the available height. Short medium screens use it too. */
+@media (height <= 460px) and (orientation: landscape),
+  (height <= 700px) and (orientation: portrait),
+  (width < 600px) and (orientation: portrait) {
   .workspace-shell:not([data-layout='wide']) .workspace-shell__session .session-control__group:has(.table-address-share) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
