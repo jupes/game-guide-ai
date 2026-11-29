@@ -48,7 +48,7 @@ import { versionLabel } from './canvasStatus'
 import type { Document, DocumentVersion } from './contracts'
 import { assistantEditAvailable, getDocumentHistory, restoreDocumentVersion, unarchiveDocument } from './documentApi'
 import { DocumentAutosave } from './documentAutosave'
-import { documentFieldReads } from './documentFields'
+import { assistantCanEdit, documentFieldReads } from './documentFields'
 import { documentTitle } from './documentTitle'
 import { GameDocument } from './GameDocument'
 import { PortraitUpload } from './PortraitUpload'
@@ -186,9 +186,12 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
 
   const { campaign_id: campaignId, document_id: documentId, write_revision: revision } = document
   const [assistantAvailable, setAssistantAvailable] = React.useState(false)
-  const activeEdit = [...assistantRuns.values()].some(({ invocation }) =>
+  const activeEdit = [...assistantRuns.values()].find(({ invocation }) =>
     invocation.document_id === documentId && invocation.status === 'working')
   const fieldReads = documentFieldReads(document.type)
+  const lockedFields = activeEdit?.scope.kind === 'field' ? [activeEdit.scope.field]
+    : activeEdit ? fieldReads.filter(assistantCanEdit).map((field) => field.key) : undefined
+  const canArmAssistant = assistantAvailable && !document.archived && restoring === null
   const changedFields = assistantChange?.documentId === documentId && assistantChange.revision === revision
     ? fieldReads.filter((field) => assistantChange.fields.includes(field.key)).map((field) => field.key)
     : undefined
@@ -309,8 +312,7 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         setAssistantChange(null)
         titleRef.current?.focus({ preventScroll: true })
       }}
-      onArmAssistantEdit={assistantAvailable && !document.archived && !activeEdit && restoring === null
-        ? requestAssistantArm : undefined}
+      onArmAssistantEdit={canArmAssistant ? () => requestAssistantArm() : undefined}
       onRetrySave={saves.retryable ? () => autosave.retry() : undefined}
       historyOpen={historyOpen}
       onToggleHistory={toggleHistory}
@@ -356,9 +358,8 @@ function OpenCanvas({ document, layout, fetchImpl }: OpenCanvasProps): React.JSX
         readOnly={document.archived || restoring !== null}
         fieldStates={saves.fields}
         changedFields={changedFields}
-        assistantEditing={activeEdit ? fieldReads
-          .filter((field) => field.editable && field.kind !== 'asset' && field.key !== 'tags')
-          .map((field) => field.key) : undefined}
+        assistantEditing={lockedFields}
+        onArmFieldEdit={canArmAssistant ? requestAssistantArm : undefined}
         onFieldDraft={(field, value) => {
           setAssistantChange(null)
           autosave.draft(field, value)

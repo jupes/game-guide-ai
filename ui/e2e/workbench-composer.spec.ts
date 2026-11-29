@@ -125,7 +125,7 @@ test('a GM can start and end the live table from the phone workspace', async ({ 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('a phone starts an explicit one-shot document edit and records the result', async ({ page }) => {
+async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Promise<void> {
   await prepWorkbench(page)
   await page.setViewportSize({ width: 320, height: 700 })
   const campaign = `/campaigns/${CAMPAIGN_ID}`
@@ -148,10 +148,16 @@ test('a phone starts an explicit one-shot document edit and records the result',
   } }))
   await page.route((url) => url.pathname === path, (route) => {
     if (route.request().method() === 'PATCH') {
-      calls.push('autosave')
       const patch = route.request().postDataJSON() as FieldPatchRequest
-      expect(patch).toMatchObject({ base_write_revision: 4, fields: { voice: 'A quiet warning' } })
-      document = { ...document, write_revision: 5, data: { ...document.data, ...patch.fields } }
+      if (patch.fields.voice !== undefined) {
+        calls.push('autosave')
+        expect(patch).toMatchObject({ base_write_revision: 4, fields: { voice: 'A quiet warning' } })
+      } else {
+        expect(scope).toBe('field')
+        calls.push('other field saved')
+        expect(patch).toMatchObject({ base_write_revision: 5, fields: { wants: 'Find the lost key' } })
+      }
+      document = { ...document, write_revision: document.write_revision + 1, data: { ...document.data, ...patch.fields } }
     }
     return route.fulfill({ json: document })
   })
@@ -170,13 +176,17 @@ test('a phone starts an explicit one-shot document edit and records the result',
     editRequests.push(request)
     expect(request).toMatchObject({
       campaign_id: CAMPAIGN_ID, conversation_id: THREAD, document_id: DOCUMENT_ID,
-      base_write_revision: 5, scope: { kind: 'document' }, instruction: { kind: 'text', text: 'Make her voice urgent' },
+      base_write_revision: 5,
+      scope: scope === 'document' ? { kind: 'document' } : { kind: 'field', field: 'voice' },
+      instruction: { kind: 'text', text: 'Make her voice urgent' },
     })
     await finish
+    const committedRevision = document.write_revision + 1
     const invocation = {
       schema_version: 1, invocation_id: request.invocation_id, document_id: DOCUMENT_ID,
       status: 'done', attempt: 1, cancel_requested: cancelRequested, created_at, updated_at: created_at,
-      result: { outcome: 'changed', prose: '', suggestions: [], version_number: 4, write_revision: 6, changed_fields: ['voice'] },
+      result: { outcome: 'changed', prose: '', suggestions: [], version_number: 4,
+        write_revision: committedRevision, changed_fields: ['voice'] },
       error: null,
     } as const
     item = {
@@ -187,7 +197,7 @@ test('a phone starts an explicit one-shot document edit and records the result',
       },
     }
     document = {
-      ...document, write_revision: 6, data: { ...document.data, voice: 'Every word is urgent' },
+      ...document, write_revision: committedRevision, data: { ...document.data, voice: 'Every word is urgent' },
       version: { ...document.version, number: 4, author: 'assistant', changed_fields: ['voice'] },
     }
     return route.fulfill({ json: invocation })
@@ -199,11 +209,17 @@ test('a phone starts an explicit one-shot document edit and records the result',
   await page.goto(`${WORKSPACE}&document=${DOCUMENT_ID}`)
   const canvas = page.getByRole('region', { name: DOCUMENT_TITLE })
   const more = canvas.getByRole('button', { name: 'More canvas actions' })
-  const arm = canvas.getByRole('menuitem', { name: 'Edit with assistant' })
+  const arm = scope === 'document'
+    ? canvas.getByRole('menuitem', { name: 'Edit with assistant' })
+    : canvas.getByRole('button', { name: 'Edit Voice with assistant', exact: true })
+  const armTarget = async () => {
+    if (scope === 'document') await more.tap()
+    await arm.tap()
+  }
   const chat = page.getByRole('button', { name: 'Chat', exact: true })
   const showCanvas = page.getByRole('button', { name: 'Canvas', exact: true })
   const message = page.getByRole('textbox', { name: 'Message', exact: true })
-  const send = page.getByRole('button', { name: 'Edit document', exact: true })
+  const send = page.getByRole('button', { name: scope === 'document' ? 'Edit document' : 'Edit field', exact: true })
   await more.tap()
   await expect(canvas.getByRole('menuitem', { name: 'Version history' })).toBeVisible()
   await expect(arm).toHaveCount(0)
@@ -212,8 +228,7 @@ test('a phone starts an explicit one-shot document edit and records the result',
   await chat.tap()
   await message.fill('/npc an existing tool brief')
   await showCanvas.tap()
-  await more.tap()
-  await arm.tap()
+  await armTarget()
   await expect(message).toBeFocused()
   await expect(message).toHaveValue('/npc an existing tool brief')
   await expect(message).toHaveAccessibleDescription('Clear the /command first')
@@ -222,10 +237,11 @@ test('a phone starts an explicit one-shot document edit and records the result',
 
   await message.fill('Keep this instruction')
   await showCanvas.tap()
-  await more.tap()
-  await arm.tap()
+  await armTarget()
   await expect(message).toBeFocused()
-  await expect(page.locator('.gm-composer__edit-target')).toContainText(`Editing ${DOCUMENT_TITLE} · whole document`)
+  await expect(page.locator('.gm-composer__edit-target')).toContainText(
+    `Editing ${DOCUMENT_TITLE} · ${scope === 'document' ? 'whole document' : 'Voice'}`,
+  )
   await expect(page.getByRole('combobox', { name: 'Message', exact: true })).toHaveCount(0)
   expect((await message.boundingBox())?.width).toBeGreaterThanOrEqual(160)
   await expect(send).toBeInViewport({ ratio: 1 })
@@ -235,18 +251,18 @@ test('a phone starts an explicit one-shot document edit and records the result',
   expect(calls).toEqual([])
 
   await showCanvas.tap()
-  await more.tap()
-  await arm.tap()
+  await armTarget()
   await page.getByRole('group', { name: 'GM tools' }).getByRole('button', { name: 'NPC', exact: true }).tap()
   await expect(message).toHaveValue('/npc Keep this instruction')
   await expect(send).toHaveCount(0)
   await message.fill('')
 
   await showCanvas.tap()
-  await canvas.getByRole('button', { name: 'Edit Voice' }).tap()
+  await expect(canvas.getByRole('button', { name: 'Edit Tags with assistant', exact: true })).toHaveCount(0)
+  await expect(canvas.getByRole('button', { name: 'Edit Portrait with assistant', exact: true })).toHaveCount(0)
+  await canvas.getByRole('button', { name: 'Edit Voice', exact: true }).tap()
   await canvas.getByRole('textbox', { name: 'Voice', exact: true }).fill('A quiet warning')
-  await more.tap()
-  await arm.tap()
+  await armTarget()
   await message.fill('Make her voice urgent')
   await send.tap()
   await expect.poll(() => calls).toEqual(['autosave', 'edit'])
@@ -254,10 +270,35 @@ test('a phone starts an explicit one-shot document edit and records the result',
   await page.getByRole('button', { name: 'Cancel', exact: true }).tap()
   await expect(page.locator('.assistant-lane__status-text')).toHaveText('Cancellation requested.')
   await showCanvas.tap()
-  await expect(canvas.getByRole('button', { name: 'Edit Voice' })).toHaveCount(0)
+  await expect(canvas.getByRole('button', { name: 'Edit Voice', exact: true })).toHaveCount(0)
+  await expect(canvas.getByRole('textbox', { name: 'Voice', exact: true })).toHaveCount(0)
   await expect(canvas.getByRole('button', { name: 'Edit Tags' })).toBeVisible()
+  if (scope === 'field') {
+    const locked = canvas.locator('.gm-field').filter({ has: page.locator('[data-flag="assistant"]') })
+    await expect(locked).toHaveCount(1)
+    await expect(locked).toContainText('Voice')
+    await canvas.getByRole('button', { name: 'Edit Wants with assistant', exact: true }).tap()
+    await message.fill('Refine the goal')
+    await expect(send).toBeDisabled()
+    await expect(message).toHaveAccessibleDescription('Wait for the current document edit to finish.')
+    await page.getByRole('button', { name: 'Clear document edit target', exact: true }).tap()
+    await showCanvas.tap()
+    await canvas.getByRole('button', { name: 'Edit Wants', exact: true }).tap()
+    const wants = canvas.getByRole('textbox', { name: 'Wants', exact: true })
+    await wants.fill('Find the lost key')
+    await wants.press('Control+s')
+    await expect.poll(() => calls).toEqual(['autosave', 'edit', 'other field saved'])
+  }
   release()
-  await expect(canvas.getByText('Every word is urgent', { exact: true })).toBeVisible()
+  if (scope === 'field') {
+    await expect(canvas.getByRole('textbox', { name: 'Voice', exact: true })).toHaveValue('Every word is urgent')
+    await expect(canvas.getByRole('textbox', { name: 'Wants', exact: true })).toHaveValue('Find the lost key')
+  } else {
+    await expect(canvas.getByText('Every word is urgent', { exact: true })).toBeVisible()
+  }
+  const highlights = canvas.locator('[data-changed="true"]')
+  await expect(highlights).toHaveCount(1)
+  await expect(highlights).toContainText('Voice')
   await expect(canvas.getByRole('button', { name: 'Got it' })).toBeVisible()
   await chat.tap()
   await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
@@ -269,6 +310,14 @@ test('a phone starts an explicit one-shot document edit and records the result',
   await page.reload()
   await chat.tap()
   await expect(page.getByText('EDIT · v4', { exact: true })).toBeVisible()
+}
+
+test('a phone starts an explicit one-shot document edit and records the result', async ({ page }) => {
+  await checkAssistantEdit(page, 'document')
+})
+
+test('a phone edits only Voice while a manual change to Wants is saved independently', async ({ page }) => {
+  await checkAssistantEdit(page, 'field')
 })
 
 test('a phone keeps the GM draft, runs from Send, and restores the result after reload', async ({ page }) => {

@@ -60,6 +60,10 @@ export interface DocumentFieldRead {
   editable: boolean
 }
 
+export function assistantCanEdit(field: DocumentFieldRead): boolean {
+  return field.editable && field.kind !== 'asset' && field.key !== 'tags'
+}
+
 /** A kind's declaration, common or the type's own; `'unknown'` for neither. */
 function kindOf(fields: Readonly<Record<string, string>>, key: string): string {
   if (Object.hasOwn(fields, key)) return fields[key]

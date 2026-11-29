@@ -53,6 +53,7 @@ import type { Source } from '../api'
 import type { Document, FieldValue } from './contracts'
 import { REGISTRY, accentToken, citesCorpus, documentTypeById, isPrintable, rendererFor } from './registry'
 import {
+  assistantCanEdit,
   documentFieldReads,
   liveRegionMessage,
   selectionBarPosition,
@@ -399,7 +400,7 @@ export function GameDocument({
         onKeepMine={onKeepMine}
         onUseLatest={onUseLatest}
         assetEditor={field.key === 'portrait' ? portraitEditor : undefined}
-        onArmEdit={onArmFieldEdit}
+        onArmEdit={assistantCanEdit(field) ? onArmFieldEdit : undefined}
         selectionEnabled={selectionEnabled}
         selectionBar={
           raised !== null && raised.selection.field === field.key ? (
