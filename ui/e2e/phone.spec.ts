@@ -115,6 +115,55 @@ test('a player signs in and asks a question on a 390px phone', async ({ page, ac
   expect((composer?.y ?? Infinity) + (composer?.height ?? 0)).toBeLessThanOrEqual(PHONE.height)
 })
 
+test('response preferences fit a narrow phone and reach the next chat request', async ({ page, accounts }) => {
+  await page.setViewportSize({ width: 320, height: 780 })
+  await page.goto('/')
+  await signIn(page, accounts[0])
+  await page.goto('/profile')
+
+  const group = page.getByRole('group', { name: 'Response preferences' })
+  const preferences = {
+    verbosity: 'concise',
+    rules_citations: 'citation_forward',
+    stat_block_format: 'expanded',
+    tone: 'warm',
+  }
+  const controls = [
+    ['Answer length', preferences.verbosity],
+    ['Citation placement', preferences.rules_citations],
+    ['Stat block layout', preferences.stat_block_format],
+    ['Tone', preferences.tone],
+  ] as const
+  await expect(group).toBeVisible()
+  await expectNoPageOverflow(page)
+  for (const [label, value] of controls) {
+    const select = group.getByRole('combobox', { name: label, exact: true })
+    const box = await select.boundingBox()
+    expect(box?.height).toBeGreaterThanOrEqual(44)
+    await select.selectOption(value)
+  }
+
+  await page.reload()
+  for (const [label, value] of controls) {
+    await expect(group.getByRole('combobox', { name: label, exact: true })).toHaveValue(value)
+  }
+  await page.getByRole('button', { name: 'Back to chat' }).click()
+  const prompt = 'What can a scout hear in a quiet forest?'
+  await page.getByPlaceholder('Ask…').fill(prompt)
+  const [request] = await Promise.all([
+    page.waitForRequest((sent) => new URL(sent.url()).pathname === '/chat' && sent.method() === 'POST'),
+    page.getByRole('button', { name: 'Send message', exact: true }).click(),
+  ])
+  expect(request.postDataJSON()).toMatchObject({ prompt, preferences })
+  await expect(page.getByText(`E2E sage answer: ${prompt}`)).toBeVisible()
+
+  await page.goto('/profile')
+  await group.getByRole('button', { name: 'Reset to defaults' }).click()
+  for (const [label] of controls) {
+    await expect(group.getByRole('combobox', { name: label, exact: true })).toHaveValue('default')
+  }
+})
+
 test('Sage and Spell keep separate conversations on a phone', async ({ page, accounts }) => {
   const sage = 'Who can take the Dodge action?'
   const spell = 'What does the Light spell illuminate?'

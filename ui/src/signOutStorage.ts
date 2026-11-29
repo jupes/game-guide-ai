@@ -1,6 +1,9 @@
+import { clearTemporaryResponsePreferences } from './responsePreferences'
+
 /** Fallback for browsers that ignore Clear-Site-Data. Read only key names:
  * conversation titles, profiles and outstanding GM commands can be private. */
 export function clearSignedOutStorage(): void {
+  clearTemporaryResponsePreferences()
   for (const name of ['localStorage', 'sessionStorage'] as const) {
     try {
       const storage = window[name]

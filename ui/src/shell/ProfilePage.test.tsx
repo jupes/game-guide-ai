@@ -6,7 +6,7 @@
  * in as a fixed prop — no longer mutable from this screen.
  */
 
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { useState } from 'react'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -15,6 +15,13 @@ import type { AppNavState, ChatMode } from './AppNav'
 import { CurrentUserContext } from './currentUser'
 import type { CurrentUserContextValue, UserRole } from './currentUser'
 import { deriveInitials, type AvatarTone } from '../ds/Avatar'
+import {
+  DEFAULT_RESPONSE_PREFERENCES,
+  RESPONSE_PREFERENCES_KEY,
+  clearTemporaryResponsePreferences,
+  preferredStatBlockDensity,
+  readResponsePreferences,
+} from '../responsePreferences'
 import { ProfilePage } from './ProfilePage'
 
 interface HarnessProps {
@@ -73,6 +80,12 @@ function Harness({
   )
 }
 
+afterEach(() => {
+  vi.restoreAllMocks()
+  localStorage.removeItem(RESPONSE_PREFERENCES_KEY)
+  clearTemporaryResponsePreferences()
+})
+
 describe('ProfilePage (swe1.7)', () => {
   it('shows the current name, avatar, and role', () => {
     render(<Harness />)
@@ -82,6 +95,43 @@ describe('ProfilePage (swe1.7)', () => {
     expect(screen.getByRole('switch', { name: /dungeon master/i })).not.toBeChecked()
     // Avatars render the derived initials ('Adventurer' → 'A').
     expect(screen.getAllByText('A').length).toBeGreaterThan(0)
+  })
+
+  it('labels and saves browser response preferences, then resets every choice', async () => {
+    const user = userEvent.setup()
+    const profile = render(<Harness />)
+    const section = within(screen.getByRole('group', { name: 'Response preferences' }))
+    const length = section.getByRole('combobox', { name: 'Answer length' })
+    const citations = section.getByRole('combobox', { name: 'Citation placement' })
+    length.focus()
+    await user.tab()
+    expect(citations).toHaveFocus()
+    await user.selectOptions(length, 'concise')
+    await user.selectOptions(citations, 'citation_forward')
+    await user.selectOptions(section.getByRole('combobox', { name: 'Stat block layout' }), 'expanded')
+    await user.selectOptions(section.getByRole('combobox', { name: 'Tone' }), 'warm')
+    expect(readResponsePreferences()).toEqual({
+      verbosity: 'concise', rules_citations: 'citation_forward', stat_block_format: 'expanded', tone: 'warm',
+    })
+    expect(preferredStatBlockDensity('compact')).toBe('default')
+    profile.unmount()
+
+    render(<Harness />)
+    expect(screen.getByRole('combobox', { name: 'Answer length' })).toHaveValue('concise')
+    expect(screen.getByRole('combobox', { name: 'Tone' })).toHaveValue('warm')
+    await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
+    for (const control of screen.getAllByRole('combobox')) expect(control).toHaveValue('default')
+    expect(readResponsePreferences()).toEqual(DEFAULT_RESPONSE_PREFERENCES)
+    expect(preferredStatBlockDensity('compact')).toBe('compact')
+  })
+
+  it('keeps a choice for chat when browser storage cannot save it', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Blocked') })
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tone' }), 'dramatic')
+    expect(screen.getByRole('status')).toHaveTextContent('until this tab reloads')
+    expect(readResponsePreferences().tone).toBe('dramatic')
   })
 
   it('editing the name updates it and the avatar re-derives its initials', async () => {

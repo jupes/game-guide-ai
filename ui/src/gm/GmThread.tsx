@@ -50,6 +50,7 @@ import { SpellCard } from '../ds/SpellCard'
 import { StatBlockCard } from '../ds/StatBlockCard'
 import { SourceList } from '../components/SourceList'
 import { SuggestionCards } from '../components/SuggestionCards'
+import { preferredStatBlockDensity } from '../responsePreferences'
 import { parseDiceNotation } from '../shell/diceNotation'
 import { AssistantLane, type AssistantLaneProps } from './AssistantLane'
 import { AssistantDocumentLink } from './AssistantDocumentLink'
@@ -639,7 +640,9 @@ function AnswerBody({ answer, mode }: { answer: LaneAnswer; mode: ChatMode }): R
     <div className="assistant-lane__body">
       {answer.text.trim() !== '' && <AssistantText source={answer.text} />}
       {answer.spell_content && <SpellCard {...toSpellCardProps(answer.spell_content)} density="compact" />}
-      {answer.stat_block && <StatBlockCard {...toStatBlockCardProps(answer.stat_block)} density="compact" />}
+      {answer.stat_block && (
+        <StatBlockCard {...toStatBlockCardProps(answer.stat_block)} density={preferredStatBlockDensity('compact')} />
+      )}
       {mode === 'gm' && answer.answerable === false && <p className="gm-thread__creative">{CREATIVE_NOTICE}</p>}
       {dice && (
         <div className="gm-thread__dice">
