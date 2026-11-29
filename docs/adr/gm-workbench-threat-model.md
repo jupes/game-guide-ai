@@ -482,6 +482,12 @@ It proves the canaries exist in the authorized state and checks raw committed
 audit and outbox rows, along with captured logs, for campaign names, aliases,
 and document text.
 
+For T-24, the [signed PostgreSQL seat suite](../../tests/test_seats_db.py) compares
+the responses and offered state for addresses with and without an account. It
+checks that an unverified account cannot list or accept an offer, then uses a
+local verification fixture to confirm that offer, acceptance, and confirmation
+audit rows contain no addresses, aliases, or campaign names.
+
 ## 10. Risks that remain
 
 Stated plainly, so that accepting them is a decision and not an accident.
