@@ -212,9 +212,9 @@ _PRE_BEAD: dict[tuple[str, str], _Row] = {
         "WorkbenchRoute", "conversation_timeline", "TimelinePage", None, True, None),
 }
 
-#: Since the original pin on a9ebf63, only the sink lookup gained an await:
-#: FastAPI now resolves it on the event loop so a worker cannot retain a parsed request.
-CAPTURE_CHAT_METRICS_FINGERPRINT = "9be32b252e99c91fbe8814548506a9373a8f972f9d47544f20edd2ad6415616b"
+#: Since the original pin on a9ebf63, the sink lookup gained an await and the
+#: decorator moved to app assembly. The stack assertion pins registration.
+CAPTURE_CHAT_METRICS_FINGERPRINT = "1fe7e3e78750f380444de577a453270cbd9c07a214f43c085ac13538f8fbc153"
 
 _LAYOUT = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
            tokenize.ENCODING, tokenize.ENDMARKER}
