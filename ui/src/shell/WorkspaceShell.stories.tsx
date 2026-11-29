@@ -546,8 +546,10 @@ function wideTabStops(canvasElement: HTMLElement): ReadonlyArray<readonly [strin
     ['New conversation', nav.getByRole('button', { name: 'New conversation' })],
     [FIRST, nav.getByRole('button', { name: FIRST })],
     [`Rename ${FIRST}`, nav.getByRole('button', { name: `Rename ${FIRST}` })],
+    [`Delete ${FIRST}`, nav.getByRole('button', { name: `Delete ${FIRST}`, exact: true })],
     [SECOND, nav.getByRole('button', { name: SECOND })],
     [`Rename ${SECOND}`, nav.getByRole('button', { name: `Rename ${SECOND}` })],
+    [`Delete ${SECOND}`, nav.getByRole('button', { name: `Delete ${SECOND}`, exact: true })],
     ['Open user menu', nav.getByRole('button', { name: 'Open user menu' })],
     ['Conversation', canvas.getByRole('region', { name: 'Conversation' })],
     ['Export chat', canvas.getByRole('button', { name: 'Export chat' })],
@@ -556,7 +558,7 @@ function wideTabStops(canvasElement: HTMLElement): ReadonlyArray<readonly [strin
   ]
 }
 
-/** The desktop workspace, measured: nothing about it moved. */
+/** The desktop workspace keeps its geometry and a predictable keyboard order. */
 export const Wide1280Unchanged: Story = {
   ...atViewport('wide1280'),
   play: async ({ canvasElement }) => {
