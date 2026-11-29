@@ -135,6 +135,20 @@ class MessagesResponse(BaseModel):
 REFUSAL = "I couldn't find that in the D&D 5e sources I have."
 
 
+class ResponsePreferences(BaseModel):
+    """Per-turn presentation choices, supplied as a closed set of values."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    verbosity: Literal["default", "concise", "detailed"] = "default"
+    rules_citations: Literal["default", "citation_forward"] = "default"
+    stat_block_format: Literal["default", "compact", "expanded"] = "default"
+    tone: Literal["default", "warm", "dramatic"] = "default"
+
+
+DEFAULT_RESPONSE_PREFERENCES = ResponsePreferences()
+
+
 class ChatRequest(BaseModel):
     prompt: str = Field(..., min_length=1, description="Natural-language D&D question")
     mode: ChatMode = Field(ChatMode.sage, description="Chat mode (sage|spell|rules|gm)")
@@ -145,6 +159,7 @@ class ChatRequest(BaseModel):
     # catalog, and its alias atomically bound to the conversation, in the /chat
     # handler, not here — Pydantic has no catalog access.
     model_preference: str = Field("auto", description="'auto' or an enabled public model id")
+    preferences: ResponsePreferences = Field(default_factory=ResponsePreferences)
 
 
 class Source(BaseModel):

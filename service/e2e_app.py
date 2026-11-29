@@ -22,7 +22,7 @@ from .app import app, get_auth_store, get_message_store, get_service
 from .auth_store import InMemoryAuthStore, User
 from .history import InMemoryMessageStore
 from .invites import Invite
-from .models import ChatMode, ChatResponse
+from .models import ChatMode, ChatResponse, ResponsePreferences
 
 # Kept in sync with ui/e2e/fixtures.ts and ui/e2e/app.spec.ts, which build their
 # tokens from this prefix.
@@ -82,6 +82,8 @@ class DeterministicRagService:
         conversation_id: str | None = None,
         attachment_context: str | None = None,
         attachment_label: str | None = None,
+        *,
+        preferences: ResponsePreferences | None = None,
     ) -> ChatResponse:
         return ChatResponse(
             answer=f"E2E {mode} answer: {prompt}",

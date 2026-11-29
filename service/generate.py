@@ -25,7 +25,8 @@ from ingestion.retrieval import RetrievalResult
 
 from . import provider_deadline
 from .attachments import cap_text
-from .models import Source, SpellContent, StatBlockContent, Suggestion, SuggestionStyle
+from .models import ResponsePreferences, Source, SpellContent, StatBlockContent, Suggestion, SuggestionStyle
+from .response_preferences import prompt_suffix
 
 
 # Minimal structural type for the injected chat model (ziw.2 / CP2). We call a
@@ -584,6 +585,7 @@ def generate_answer(
     question: str, context: str, *, mode: str = "sage",
     model: str = DEFAULT_MODEL, client: LLMClient,
     config: Any | None = None, observer: AttemptObserver | None = None,
+    preferences: ResponsePreferences | None = None,
 ) -> str:
     """Call gpt-4o-mini with a per-mode system prompt + grounded user message.
 
@@ -598,7 +600,7 @@ def generate_answer(
     # context). An empty context or question is a programming error, not input.
     if not context.strip() or not question.strip():
         raise ValueError("generate_answer requires non-empty question and context")
-    system = PERSONA_PROMPTS.get(mode, PERSONA_PROMPTS["sage"])
+    system = PERSONA_PROMPTS.get(mode, PERSONA_PROMPTS["sage"]) + prompt_suffix(preferences)
     user_content = GROUNDED_TEMPLATE.format(context=context, question=question)
     result = generate_result(
         [SystemMessage(content=system), HumanMessage(content=user_content)],

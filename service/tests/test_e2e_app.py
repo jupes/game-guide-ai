@@ -32,6 +32,7 @@ def test_e2e_startup_is_isolated_and_persists_chat_history(monkeypatch):
                     "prompt": "How does magic missile work?",
                     "mode": "spell",
                     "conversation_id": "conversation-1",
+                    "preferences": {"verbosity": "concise"},
                 },
             )
             history = client.get("/conversations/conversation-1/messages")
