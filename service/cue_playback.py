@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from .db import PgTransaction
+from .metrics import AudioCommandAction, MetricsSink, NoopMetricsSink, record_audio_command
 from .table_stream_events import SESSION_WAKEUP_CHANNEL
 from .workbench_contracts import (
     AudioSettingsAnswer,
@@ -132,7 +133,7 @@ def _received(
 
 def _command_values(
     command: CuePlayRequest | CueStopRequest | AudioSettingsRequest,
-) -> tuple[str, str | None, int | None, bool | None]:
+) -> tuple[AudioCommandAction, str | None, int | None, bool | None]:
     if isinstance(command, AudioSettingsRequest):
         return ("enable" if command.enabled else "disable"), None, command.audio_epoch, None
     if isinstance(command, CuePlayRequest):
@@ -142,11 +143,14 @@ def _command_values(
 
 def _remember(
     transaction: PgTransaction, session_id: str, command: CuePlayRequest | CueStopRequest | AudioSettingsRequest,
+    metrics: MetricsSink,
 ) -> None:
+    operation, cue_id, audio_epoch, loop = _command_values(command)
     transaction.conn.execute(
         "INSERT INTO campaign.audio_commands (session_id, command_id, operation, cue_id, audio_epoch, loop) "
-        "VALUES (%s,%s,%s,%s,%s,%s)", (session_id, command.command_id, *_command_values(command)),
+        "VALUES (%s,%s,%s,%s,%s,%s)", (session_id, command.command_id, operation, cue_id, audio_epoch, loop),
     )
+    transaction.on_commit(lambda: record_audio_command(metrics, operation))
 
 
 def _advance(transaction: PgTransaction, session_id: str) -> None:
@@ -158,12 +162,13 @@ def _advance(transaction: PgTransaction, session_id: str) -> None:
 
 def settings(
     transaction: PgTransaction, campaign: str, session: str, owner: int, command: AudioSettingsRequest, now: datetime,
+    *, metrics: MetricsSink = NoopMetricsSink(),
 ) -> AudioSettingsAnswer:
     epoch, enabled = _hold(transaction, campaign, session, owner, now)
     if not _received(transaction, session, command):
         if command.enabled and epoch != command.audio_epoch:
             raise StaleAudioEpoch
-        _remember(transaction, session, command)
+        _remember(transaction, session, command, metrics)
         # Every fresh Disable fences both kinds of stale widening, even on an
         # empty or already-disabled table. The 0029 trigger clears only sound.
         epoch, enabled = transaction.conn.execute(
@@ -177,6 +182,7 @@ def settings(
 
 def play(
     transaction: PgTransaction, campaign_id: str, session_id: str, owner_id: int, body: CuePlayRequest, now: datetime,
+    *, metrics: MetricsSink = NoopMetricsSink(),
 ) -> tuple[GmAudioEvent, GmAudioEvent]:
     epoch, enabled = _hold(transaction, campaign_id, session_id, owner_id, now)
     if _received(transaction, session_id, body):
@@ -197,7 +203,7 @@ def play(
     slot, duration = cue
     if slot == AudioSlot.ONE_SHOT and body.loop:
         raise InvalidLoop
-    _remember(transaction, session_id, body)
+    _remember(transaction, session_id, body, metrics)
     # Re-pushing the active ambience keeps its handle, start and loop setting.
     # A fresh one-shot command always restarts that slot.
     transaction.conn.execute(
@@ -222,10 +228,11 @@ def clear_slots(transaction: PgTransaction, session_id: str, cue_id: str | None 
 
 def stop(
     transaction: PgTransaction, campaign_id: str, session_id: str, owner_id: int, body: CueStopRequest, now: datetime,
+    *, metrics: MetricsSink = NoopMetricsSink(),
 ) -> tuple[GmAudioEvent, GmAudioEvent]:
     _hold(transaction, campaign_id, session_id, owner_id, now)
     if not _received(transaction, session_id, body):
-        _remember(transaction, session_id, body)
+        _remember(transaction, session_id, body, metrics)
         clear_slots(transaction, session_id, body.cue_id)
         _advance(transaction, session_id)
     return read_state(transaction, campaign_id, session_id, owner_id, now)

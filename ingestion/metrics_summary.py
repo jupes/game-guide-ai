@@ -107,6 +107,7 @@ _BOOLEAN_RUNTIME_NAMES = {
 }
 _CATEGORICAL_RUNTIME_NAMES = {
     "service.chat.error_category",
+    "service.workbench.audio_command",
     "service.workbench.document_version_action",
     "service.workbench.table_transition",
     "service.workbench.stream_action",

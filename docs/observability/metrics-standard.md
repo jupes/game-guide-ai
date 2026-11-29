@@ -37,6 +37,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.workbench.document_version_action` | categorical | `fields_saved`, `field_conflict`, `version_restored`, `version_sealed` | GM document routes |
 | `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
 | `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
+| `service.workbench.audio_command` | categorical | `play`, `stop`, `enable`, `disable` | GM table audio controls |
 | `ui.web_vital.ttfb_ms` | numeric | `ms` | browser |
 | `ui.web_vital.fcp_ms` | numeric | `ms` | browser |
 | `ui.web_vital.lcp_ms` | numeric | `ms` | browser |
@@ -88,6 +89,10 @@ point counts creation of the terminal reconnect frame. The Table inactive frame,
 and a client closing its stream produce no reconnect point. The GM protocol uses a reconnect frame
 to prompt a fresh authorized read when its stream closes. Browser receipt and recovery are separate
 from these server counts. Both audiences use bounded categories with an empty label set.
+
+An audio command point counts one new committed GM command receipt. Replays and refusals produce
+no point. A new Play can preserve the currently looping ambience, and a new Stop can fence older
+commands even when the slots are empty. Use table presence for evidence of player listening.
 
 ## Transport, storage, and failure behavior
 
