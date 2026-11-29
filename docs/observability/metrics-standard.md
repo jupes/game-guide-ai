@@ -34,6 +34,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.chat.gate.answerable` | boolean | `boolean` | chat handler |
 | `service.chat.error` | boolean | `boolean` | `/chat` middleware |
 | `service.chat.error_category` | categorical | `validation`, `dependency`, `handler`, `unknown` | `/chat` middleware |
+| `service.workbench.document_version_action` | categorical | `fields_saved`, `field_conflict`, `version_restored`, `version_sealed` | GM document routes |
 | `ui.web_vital.ttfb_ms` | numeric | `ms` | browser |
 | `ui.web_vital.fcp_ms` | numeric | `ms` | browser |
 | `ui.web_vital.lcp_ms` | numeric | `ms` | browser |
@@ -52,12 +53,12 @@ answer eval can separately collect node spans for model comparisons. [Usage acco
 
 | Label | Allowed values | Applies to |
 |---|---|---|
-| `environment` | `local`, `test`, `ci`, `staging`, `production` | service, chat interaction, Web Vitals and client errors |
-| `release` | 1–64 safe identifier characters (`A-Z`, `a-z`, digits, `_`, `.`, `-`) | service, chat interaction, Web Vitals and client errors |
-| `mode` | `sage`, `spell`, `rules`, `gm` | service and chat interaction |
-| `route_template` | `/`, `/chat`, `/metrics/ui` | service, chat interaction, Web Vitals and client errors |
+| `environment` | `local`, `test`, `ci`, `staging`, `production` | service chat, browser chat, Web Vitals and client errors |
+| `release` | 1–64 safe identifier characters (`A-Z`, `a-z`, digits, `_`, `.`, `-`) | service chat, browser chat, Web Vitals and client errors |
+| `mode` | `sage`, `spell`, `rules`, `gm` | service chat and browser chat |
+| `route_template` | `/`, `/chat`, `/metrics/ui` | service chat, browser chat, Web Vitals and client errors |
 | `browser_family` | `chromium`, `firefox`, `webkit`, `other` | chat interaction, Web Vitals and client errors |
-| `document_type` | Workbench document type IDs | required for canvas export |
+| `document_type` | Workbench document type IDs | required for canvas export and document version actions |
 
 Never record prompts, responses, conversation or user IDs, attachment names/content, stack traces,
 filenames, arbitrary URLs/query strings, IP addresses, or free-form exception text. Details needed
@@ -67,6 +68,12 @@ The canvas export point contains the variant and document type. It fires after t
 a Markdown or JSON download or opens a dedicated print view. Preparing a preview and declining the
 export produce no point. The operating system print prompt can still be canceled after the point
 is sent. Use these best-effort interaction counts to measure observed feature use.
+
+The document version point contains the action and document type. The direct canvas save,
+restore, and seal routes emit after a change commits. A rejected overlapping field save records
+`field_conflict` after the transaction rolls back. A retry that leaves the document unchanged
+produces no point. These counts cover the three direct document routes. See the
+[usage ledger](../runbooks/usage-capture.md) for provider calls made during AI edits.
 
 ## Transport, storage, and failure behavior
 

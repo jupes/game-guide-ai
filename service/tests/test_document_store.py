@@ -941,7 +941,7 @@ def test_the_twin_and_the_postgres_store_offer_the_same_methods():
     assert surface(docs.InMemoryDocumentStore) == surface(docs.PostgresDocumentStore)
     assert surface(docs.InMemoryDocumentStore) == [
         "create", "created_by_command", "delete", "get", "history", "hold", "link_character_sheet", "list_documents",
-        "restore", "seal", "set_archived", "sheet_for_participant", "snapshot", "stored_bytes",
+        "restore", "seal", "seal_with_outcome", "set_archived", "sheet_for_participant", "snapshot", "stored_bytes",
         "unlink_character_sheet", "write_fields",
     ]
 
@@ -979,7 +979,7 @@ def test_the_idle_seal_needs_no_clock_of_its_own():
     """Every mutator takes `now`, so CANVAS-34's ten minutes is deterministic and
     no test sleeps — and no timer, job or background sealer is required or
     permitted."""
-    mutators = ("create", "write_fields", "seal", "set_archived", "restore")
+    mutators = ("create", "write_fields", "seal", "seal_with_outcome", "set_archived", "restore")
     for name in mutators:
         signature = inspect.signature(getattr(docs.PostgresDocumentStore, name))
         assert "now" in signature.parameters, name

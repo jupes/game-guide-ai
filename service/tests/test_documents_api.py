@@ -59,6 +59,7 @@ from service.document_store import (
 from service.document_wire import encode_history_cursor, encode_library_cursor
 from service.hashing import HashingCapacityError, hash_password
 from service.history import InMemoryMessageStore
+from service.metrics import MetricPoint
 from service.ratelimit import RateLimited
 from service.reveal_store import LiveCopy, PictureEntry, RevealPicture
 from service.session import SessionData
@@ -468,6 +469,52 @@ def test_player_copy_uses_the_table_pin_and_refuses_a_private_only_slot(
     assert CANARY.casefold() not in old.text.casefold() and "Private rewrite" not in old.text
     assert not world.record(campaign, document).version.is_sealed
     assert client.post(_doc(campaign, MISSING_DOC, "/player-copy"), json=body).json() == NOT_FOUND
+
+
+def test_version_metrics_count_changes_and_conflicts_at_the_authorized_routes(
+    client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    points: list[MetricPoint] = []
+
+    class Sink:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+
+    monkeypatch.setattr(app.state, "metrics_sink", Sink(), raising=False)
+    campaign = world.campaign()
+    document = world.document(campaign, data={"name": "Mira", "voice": "Quiet"})
+    path = _doc(campaign, document)
+    assert client.post(path + "/seal").status_code == 200
+    assert client.post(path + "/seal").status_code == 200
+    assert _patch(client, campaign, document, 1, {"voice": CANARY}).status_code == 200
+    assert _patch(client, campaign, document, 1, {"voice": CANARY}).status_code == 200
+    assert _patch(client, campaign, document, 1, {"voice": "A competing edit"}).status_code == 409
+    assert _patch(client, campaign, document, 100, {"voice": "Invalid base"}).status_code == 422
+    restore = {"schema_version": 1, "version_number": 1}
+    assert client.post(path + "/restore", json=restore).status_code == 200
+    assert client.post(path + "/restore", json=restore).status_code == 200
+    _as(GM_B)
+    assert client.post(path + "/seal").json() == NOT_FOUND
+    assert _patch(client, campaign, document, 1, {"voice": CANARY}).json() == NOT_FOUND
+    assert client.post(path + "/restore", json=restore).json() == NOT_FOUND
+    assert [point.model_dump(mode="json", exclude_none=True) for point in points] == [
+        {"name": "service.workbench.document_version_action", "kind": "categorical", "unit": "category",
+         "value": action, "labels": {"document_type": "npc"}}
+        for action in ("version_sealed", "fields_saved", "field_conflict", "version_restored")
+    ]
+    forged = client.post("/metrics/ui", json={"points": [points[0].model_dump(mode="json", exclude_none=True)]})
+    assert forged.status_code == 422
+    assert len(points) == 4
+
+    class BrokenSink:
+        def record(self, point: MetricPoint) -> None:
+            raise RuntimeError("telemetry unavailable")
+
+    monkeypatch.setattr(app.state, "metrics_sink", BrokenSink())
+    _as(GM_A)
+    revision = world.record(campaign, document).write_revision
+    assert _patch(client, campaign, document, revision, {"voice": "Saved while telemetry is down"}).status_code == 200
+    assert world.record(campaign, document).write_revision == revision + 1
 
 
 # ── A-2 to A-4: create ───────────────────────────────────────────────────────

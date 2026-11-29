@@ -133,6 +133,7 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "service.chat.gate.answerable",
         "service.chat.error",
         "service.chat.error_category",
+        "service.workbench.document_version_action",
         "ui.web_vital.ttfb_ms",
         "ui.web_vital.fcp_ms",
         "ui.web_vital.lcp_ms",

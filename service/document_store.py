@@ -916,6 +916,12 @@ class DocumentStore(Protocol):
         """
         ...  # pragma: no cover - structural type
 
+    def seal_with_outcome(
+        self, unit: UnitOfWork, campaign_id: str, document_id: str, *, now: datetime | None = None
+    ) -> tuple[DocumentRecord | None, bool]:
+        """Seal and determine under the same row lock whether a working version was sealed."""
+        ...  # pragma: no cover - structural type
+
     def history(
         self,
         unit: UnitOfWork,
@@ -1606,11 +1612,17 @@ class PostgresDocumentStore:
     def seal(
         self, unit: UnitOfWork, campaign_id: str, document_id: str, *, now: datetime | None = None
     ) -> DocumentRecord | None:
+        document, _ = self.seal_with_outcome(unit, campaign_id, document_id, now=now)
+        return document
+
+    def seal_with_outcome(
+        self, unit: UnitOfWork, campaign_id: str, document_id: str, *, now: datetime | None = None
+    ) -> tuple[DocumentRecord | None, bool]:
         record = self.hold(unit, campaign_id, document_id)
         if record is None:
-            return None
+            return None, False
         self._seal_open(unit, campaign_id, document_id, now_or(now))
-        return self.get(unit, campaign_id, document_id)
+        return self.get(unit, campaign_id, document_id), not record.version.is_sealed
 
     def restore(
         self,
@@ -2400,12 +2412,18 @@ class InMemoryDocumentStore:
     def seal(
         self, unit: UnitOfWork, campaign_id: str, document_id: str, *, now: datetime | None = None
     ) -> DocumentRecord | None:
+        document, _ = self.seal_with_outcome(unit, campaign_id, document_id, now=now)
+        return document
+
+    def seal_with_outcome(
+        self, unit: UnitOfWork, campaign_id: str, document_id: str, *, now: datetime | None = None
+    ) -> tuple[DocumentRecord | None, bool]:
         twin = fake(unit)
         record = self.hold(unit, campaign_id, document_id)
         if record is None:
-            return None
+            return None, False
         self._seal_open(twin, document_id, now_or(now))
-        return self.get(unit, campaign_id, document_id)
+        return self.get(unit, campaign_id, document_id), not record.version.is_sealed
 
     def set_archived(
         self,
