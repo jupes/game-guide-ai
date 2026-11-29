@@ -177,6 +177,10 @@ def test_payload_rejects_extra_private_non_finite_and_oversized_input():
     with pytest.raises(ValidationError):
         MetricBatch.model_validate({"points": [private_label]})
 
+    unrelated_label = {**point, "labels": {"document_type": "npc"}}
+    with pytest.raises(ValidationError, match="unsupported labels"):
+        MetricBatch.model_validate({"points": [unrelated_label]})
+
     non_finite = {**point, "value": float("inf")}
     with pytest.raises(ValidationError):
         MetricBatch.model_validate({"points": [non_finite]})
@@ -219,6 +223,41 @@ def test_ui_metrics_endpoint_records_a_valid_batch():
     assert sink.points[0].name == "ui.web_vital.lcp_ms"
 
 
+def test_document_export_metric_records_only_variant_and_document_type(monkeypatch):
+    variants = ("gm_markdown", "gm_json", "player_markdown", "gm_print", "player_print")
+    points = [
+        {"name": "ui.workbench.document_export_requested", "kind": "categorical", "unit": "category",
+         "value": variant, "labels": {"document_type": "handout"}}
+        for variant in variants
+    ]
+    sink = _RecordingSink()
+    monkeypatch.setattr(app.state, "metrics_sink", sink, raising=False)
+    response = TestClient(app).post("/metrics/ui", json={"points": points})
+    assert response.status_code == 202
+    assert response.json() == {"accepted": len(variants)}
+    assert [point.model_dump(mode="json", exclude_none=True) for point in sink.points] == points
+
+
+@pytest.mark.parametrize("change", [
+    {"value": "PRIVATE_EXPORT_CANARY"},
+    {"labels": {}},
+    {"labels": {"document_type": "PRIVATE_EXPORT_CANARY"}},
+    {"labels": {"document_type": "npc", "filename": "PRIVATE_EXPORT_CANARY"}},
+    {"labels": {"document_type": "npc", "release": "PRIVATE_EXPORT_CANARY"}},
+    {"labels": {"document_type": "npc", "release": None}},
+    {"labels": {"document_type": "npc", "mode": "gm"}},
+])
+def test_document_export_metric_refuses_unbounded_or_unrelated_data(change, monkeypatch):
+    sink = _RecordingSink()
+    monkeypatch.setattr(app.state, "metrics_sink", sink, raising=False)
+    point = {"name": "ui.workbench.document_export_requested", "kind": "categorical", "unit": "category",
+             "value": "gm_print", "labels": {"document_type": "npc"}}
+    refused = TestClient(app).post("/metrics/ui", json={"points": [{**point, **change}]})
+    assert refused.status_code == 422
+    assert "PRIVATE_EXPORT_CANARY" not in refused.text
+    assert sink.points == []
+
+
 def test_ui_metrics_endpoint_rejects_service_metric_names():
     response = TestClient(app).post(
         "/metrics/ui",
@@ -254,7 +293,14 @@ def test_ui_metrics_endpoint_fails_open_when_storage_is_unavailable(caplog):
                         "kind": "numeric",
                         "unit": "count",
                         "value": 1.0,
-                    }
+                    },
+                    {
+                        "name": "ui.workbench.document_export_requested",
+                        "kind": "categorical",
+                        "unit": "category",
+                        "value": "player_print",
+                        "labels": {"document_type": "handout"},
+                    },
                 ]
             },
         )
@@ -262,7 +308,7 @@ def test_ui_metrics_endpoint_fails_open_when_storage_is_unavailable(caplog):
         del app.state.metrics_sink
 
     assert response.status_code == 202
-    assert response.json() == {"accepted": 1}
+    assert response.json() == {"accepted": 2}
     assert "metric recording failed" in caplog.text
     assert "private-telemetry-response" not in caplog.text
 

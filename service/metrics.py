@@ -15,6 +15,8 @@ from pydantic import (
     model_validator,
 )
 
+from .workbench_contracts import DocumentTypeId
+
 log = logging.getLogger(__name__)
 
 
@@ -28,6 +30,7 @@ class MetricLabels(BaseModel):
     mode: Literal["sage", "spell", "rules", "gm"] | None = None
     route_template: Literal["/", "/chat", "/metrics/ui"] | None = None
     browser_family: Literal["chromium", "firefox", "webkit", "other"] | None = None
+    document_type: Annotated[DocumentTypeId, Field(strict=False)] | None = None
 
 
 _SERVICE_LABELS = frozenset({"environment", "release", "mode", "route_template"})
@@ -92,6 +95,13 @@ _CATALOG = {
         "unit": "count",
         "labels": _UI_LABELS,
     },
+    "ui.workbench.document_export_requested": {
+        "kind": "categorical",
+        "unit": "category",
+        "labels": frozenset({"document_type"}),
+        "required_labels": frozenset({"document_type"}),
+        "categories": frozenset({"gm_markdown", "gm_json", "player_markdown", "gm_print", "player_print"}),
+    },
 }
 
 
@@ -110,8 +120,13 @@ def _validate_catalog_contract(
     if kind != definition["kind"] or unit != definition["unit"]:
         raise ValueError("metric kind/unit mismatch")
     supplied_labels = set(labels.model_dump(exclude_none=True))
-    if not supplied_labels.issubset(definition["labels"]):
+    required_labels = definition.get("required_labels")
+    # A point with required dimensions carries an exact label contract, including which keys can be present.
+    label_keys = labels.model_fields_set if required_labels is not None else supplied_labels
+    if not label_keys.issubset(definition["labels"]):
         raise ValueError("unsupported labels for metric")
+    if required_labels is not None and not supplied_labels.issuperset(required_labels):
+        raise ValueError("missing labels for metric")
     if category is not None and category not in definition["categories"]:
         raise ValueError("unsupported category for metric")
 
@@ -205,7 +220,7 @@ class LangfuseMetricsSink:
         self._client = client
 
     def record(self, point: MetricPoint) -> None:
-        labels = point.labels.model_dump(exclude_none=True)
+        labels = point.labels.model_dump(mode="json", exclude_none=True)
         observation = self._client.start_observation(
             name=f"metric:{point.name}",
             as_type="span",

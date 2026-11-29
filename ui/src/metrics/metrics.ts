@@ -1,6 +1,9 @@
+import type { DocumentTypeId } from '../gm/contracts'
+
 export type BrowserFamily = 'chromium' | 'firefox' | 'webkit' | 'other'
 export type RuntimeEnvironment = 'local' | 'test' | 'ci' | 'staging' | 'production'
 export type MetricMode = 'sage' | 'spell' | 'rules' | 'gm'
+export type DocumentExportVariant = 'gm_markdown' | 'gm_json' | 'player_markdown' | 'gm_print' | 'player_print'
 
 export interface MetricLabels {
   environment?: RuntimeEnvironment
@@ -32,6 +35,13 @@ export type MetricPoint =
       // in both is rejected on arrival, so they move together.
       value: 'success' | 'http_error' | 'network_error' | 'aborted' | 'throttled' | 'conversation_mismatch'
       labels: MetricLabels
+    }
+  | {
+      name: 'ui.workbench.document_export_requested'
+      kind: 'categorical'
+      unit: 'category'
+      value: DocumentExportVariant
+      labels: { document_type: DocumentTypeId }
     }
 
 export type WebVitalName = 'TTFB' | 'FCP' | 'LCP' | 'CLS'
@@ -154,6 +164,16 @@ export function recordMetric(point: MetricPoint): void {
     return
   }
   flushTimer ??= setTimeout(flushQueue, 5_000)
+}
+
+export function recordDocumentExport(variant: DocumentExportVariant, documentType: DocumentTypeId): void {
+  recordMetric({
+    name: 'ui.workbench.document_export_requested',
+    kind: 'categorical',
+    unit: 'category',
+    value: variant,
+    labels: { document_type: documentType },
+  })
 }
 
 let started = false

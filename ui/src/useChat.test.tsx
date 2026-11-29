@@ -230,7 +230,7 @@ describe('useChat', () => {
       ['ui.interaction.chat_round_trip_ms', 32],
       ['ui.interaction.chat_outcome', 'success'],
     ])
-    expect(points[0].labels.mode).toBe('spell')
+    expect(points[0].labels).toMatchObject({ mode: 'spell' })
     expect(JSON.stringify(points)).not.toMatch(/private prompt|private-conversation/)
   })
 

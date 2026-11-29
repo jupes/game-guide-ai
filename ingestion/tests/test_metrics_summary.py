@@ -140,12 +140,19 @@ def test_runtime_fixture_produces_every_timestamped_catalog_series():
         "ui.interaction.chat_round_trip_ms",
         "ui.interaction.chat_outcome",
         "ui.client.error_count",
+        "ui.workbench.document_export_requested",
         "service.generation.latency_ms",
         "service.generation.cost_usd",
         "service.generation.tokens",
     }
 
     assert expected <= names
+    assert next(item for item in series if item["name"] == "ui.workbench.document_export_requested") == {
+        "name": "ui.workbench.document_export_requested",
+        "unit": "count",
+        "category": "player_print",
+        "points": [{"timestamp": "2026-07-22T00:00:00Z", "value": 4.0}],
+    }
     assert all(
         point["timestamp"]
         for item in series

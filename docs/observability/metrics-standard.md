@@ -41,6 +41,7 @@ be finite and non-negative, and labels/categories are bounded.
 | `ui.interaction.chat_round_trip_ms` | numeric | `ms` | browser chat client |
 | `ui.interaction.chat_outcome` | categorical | `success`, `http_error`, `network_error`, `aborted` | browser chat client |
 | `ui.client.error_count` | numeric | `count` | browser error collector |
+| `ui.workbench.document_export_requested` | categorical | `gm_markdown`, `gm_json`, `player_markdown`, `gm_print`, `player_print` | GM canvas export |
 
 With runtime metrics enabled, count the `service.chat.duration_ms` scores for observed HTTP
 request volume. Use the provider-attempt ledger for executions that reached a provider, individual attempts, tokens
@@ -51,15 +52,21 @@ answer eval can separately collect node spans for model comparisons. [Usage acco
 
 | Label | Allowed values | Applies to |
 |---|---|---|
-| `environment` | `local`, `test`, `ci`, `staging`, `production` | all |
-| `release` | 1–64 safe identifier characters (`A-Z`, `a-z`, digits, `_`, `.`, `-`) | all |
+| `environment` | `local`, `test`, `ci`, `staging`, `production` | service, chat interaction, Web Vitals and client errors |
+| `release` | 1–64 safe identifier characters (`A-Z`, `a-z`, digits, `_`, `.`, `-`) | service, chat interaction, Web Vitals and client errors |
 | `mode` | `sage`, `spell`, `rules`, `gm` | service and chat interaction |
-| `route_template` | `/`, `/chat`, `/metrics/ui` | all |
-| `browser_family` | `chromium`, `firefox`, `webkit`, `other` | UI |
+| `route_template` | `/`, `/chat`, `/metrics/ui` | service, chat interaction, Web Vitals and client errors |
+| `browser_family` | `chromium`, `firefox`, `webkit`, `other` | chat interaction, Web Vitals and client errors |
+| `document_type` | Workbench document type IDs | required for canvas export |
 
 Never record prompts, responses, conversation or user IDs, attachment names/content, stack traces,
 filenames, arbitrary URLs/query strings, IP addresses, or free-form exception text. Details needed
 for debugging belong in access-controlled structured logs, not metric values or labels.
+
+The canvas export point contains the variant and document type. It fires after the browser starts
+a Markdown or JSON download or opens a dedicated print view. Preparing a preview and declining the
+export produce no point. The operating system print prompt can still be canceled after the point
+is sent. Use these best-effort interaction counts to measure observed feature use.
 
 ## Transport, storage, and failure behavior
 
@@ -80,8 +87,8 @@ for debugging belong in access-controlled structured logs, not metric values or 
 
 The service owner owns service points and sink behavior, the UI owner owns browser collection, and
 the release/observability owner owns the catalog and dashboard. Any catalog change updates this
-document, `service/metrics.py`, producer tests, runtime-summary fixtures, and Playwright budgets
-together.
+document, `service/metrics.py`, producer tests and runtime-summary fixtures. Update Playwright
+budgets for performance measures.
 
 ## Worked service example
 

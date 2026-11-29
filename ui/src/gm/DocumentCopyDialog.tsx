@@ -2,6 +2,7 @@ import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { Markdown } from '../components/Markdown'
 import { downloadText } from '../downloadText'
+import { recordDocumentExport } from '../metrics/metrics'
 import { LibraryDialog } from '../shell/LibraryDialog'
 import { CONTRACT_VERSION, type Document, type PlayerDocumentCopyRequest } from './contracts'
 import { preparePlayerCopy, type PlayerCopyResult } from './documentApi'
@@ -126,13 +127,18 @@ export function DocumentCopyDialog({
     if (busy || !isCurrent()) return
     if (action.kind === 'print' && previewMarkdown !== null) {
       const markup = previewRef.current?.querySelector<HTMLElement>('.aether-markdown')
-      if (markup && printDocumentCopy(markup, variant === 'gm')) onClose()
-      else setPrintFailed(true)
+      if (markup && printDocumentCopy(markup, variant === 'gm')) {
+        recordDocumentExport(variant === 'gm' ? 'gm_print' : 'player_print', saved.type)
+        onClose()
+      } else {
+        setPrintFailed(true)
+      }
       return
     }
     if (key === null) return
     if (copy !== null) {
       downloadText(copy.filename, 'text/markdown;charset=utf-8', copy.markdown)
+      recordDocumentExport('player_markdown', copy.type)
       onClose()
     } else if (source === 'table' && table !== null) {
       setRequest({ key, version: table.version, source: { kind: 'table', disclosure_id: table.key } })
