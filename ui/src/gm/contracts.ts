@@ -1937,10 +1937,11 @@ export type RevealRequest = z.infer<typeof RevealRequestSchema>
 export const PlayerDocumentCopyRequestSchema = refusingProtoKeys(z.strictObject({
   schema_version: z.literal(CONTRACT_VERSION),
   source: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('table') }),
-    z.strictObject({ kind: z.literal('current'), mask: MaskSchema }),
+    z.strictObject({ kind: z.literal('table'), disclosure_id: OpaqueIdSchema.nullish() }),
+    z.strictObject({ kind: z.literal('current'), mask: MaskSchema, expected_version: VersionNumberSchema.nullish() }),
   ]),
 }))
+export type PlayerDocumentCopyRequest = z.infer<typeof PlayerDocumentCopyRequestSchema>
 
 export const PlayerDocumentCopySchema = z.strictObject({
   schema_version: z.literal(CONTRACT_VERSION),
@@ -1950,6 +1951,7 @@ export const PlayerDocumentCopySchema = z.strictObject({
   filename: z.string().regex(/^[a-z0-9-]{1,98}\.md$/),
   markdown: z.string().min(1).refine(isWellFormedText, WELL_FORMED),
 })
+export type PlayerDocumentCopy = z.infer<typeof PlayerDocumentCopySchema>
 
 /**
  * Stop showing (REVEAL-6, REVEAL-22). A Stop names a **document**, or **all**.

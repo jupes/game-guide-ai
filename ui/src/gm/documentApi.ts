@@ -46,6 +46,8 @@ import {
   InvocationIdSchema,
   LibraryPageSchema,
   LibraryQuerySchema,
+  PlayerDocumentCopyRequestSchema,
+  PlayerDocumentCopySchema,
   RestoreRequestSchema,
   parseDocument,
   type CharacterSheetLink,
@@ -59,6 +61,8 @@ import {
   type FieldValue,
   type LibraryPage,
   type LibraryQuery,
+  type PlayerDocumentCopy,
+  type PlayerDocumentCopyRequest,
 } from './contracts'
 
 const UNAUTHORIZED = 401
@@ -395,6 +399,33 @@ export async function sealDocument(
     body: '{}',
   })
   return readDocumentAnswer(res, campaignId, documentId)
+}
+
+export type PlayerCopyResult =
+  | { kind: 'ok'; copy: PlayerDocumentCopy }
+  | { kind: 'unavailable' | 'changed' | 'invalid' | 'failed' | 'unauthorized' }
+
+export async function preparePlayerCopy(
+  campaignId: string, documentId: string, request: PlayerDocumentCopyRequest,
+  signal: AbortSignal, fetchImpl: typeof fetch = fetch,
+): Promise<PlayerCopyResult> {
+  const parsed = PlayerDocumentCopyRequestSchema.safeParse(request)
+  if (!isOpaqueId(campaignId) || !isOpaqueId(documentId) || !parsed.success) return { kind: 'unavailable' }
+  const response = await send(fetchImpl, `${documentPath(campaignId, documentId)}/player-copy`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parsed.data),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  })
+  if (signal.aborted || response === null) return { kind: 'failed' }
+  if (response.status === UNAUTHORIZED) {
+    notifyUnauthorized()
+    return { kind: 'unauthorized' }
+  }
+  if (response.status === FORBIDDEN || response.status === NOT_FOUND) return { kind: 'unavailable' }
+  if (response.status === CONFLICT) return { kind: 'changed' }
+  if (response.status === UNPROCESSABLE) return { kind: 'invalid' }
+  if (!response.ok) return { kind: 'failed' }
+  const copy = PlayerDocumentCopySchema.safeParse(await bodyOf(response))
+  return copy.success && copy.data.source === request.source.kind ? { kind: 'ok', copy: copy.data } : { kind: 'failed' }
 }
 
 function namesAnotherEra(raw: unknown): boolean {

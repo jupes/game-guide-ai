@@ -164,13 +164,15 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   const sheetOpen = useRevealSheetOpen()
   const [composerDialogOpen, setComposerDialogOpen] = React.useState(false)
   const [participantsDialogOpen, setParticipantsDialogOpen] = React.useState(false)
+  const [exportDialogOpen, setExportDialogOpen] = React.useState(false)
   const [imageViewer, setImageViewer] = React.useState<HTMLElement | null>(null)
   // Both columns can be visible when the image opens. Its opener belongs to Chat,
   // including when a rotation and Escape arrive before the next layout effect.
   React.useLayoutEffect(() => {
     if (imageViewer) setView('chat')
   }, [imageViewer, setView])
-  const otherModal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen || deleteOpen
+  const otherModal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen ||
+    exportDialogOpen || deleteOpen
   const modal = otherModal || imageViewer !== null
   const chatVisible = !(single && shown && view === 'canvas')
   const canvasVisible = shown && (!single || view === 'canvas')
@@ -452,7 +454,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
             </div>
             {doc.kind !== 'closed' && (
               <div ref={canvasColumnRef} className="workbench__canvas" hidden={!shown || (single && view === 'chat')}>
-                <CanvasHost />
+                <CanvasHost onExportDialogOpenChange={setExportDialogOpen} />
               </div>
             )}
           </div>

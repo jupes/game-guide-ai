@@ -37,7 +37,7 @@ export interface LibraryDialogProps {
   allowDismissWhileBusy?: boolean
   destructive?: boolean
   /** Which control takes focus when the dialog opens: the field `fieldRef` names, or Cancel. */
-  initialFocus: 'field' | 'cancel'
+  initialFocus: 'field' | 'cancel' | 'dialog'
   fieldRef?: React.RefObject<HTMLElement | null>
   /** A refusal, shown and read out inside the dialog. */
   error?: string | null
@@ -60,7 +60,7 @@ export function LibraryDialog({
   React.useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const { initialFocus: first, fieldRef: field } = focusOnOpen.current
-    const target = first === 'field' ? (field?.current ?? null) : null
+    const target = first === 'dialog' ? dialogRef.current : first === 'field' ? (field?.current ?? null) : null
     ;(target ?? cancelRef.current)?.focus()
     return () => {
       if (returnFocus) returnFocus()

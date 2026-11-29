@@ -4,7 +4,13 @@
   "note": "EXPORT-3: use exactly the table slot, or explicitly pick fields from the current saved version.",
   "valid": [
     { "name": "what the table sees", "value": { "schema_version": 1, "source": { "kind": "table" } } },
-    { "name": "current version with a mask", "value": { "schema_version": 1, "source": { "kind": "current", "mask": ["voice"] } } }
+    { "name": "table pin observed by the dialog", "value": {
+      "schema_version": 1, "source": { "kind": "table", "disclosure_id": "dis_workbenchExample000001" }
+    } },
+    { "name": "current version with a mask", "value": { "schema_version": 1, "source": { "kind": "current", "mask": ["voice"] } } },
+    { "name": "mask on the current version observed by the dialog", "value": {
+      "schema_version": 1, "source": { "kind": "current", "mask": ["voice"], "expected_version": 2 }
+    } }
   ],
   "invalid": [
     { "name": "arbitrary older version", "why": "The saved version is resolved by the server", "value": {

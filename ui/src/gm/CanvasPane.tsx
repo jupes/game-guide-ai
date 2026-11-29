@@ -83,6 +83,7 @@ import './CanvasPane.css'
  * therefore the measurement — passes it in rather than this pane guessing.
  */
 export type CanvasLayout = 'wide' | 'compact' | 'fullScreen'
+export type DocumentExportChoice = PrivateDocumentExport | 'player-safe'
 
 export interface CanvasPaneProps {
   /** The document's name. GM-private (X-7). */
@@ -106,7 +107,8 @@ export interface CanvasPaneProps {
   /** EXPORT-1: opens an externally controlled export menu. */
   onExport?: () => void
   /** Offer the host's private formats in this pane's export menu. */
-  onExportVariant?: (format: PrivateDocumentExport) => void
+  onExportVariant?: (format: DocumentExportChoice) => void
+  playerExportAvailable?: boolean
   exportPending?: boolean
   /** CANVAS-21: fills the composer target. Submitting is a separate gesture. */
   onArmAssistantEdit?: () => void
@@ -158,6 +160,7 @@ export function CanvasPane({
   onStopReveal,
   onExport,
   onExportVariant,
+  playerExportAvailable = false,
   exportPending = false,
   onArmAssistantEdit,
   historyOpen = false,
@@ -278,6 +281,7 @@ export function CanvasPane({
     <div className="gm-canvas__menu" role="menu" id={menuId} ref={menuRef} aria-label="Export document">
       {([
         ['markdown', 'GM copy · Markdown'],
+        ...(playerExportAvailable ? [['player-safe', 'Player-safe copy'] as const] : []),
         ['json', 'GM-only JSON'],
       ] as const).map(([format, label]) => (
         <button key={format} type="button" role="menuitem" className="gm-canvas__menu-item"

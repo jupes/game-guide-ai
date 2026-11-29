@@ -2799,11 +2799,13 @@ class RevealRequest(_Contract):
 
 class PlayerCopyTable(_Contract):
     kind: Literal["table"]
+    disclosure_id: OpaqueId | None = None
 
 
 class PlayerCopyCurrent(_Contract):
     kind: Literal["current"]
     mask: Mask
+    expected_version: VersionNumber | None = None
 
 
 class PlayerDocumentCopyRequest(_Contract):
