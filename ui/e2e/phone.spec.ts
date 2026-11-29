@@ -120,6 +120,8 @@ test('response preferences fit a narrow phone and reach the next chat request', 
   await page.goto('/')
   await signIn(page, accounts[0])
   await page.goto('/profile')
+  await expect(page.getByText('Your display name and avatar are saved in this browser.')).toBeVisible()
+  await expect(page.getByText('Available once you have an account')).toHaveCount(0)
 
   const group = page.getByRole('group', { name: 'Response preferences' })
   const preferences = {

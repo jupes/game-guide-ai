@@ -169,10 +169,10 @@ describe('ProfilePage (swe1.7)', () => {
     expect(backToWorkspace).toHaveBeenCalledTimes(1)
   })
 
-  it('documents the fields that await a real account', () => {
+  it('explains browser-local profile settings on the signed-in page', () => {
     render(<Harness />)
-    const note = screen.getByLabelText('Awaiting sign-in')
-    expect(within(note).getByText(/available once you have an account/i)).toBeInTheDocument()
-    expect(within(note).getByText(/username/i)).toBeInTheDocument()
+    expect(screen.getByText('Your display name and avatar are saved in this browser.')).toBeVisible()
+    expect(screen.queryByText('Available once you have an account')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to chat' })).toBeVisible()
   })
 })
