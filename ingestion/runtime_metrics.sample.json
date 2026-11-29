@@ -60,6 +60,12 @@
       "stringValue": "success",
       "time_dimension": "2026-07-22T00:00:00Z",
       "count_count": 97
+    },
+    {
+      "name": "ui.workbench.document_export_requested",
+      "stringValue": "player_print",
+      "time_dimension": "2026-07-22T00:00:00Z",
+      "count_count": 4
     }
   ],
   "observations": [

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
-import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, PlayerDocumentCopyRequestSchema, TIMELINE_PAGE_MAX_ITEMS, TOOL_IDS, type AssetRef, type EditRequest, type FieldPatchRequest, type PlayerDocumentCopyRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
+import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, PlayerDocumentCopyRequestSchema, TIMELINE_PAGE_MAX_ITEMS, TOOL_IDS, type AssetRef, type DocumentTypeId, type EditRequest, type FieldPatchRequest, type PlayerDocumentCopyRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
 import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
 import { liveFixture, pictureFixture } from '../src/gm/revealFixtures'
 
@@ -34,6 +34,35 @@ async function prepWorkbench(page: Page): Promise<void> {
     (route) => route.fulfill({ json: { schema_version: 1, items: [], next_cursor: null } }))
   await page.route('**/metrics/ui', (route) => route.fulfill({ status: 204 }))
   await page.route((url) => url.pathname === `/conversations/${THREAD}`, (route) => route.fulfill({ json: thread }))
+}
+
+interface ObservedMetricPoint {
+  name: string
+}
+
+async function collectDocumentExportMetrics(page: Page): Promise<ObservedMetricPoint[]> {
+  const exports: ObservedMetricPoint[] = []
+  // WebKit's interception does not expose beacon bodies. Exercise the existing
+  // keepalive transport so the browser assertions can read the actual payload.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: () => false })
+  })
+  await page.route('**/metrics/ui', (route) => {
+    const { points } = route.request().postDataJSON() as { points: ObservedMetricPoint[] }
+    exports.push(...points.filter((point) => point.name === 'ui.workbench.document_export_requested'))
+    return route.fulfill({ status: 204 })
+  })
+  return exports
+}
+
+async function expectDocumentExportMetrics(
+  page: Page, points: ObservedMetricPoint[], type: DocumentTypeId, variants: string[],
+): Promise<void> {
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  await expect.poll(() => points).toEqual(variants.map((variant) => ({
+    name: 'ui.workbench.document_export_requested', kind: 'categorical', unit: 'category',
+    value: variant, labels: { document_type: type },
+  })))
 }
 
 test('a narrow phone keeps its selected workspace channel in view', async ({ page }) => {
@@ -230,6 +259,7 @@ test('a phone exports old and typed GM history with links instead of document bo
 
 test('a phone downloads private Markdown and JSON from the saved canvas revision', async ({ page }) => {
   await prepWorkbench(page)
+  const exportMetrics = await collectDocumentExportMetrics(page)
   await page.setViewportSize({ width: 320, height: 700 })
   const path = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
   let document = DocumentSchema.parse(DOCUMENT)
@@ -314,10 +344,12 @@ test('a phone downloads private Markdown and JSON from the saved canvas revision
   expect(payload).not.toHaveProperty('document_id')
   expect(payload).not.toHaveProperty('campaign_id')
   expect(requests).toEqual(['seal', 'save started', 'saved', 'seal', 'seal'])
+  await expectDocumentExportMetrics(page, exportMetrics, 'npc', ['gm_markdown', 'gm_json'])
 })
 
 test('a phone reviews the pinned player copy and downloads only the confirmed server preview', async ({ page }) => {
   await prepWorkbench(page)
+  const exportMetrics = await collectDocumentExportMetrics(page)
   await page.setViewportSize({ width: 320, height: 700 })
   const path = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
   const hidden = 'PRIVATE_CURRENT_IDENTITY'
@@ -424,10 +456,12 @@ test('a phone reviews the pinned player copy and downloads only the confirmed se
   await expect(dialog).toHaveCount(0)
   await expect(more).toBeFocused()
   expect(downloads).toBe(1)
+  await expectDocumentExportMetrics(page, exportMetrics, 'npc', ['player_markdown'])
 })
 
 test('a phone prints the pinned handout in a dedicated view and labels a private copy', async ({ page }) => {
   await prepWorkbench(page)
+  const exportMetrics = await collectDocumentExportMetrics(page)
   await page.setViewportSize({ width: 320, height: 700 })
   const path = `/campaigns/${CAMPAIGN_ID}/documents/${DOCUMENT_ID}`
   const document = DocumentSchema.parse({
@@ -519,6 +553,7 @@ test('a phone prints the pinned handout in a dedicated view and labels a private
   await expect(gm.getByRole('button', { name: 'Print', exact: true })).toHaveCount(0)
   await gm.close()
   await expect(more).toBeFocused()
+  await expectDocumentExportMetrics(page, exportMetrics, 'handout', ['player_print', 'gm_print'])
 })
 
 async function checkAssistantEdit(page: Page, scope: 'document' | 'field'): Promise<void> {

@@ -37,6 +37,7 @@
 
 import * as React from 'react'
 import { downloadText } from '../downloadText'
+import { recordDocumentExport } from '../metrics/metrics'
 import { Button } from '../ds/Button'
 import '../ds/Button.css'
 import { useShellLayout } from '../shell/breakpoints'
@@ -262,6 +263,7 @@ function OpenCanvas({ document, layout, fetchImpl, onExportDialogOpenChange }: O
       }
       const file = buildPrivateDocumentExport(result.document, selection.campaign.name, format)
       downloadText(file.filename, file.mediaType, file.content)
+      recordDocumentExport(format === 'json' ? 'gm_json' : 'gm_markdown', result.document.type)
       announce('Download started.')
     } catch {
       if (current()) {

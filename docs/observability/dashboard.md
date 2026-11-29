@@ -47,6 +47,7 @@ grouping dimension matters** (discovered live):
 | Gate/error rate | scores-boolean | `value` / avg | `name` + time | average is the true-rate |
 | Error/outcome mix | scores-categorical | `count` / count | `name`, `stringValue`, time | bounded categories only |
 | Client errors | scores-numeric | `value` / sum | `name` + time | `ui.client.error_count` |
+| Document export requests | scores-categorical | `count` / count | `stringValue` + time | filter to `ui.workbench.document_export_requested`. Inspect bounded `document_type` in score metadata. |
 
 Model observations describe explicitly traced synthetic evaluations. For authenticated chat, obtain
 provider attempts, tokens and estimated cost from the [usage ledger](../runbooks/usage-capture.md).

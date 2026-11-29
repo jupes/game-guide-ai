@@ -219,6 +219,41 @@ def test_ui_metrics_endpoint_records_a_valid_batch():
     assert sink.points[0].name == "ui.web_vital.lcp_ms"
 
 
+def test_document_export_metric_records_only_variant_and_document_type(monkeypatch):
+    variants = ("gm_markdown", "gm_json", "player_markdown", "gm_print", "player_print")
+    points = [
+        {"name": "ui.workbench.document_export_requested", "kind": "categorical", "unit": "category",
+         "value": variant, "labels": {"document_type": "handout"}}
+        for variant in variants
+    ]
+    sink = _RecordingSink()
+    monkeypatch.setattr(app.state, "metrics_sink", sink, raising=False)
+    response = TestClient(app).post("/metrics/ui", json={"points": points})
+    assert response.status_code == 202
+    assert response.json() == {"accepted": len(variants)}
+    assert [point.model_dump(mode="json", exclude_none=True) for point in sink.points] == points
+
+
+@pytest.mark.parametrize("change", [
+    {"value": "PRIVATE_EXPORT_CANARY"},
+    {"labels": {}},
+    {"labels": {"document_type": "PRIVATE_EXPORT_CANARY"}},
+    {"labels": {"document_type": "npc", "filename": "PRIVATE_EXPORT_CANARY"}},
+    {"labels": {"document_type": "npc", "release": "PRIVATE_EXPORT_CANARY"}},
+    {"labels": {"document_type": "npc", "release": None}},
+    {"labels": {"document_type": "npc", "mode": "gm"}},
+])
+def test_document_export_metric_refuses_unbounded_or_unrelated_data(change, monkeypatch):
+    sink = _RecordingSink()
+    monkeypatch.setattr(app.state, "metrics_sink", sink, raising=False)
+    point = {"name": "ui.workbench.document_export_requested", "kind": "categorical", "unit": "category",
+             "value": "gm_print", "labels": {"document_type": "npc"}}
+    refused = TestClient(app).post("/metrics/ui", json={"points": [{**point, **change}]})
+    assert refused.status_code == 422
+    assert "PRIVATE_EXPORT_CANARY" not in refused.text
+    assert sink.points == []
+
+
 def test_ui_metrics_endpoint_rejects_service_metric_names():
     response = TestClient(app).post(
         "/metrics/ui",
