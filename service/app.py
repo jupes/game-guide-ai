@@ -239,7 +239,9 @@ app.include_router(seats_api.build_router(require_session, get_timeline_database
 app.include_router(documents_api.build_router(
     WORKBENCH_GM, get_timeline_database, media_enabled=_media_enabled, metrics_sink=get_metrics_sink,
 ))
-app.include_router(document_edits_api.build_router(WORKBENCH_GM, get_timeline_database))
+app.include_router(document_edits_api.build_router(
+    WORKBENCH_GM, get_timeline_database, metrics_sink=get_metrics_sink,
+))
 if config.TABLE_STREAMS_ENABLED:
     app.include_router(gm_stream_api.build_router(WORKBENCH_GM, get_gm_streams, media_enabled=_media_enabled))
 app.include_router(document_lifecycle_api.build_router(WORKBENCH_GM, get_timeline_database, reauthenticator))

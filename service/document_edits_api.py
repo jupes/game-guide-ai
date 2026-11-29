@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import psycopg
@@ -20,6 +20,7 @@ from .db import CampaignAuthzMissing, TransactionalDatabase, UnitOfWork
 from .document_edit_store import DocumentEditStoreError, PostgresDocumentEditStore
 from .document_edits import UNAVAILABLE, EditAdmission, EditInvariantBroken, EditStores, RetryEdit
 from .document_store import PostgresDocumentStore
+from .metrics import MetricsSink, NoopMetricsSink
 from .models import ChatMode
 from .providers import ProviderClientFactory
 from .session import SessionData
@@ -107,7 +108,7 @@ def _chat_turns(ledger: UsageLedgerStore, unit: UnitOfWork, now: datetime) -> in
 def _run_request(
     request: Request, body: EditRequest | RetryEdit, user: SessionData, stores: EditStores, *,
     enabled: bool, db: TransactionalDatabase | None, ledger: UsageLedgerStore, clock: Clock,
-    factory: ProviderClientFactory,
+    factory: ProviderClientFactory, metrics: MetricsSink,
 ) -> EditInvocation:
     if db is None:
         raise _unavailable()
@@ -124,13 +125,14 @@ def _run_request(
     )
     try:
         outcome = document_edits.execute_edit(db, stores, admitted, factory, clock)
-        return _answered(lambda: document_edits.complete(db, stores, admitted, outcome, clock=clock))
+        return _answered(lambda: document_edits.complete(db, stores, admitted, outcome, clock=clock, metrics=metrics))
     finally:
         usage_capture.end_operation(token)
 
 
 def build_router(
     gm: SessionDependency, database: Callable[[], TransactionalDatabase | None],
+    *, metrics_sink: Callable[..., MetricsSink | Awaitable[MetricsSink]] = NoopMetricsSink,
 ) -> APIRouter:
     router = workbench_router(gm)
     base = "/campaigns/{campaign_id}/documents/{document_id}/edits"
@@ -161,6 +163,7 @@ def build_router(
         enabled: bool = Depends(get_edit_settings), db: TransactionalDatabase | None = Depends(database),
         ledger: UsageLedgerStore = Depends(get_edit_ledger), clock: Clock = Depends(get_clock),
         factory: ProviderClientFactory = Depends(get_provider_factory),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> EditInvocation:
         body = parse_body(EditRequest, raw)
         if body.campaign_id != campaign_id:
@@ -172,6 +175,7 @@ def build_router(
         _shape(campaign_id, document_id)
         return _run_request(
             request, body, user, stores, enabled=enabled, db=db, ledger=ledger, clock=clock, factory=factory,
+            metrics=metrics,
         )
 
     @router.post(base + "/{invocation_id}/retry", response_model=EditInvocation)
@@ -181,12 +185,14 @@ def build_router(
         stores: EditStores = Depends(get_edit_stores), enabled: bool = Depends(get_edit_settings),
         db: TransactionalDatabase | None = Depends(database), ledger: UsageLedgerStore = Depends(get_edit_ledger),
         clock: Clock = Depends(get_clock), factory: ProviderClientFactory = Depends(get_provider_factory),
+        metrics: MetricsSink = Depends(metrics_sink),
     ) -> EditInvocation:
         body = parse_body(EditRetryRequest, raw)
         _shape(campaign_id, document_id, invocation_id)
         command = RetryEdit(campaign_id, body.conversation_id, document_id, invocation_id, body.attempt)
         return _run_request(
             request, command, user, stores, enabled=enabled, db=db, ledger=ledger, clock=clock, factory=factory,
+            metrics=metrics,
         )
 
     def answer(

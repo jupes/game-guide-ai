@@ -19,6 +19,7 @@ from service.document_edit_store import EditNotStored, EditRow, InMemoryDocument
 from service.document_editing import EditProposal
 from service.document_store import DocumentRecord, InMemoryDocumentStore
 from service.history import InMemoryMessageStore
+from service.metrics import MetricPoint
 from service.model_catalog import DEFAULT_ALIAS
 from service.providers import ProviderClientFactory
 from service.session import SessionData
@@ -146,6 +147,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         app.dependency_overrides.update(original)
 
 
+@pytest.fixture
+def edit_metrics(monkeypatch: pytest.MonkeyPatch) -> list[MetricPoint]:
+    class Collect:
+        def record(self, point: MetricPoint) -> None:
+            points.append(point)
+
+    points: list[MetricPoint] = []
+    monkeypatch.setattr(app.state, "metrics_sink", Collect(), raising=False)
+    return points
+
+
 def test_edit_refuses_non_owner_before_the_switch_and_uses_the_one_404(
     world: World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -207,7 +219,9 @@ def test_edit_capability_checks_owner_flag_campaign_and_model(world: World, monk
     assert world.spent == world.provider.calls == world.ledger.count_reads == []
 
 
-def test_selection_mismatch_is_free_and_leaves_the_gm_version_open(world: World) -> None:
+def test_selection_mismatch_is_free_and_leaves_the_gm_version_open(
+    world: World, edit_metrics: list[MetricPoint],
+) -> None:
     scope = {**world.selected(), "text": "x" * (world.selected()["end"] - world.selected()["start"])}
     refusal = world.web.post(world.path, json=world.body(scope=scope))
     assert refusal.status_code == 409
@@ -215,6 +229,7 @@ def test_selection_mismatch_is_free_and_leaves_the_gm_version_open(world: World)
     assert "x" * 12 not in refusal.text
     assert world.spent == world.provider.calls == world.ledger.count_reads == []
     assert world.record().version.is_sealed is False
+    assert edit_metrics == []
 
 
 def test_selection_writes_only_the_span_and_replays_the_committed_diff(world: World) -> None:
@@ -265,7 +280,9 @@ def test_same_field_concurrent_change_is_conflict_and_retry_keeps_original_scope
     assert "Ignored revision instruction" not in world.provider.calls[-1][1].content
 
 
-def test_retry_only_refuses_a_missing_id_and_reuses_the_saved_private_scope(world: World) -> None:
+def test_retry_only_refuses_a_missing_id_and_reuses_the_saved_private_scope(
+    world: World, edit_metrics: list[MetricPoint],
+) -> None:
     path = f"{world.path}/{KEY}/retry"
     missing = world.web.post(path, json=world.retry_body())
     assert missing.status_code == 404 and world.provider.calls == []
@@ -295,6 +312,12 @@ def test_retry_only_refuses_a_missing_id_and_reuses_the_saved_private_scope(worl
     assert isinstance(entry, EditEntry)
     assert entry.scope.model_dump() == {"kind": "selection", "field": "wants"}
     assert entry.invocation.model_dump(mode="json") == done
+    assert [point.value for point in edit_metrics] == ["conflict", "changed"]
+    for point in edit_metrics:
+        assert point.name == "service.workbench.document_edit_outcome"
+        assert point.labels.model_dump(mode="json", exclude_none=True) == {"document_type": "npc"}
+        payload = point.model_dump_json()
+        assert all(private not in payload for private in (world.document, world.campaign, KEY, selection["text"]))
 
 
 def test_retry_only_ignores_a_duplicate_click_after_another_conflict_and_refuses_moved_text(world: World) -> None:
@@ -313,7 +336,9 @@ def test_retry_only_ignores_a_duplicate_click_after_another_conflict_and_refuses
     assert len(world.ledger.rows) == len(world.provider.calls) == 2
 
 
-def test_invalid_provider_patch_is_retryable_and_no_change_creates_no_revision(world: World) -> None:
+def test_invalid_provider_patch_is_retryable_and_no_change_creates_no_revision(
+    world: World, edit_metrics: list[MetricPoint],
+) -> None:
     world.provider.response = fx.fields_envelope({"voice": "Disallowed outside the field scope"})
     failed = world.web.post(world.path, json=world.body()).json()
     assert failed["status"] == "failed"
@@ -324,6 +349,7 @@ def test_invalid_provider_patch_is_retryable_and_no_change_creates_no_revision(w
     assert (done["status"], done["attempt"], done["result"]["outcome"]) == ("done", 2, "no_change")
     assert world.record().write_revision == 1
     assert world.record().version.is_sealed
+    assert [point.value for point in edit_metrics] == ["failed", "no_change"]
 
 
 def test_cancel_during_provider_preserves_finished_change_and_expiry_drops_late_result(world: World) -> None:
@@ -350,7 +376,7 @@ def test_cancel_during_provider_preserves_finished_change_and_expiry_drops_late_
 
 
 def test_expiry_during_timeline_write_rolls_back_the_document_and_publishes_the_expired_attempt(
-    world: World, monkeypatch: pytest.MonkeyPatch,
+    world: World, monkeypatch: pytest.MonkeyPatch, edit_metrics: list[MetricPoint],
 ) -> None:
     replace_entry = world.stores.timeline.replace_edit_invocation
 
@@ -371,6 +397,39 @@ def test_expiry_during_timeline_write_rolls_back_the_document_and_publishes_the_
     with world.db.transaction() as unit:
         [entry] = read_page(world.stores.timeline, unit, world.conversation, limit=5, cursor=None).items
     assert isinstance(entry, EditEntry) and entry.invocation.model_dump(mode="json") == expired
+    assert edit_metrics == []
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_document_edit_metric_sink_fails_open_after_commit(
+    world: World, monkeypatch: pytest.MonkeyPatch, cancelled: bool,
+) -> None:
+    observed: list[tuple[MetricPoint, int, str | None]] = []
+
+    class Unavailable:
+        def record(self, point: MetricPoint) -> None:
+            with world.db.transaction() as unit:
+                [attempt] = world.stores.edits.attempts(unit, 1, world.campaign, KEY)
+            observed.append((point, world.record().write_revision, attempt.outcome))
+            raise RuntimeError(INITIAL)
+
+    if cancelled:
+        def cancel_during_execution() -> None:
+            flagged = world.web.post(f"{world.path}/{KEY}/cancel").json()
+            assert flagged["status"] == "working" and flagged["cancel_requested"] is True
+            raise RuntimeError("The provider stopped")
+
+        world.provider.inside_call = cancel_during_execution
+
+    monkeypatch.setattr(app.state, "metrics_sink", Unavailable(), raising=False)
+    result = world.web.post(world.path, json=world.body())
+    assert result.status_code == 200
+    expected_status = "cancelled" if cancelled else "done"
+    assert result.json()["status"] == expected_status
+    [(point, revision, outcome)] = observed
+    assert (point.value, revision, outcome) == (
+        "cancelled" if cancelled else "changed", 1 if cancelled else 2, expected_status,
+    )
 
 
 def _delay_locked_read(world: World, patch: pytest.MonkeyPatch) -> None:
@@ -386,7 +445,7 @@ def _delay_locked_read(world: World, patch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("cancel", [False, True], ids=["status", "cancel"])
 def test_status_and_cancel_observe_expiry_after_acquiring_the_attempt_lock(
-    world: World, monkeypatch: pytest.MonkeyPatch, cancel: bool,
+    world: World, monkeypatch: pytest.MonkeyPatch, cancel: bool, edit_metrics: list[MetricPoint],
 ) -> None:
     observed: list[dict[str, Any]] = []
 
@@ -405,6 +464,7 @@ def test_status_and_cancel_observe_expiry_after_acquiring_the_attempt_lock(
     assert (expired["status"], expired["error"]["code"]) == ("failed", "attempt_expired")
     assert expired["cancel_requested"] is False
     assert world.record().write_revision == 1
+    assert edit_metrics == []
 
 
 def test_same_key_waiting_on_an_expired_attempt_starts_one_fresh_retry(
