@@ -7,6 +7,10 @@
 
 import { z } from 'zod'
 
+// The table's strict CSP blocks Zod's dynamic validator probe. Configure the
+// shared schemas before constructing any objects so validation needs no eval.
+z.config({ jitless: true })
+
 export const SourceSchema = z.object({
   book: z.string(),
   chapter: z.string().nullable(),

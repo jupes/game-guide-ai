@@ -18,10 +18,11 @@ from tempfile import TemporaryDirectory
 import httpx
 from _pg import connect, throwaway_database
 from run_table_stream_browser import _require_local_database
-from test_reveal_db import _campaign, _command, _document, _pg_world, _session, _write
-from test_table_stream_reads_db import _ready_ambience
+from test_reveal_db import _campaign, _command, _document, _pg_world, _serve, _session, _write
 
-from service import migrations
+from service import cues_api, migrations
+from service.asset_store import Measured, PostgresAssetStore
+from service.campaign_store import pg
 from service.hashing import hash_password
 from service.media_objects import FilesystemObjectStore
 from service.reveal_scope import TableTarget
@@ -32,12 +33,16 @@ from service.security_headers import (
     TABLE_PAGE_HEADERS,
     X_CONTENT_TYPE_OPTIONS,
 )
+from service.workbench_contracts import CueCreateRequest, CueKind
 
 ACCOUNT_COOKIE = "gga_session"
 SCREEN_COOKIE = "gga_screen"
 TABLE_TITLE = "Release fixture handout"
-AUDIO_BYTES = (b"release audio" * 70)[:900]
+REPLACEMENT_TITLE = "Replacement release handout"
+# A silent MPEG-2 Layer III fixture. Each 36-byte frame plays 36 ms at 16 kHz.
+AUDIO_BYTES = (bytes.fromhex("fff318c4") + bytes(32)) * 445
 PORT = 18081
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -47,6 +52,7 @@ class Fixture:
     campaign: str
     session: str
     cue: str
+    replacement_id: str
 
 
 def prepare_fixture(dsn: str, media: Path) -> Fixture:
@@ -63,11 +69,23 @@ def prepare_fixture(dsn: str, media: Path) -> Fixture:
         campaign = _campaign(world)
         session = _session(world, campaign, hours=1)
         doc = _document(world, campaign, name=TABLE_TITLE)
+        replacement_id = _document(world, campaign, name=REPLACEMENT_TITLE)
         _write(world, campaign, session.id, doc, TableTarget(), mask=("name",))
-        asset, cue = _ready_ambience(dsn, campaign, world.owner)
-        assert len(AUDIO_BYTES) == asset["size_bytes"]
-        FilesystemObjectStore(media).put_stream(asset["object_key"], [AUDIO_BYTES], max_bytes=len(AUDIO_BYTES))
-        return Fixture(owner_email, password, campaign, session.id, cue)
+        assets = PostgresAssetStore(_serve(world).jobs)
+        size = len(AUDIO_BYTES)
+        with world.db.transaction() as unit:
+            asset = assets.create(unit, campaign, owner_id=world.owner, kind="audio", media_type="audio/mpeg",
+                                  size_bytes=size)
+        FilesystemObjectStore(media).put_stream(asset.object_key, [AUDIO_BYTES], max_bytes=size)
+        with world.db.transaction() as unit:
+            assets.start_processing(unit, campaign, asset.id, owner_id=world.owner)
+            assets.mark_ready(unit, campaign, asset.id, owner_id=world.owner,
+                              measured=Measured("audio/mpeg", size, duration_ms=16020))
+            cue = cues_api.create(pg(unit), campaign, world.owner, CueCreateRequest(
+                schema_version=1, command_id=_command(), campaign_id=campaign,
+                asset_id=asset.id, title="Quiet tide", kind=CueKind.AMBIENCE,
+            ))
+        return Fixture(owner_email, password, campaign, session.id, cue.cue_id, replacement_id)
     finally:
         world.db.close()
 
@@ -215,20 +233,42 @@ def check_release_image(client: httpx.Client, fixture: Fixture) -> None:
     check_headers(refused, table_route | defaults)
 
 
+def check_browser(origin: str, fixture: Fixture) -> None:
+    subprocess.run(
+        ["bun", "run", "test:e2e", "--config", "playwright.release-image.config.ts"],
+        cwd=ROOT / "ui",
+        env=os.environ | {
+            "RELEASE_BROWSER_ORIGIN": origin,
+            "RELEASE_BROWSER_EMAIL": fixture.owner_email,
+            "RELEASE_BROWSER_PASSWORD": fixture.password,
+            "RELEASE_BROWSER_CAMPAIGN": fixture.campaign,
+            "RELEASE_BROWSER_REPLACEMENT": fixture.replacement_id,
+            "RELEASE_BROWSER_INITIAL_TITLE": TABLE_TITLE,
+            "RELEASE_BROWSER_REPLACEMENT_TITLE": REPLACEMENT_TITLE,
+        },
+        check=True,
+        timeout=90,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Locally built Dockerfile.cloud image")
+    parser.add_argument("--browser", action="store_true", help="Also run the headless mobile Chromium profile")
     args = parser.parse_args()
     _require_local_database()
     with throwaway_database("release_policy") as dsn, TemporaryDirectory(prefix="release-policy-") as directory:
         media = Path(directory)
         fixture = prepare_fixture(dsn, media)
+        origin = f"http://127.0.0.1:{PORT}"
         with (
             running_image(args.image, release_env(dsn), media),
-            httpx.Client(base_url=f"http://127.0.0.1:{PORT}", timeout=10, trust_env=False) as client,
+            httpx.Client(base_url=origin, timeout=10, trust_env=False) as client,
         ):
             wait_for_image(client)
             check_release_image(client, fixture)
+            if args.browser:
+                check_browser(origin, fixture)
     print("Release image table, cookies, snapshot and audio policy verified.")
 
 
