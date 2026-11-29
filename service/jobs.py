@@ -85,10 +85,9 @@ PAYLOAD_VALUE_MAX_CHARS = 200
 #: handler always runs inside one.
 LEASE_SECONDS = 300
 
-#: Server-side bounds on the transactions this queue opens. Defence in depth for
-#: the database — **not** a client wall clock: they do not cover COMMIT, and they
-#: do nothing about a black-holed network. A hard client-side deadline is
-#: `1kg.2.8`'s question. `docs/migrations.md` section 4 says so in full.
+#: Server-side bounds on the transactions this queue opens. A connection loss
+#: can leave the commit outcome unknown to the client. See `docs/migrations.md`
+#: section 4 for the timeout and transport measurements (`1kg.2.8`).
 LOCK_TIMEOUT = "2s"
 STATEMENT_TIMEOUT = "2s"
 TRANSACTION_TIMEOUT = "5s"
