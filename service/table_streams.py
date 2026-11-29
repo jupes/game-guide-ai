@@ -77,10 +77,11 @@ class TableStreams:
                         return
                     if frame is None:
                         return
-                    if frame == RECONNECT_FRAME:
+                    reconnect = frame == RECONNECT_FRAME
+                    if reconnect:
                         record_stream_action(self._metrics, "table.reconnect")
                     yield frame
-                    if frame == RECONNECT_FRAME or frame == INACTIVE_FRAME:
+                    if reconnect or frame == INACTIVE_FRAME:
                         return
             finally:
                 with anyio.CancelScope(shield=True), anyio.move_on_after(2):

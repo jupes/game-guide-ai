@@ -133,7 +133,8 @@ def test_four_reserved_permits_across_instances_and_expired_lease_cannot_release
     asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
 
 
-def test_stream_metrics_count_authorized_response_start_and_terminal_reconnect(dsn):
+@pytest.mark.parametrize("broken_sink", [False, True])
+def test_stream_metrics_count_authorized_response_start_and_terminal_reconnect(dsn, broken_sink):
     world = _pg_world(dsn, fill=True)
     campaign = _campaign(world)
     _dm(dsn, world.owner)
@@ -145,6 +146,8 @@ def test_stream_metrics_count_authorized_response_start_and_terminal_reconnect(d
     class Sink:
         def record(self, point: MetricPoint) -> None:
             points.append(point)
+            if broken_sink:
+                raise RuntimeError("metrics unavailable")
 
     async def scenario():
         db = Database(dsn, PoolSettings(sync_max=0, async_max=2))
