@@ -22,7 +22,7 @@ from starlette.requests import Request
 
 import config
 from service import app as app_module
-from service import google_oidc, ratelimit
+from service import auth_api, google_oidc, ratelimit
 from service.app import app, get_auth_store
 from service.auth_store import InMemoryAuthStore, User
 from service.hashing import HashingCapacityError, hash_password
@@ -926,8 +926,8 @@ def test_a_google_only_account_has_no_usable_password(store, client, google, mon
     """Password sign-in for it is the generic 401, after exactly one argon2 verification."""
     store.redeem_invite_with_google(_invite(store), GOOGLE_EMAIL, GOOGLE_SUB, hash_password("never-shown-0123"))
     calls: list[str] = []
-    real = app_module.verify_password
-    monkeypatch.setattr(app_module, "verify_password", lambda h, p: calls.append(p) or real(h, p))
+    real = auth_api.verify_password
+    monkeypatch.setattr(auth_api, "verify_password", lambda h, p: calls.append(p) or real(h, p))
     for guess in ("password123", "", "x"):
         response = client.post("/auth/login", json={"email": GOOGLE_EMAIL, "password": guess or "x"})
         assert response.status_code == 401 and response.json() == {"detail": "invalid email or password"}

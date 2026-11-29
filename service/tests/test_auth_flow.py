@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import config
+from service import auth_api
 from service.app import app, get_auth_store
 from service.auth_store import InMemoryAuthStore
 from service.invites import Role
@@ -111,11 +112,9 @@ def test_login_unknown_email_is_401(store):
 def test_bad_invite_is_rejected_without_hashing(store, monkeypatch):
     """argon2 is deliberately expensive; an unauthenticated caller without a
     usable invite must not be able to spend that CPU/memory at will."""
-    from service import app as app_module
-
     calls: list[str] = []
     monkeypatch.setattr(
-        app_module, "hash_password", lambda pw: calls.append(pw) or "unused-hash",
+        auth_api, "hash_password", lambda pw: calls.append(pw) or "unused-hash",
     )
     used = _invite(store)
     TestClient(app).post(
@@ -135,11 +134,9 @@ def test_bad_invite_is_rejected_without_hashing(store, monkeypatch):
 def test_login_verifies_a_hash_even_for_unknown_emails(store, monkeypatch):
     """Otherwise response time alone reveals whether an account exists, and the
     generic 401 message buys nothing."""
-    from service import app as app_module
-
     verifications: list[str] = []
     monkeypatch.setattr(
-        app_module, "verify_password",
+        auth_api, "verify_password",
         lambda stored, pw: verifications.append(stored) or False,
     )
     r = TestClient(app).post(
@@ -147,7 +144,7 @@ def test_login_verifies_a_hash_even_for_unknown_emails(store, monkeypatch):
     )
     assert r.status_code == 401
     assert len(verifications) == 1, "an unknown email must still cost one verification"
-    assert verifications[0] == app_module.DUMMY_PASSWORD_HASH
+    assert verifications[0] == auth_api.DUMMY_PASSWORD_HASH
 
 
 @pytest.mark.parametrize("headers", [{}, {"Origin": "https://game.example", "Sec-Fetch-Site": "same-origin"}])

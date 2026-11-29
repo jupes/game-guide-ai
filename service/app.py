@@ -37,6 +37,7 @@ from . import (
     asset_jobs,
     asset_serving_api,
     assets_api,
+    auth_api,
     body_limit,
     campaigns_api,
     card_executors,
@@ -62,18 +63,16 @@ from . import (
     usage_capture,
 )
 from .attachments import cap_text
-from .auth_store import AuthStore, EmailTaken, PostgresAuthStore, User
+from .auth_store import AuthStore, PostgresAuthStore, User
 from .db import Database, PoolSettings
 from .evidence import RetrievalStageError
 from .gm_streams import GmStreams, build_gm_streams
 from .hashing import (
     DUMMY_PASSWORD_HASH,
     HashingCapacityError,
-    hash_password,
     verify_password,
 )
 from .history import ConversationUnavailable, MessageStore, PostgresMessageStore
-from .invites import InviteError
 from .jobs import JobRunner, PostgresJobQueue
 from .metrics import (
     BooleanMetricPoint,
@@ -102,12 +101,9 @@ from .model_catalog import (
     public_model_id,
 )
 from .models import (
-    AuthUser,
     ChatRequest,
     ChatResponse,
-    LoginRequest,
     RoutingInfo,
-    SignupRequest,
     SuggestionsRoutingInfo,
 )
 from .provider_deadline import begin_turn, end_turn
@@ -120,7 +116,7 @@ from .ratelimit import (
 )
 from .reveals import Reveals
 from .route_errors import RouteErrors
-from .security_headers import CLEAR_SITE_DATA, SecurityHeadersMiddleware
+from .security_headers import SecurityHeadersMiddleware
 from .session import SessionData, decode_session, encode_session
 from .spa_fallback import install_spa
 from .table_audio_media import TableAudioMedia
@@ -1484,121 +1480,17 @@ app.include_router(conversation_history_api.build_router(
 ))
 
 
-@app.post("/auth/signup", response_model=AuthUser)
-def signup(
-    req: SignupRequest,
-    request: Request,
-    response: Response,
-    store: AuthStore = Depends(get_auth_store),
-) -> AuthUser:
-    """Create an account by redeeming a one-time invite, then start a session.
-    The invite carries the role; the token is consumed atomically."""
-    secret = _session_secret()
-    _throttle_auth(request, req.email)
-    # Cheap pre-check BEFORE the (deliberately expensive) argon2 hash, so an
-    # unauthenticated caller without a usable invite can't burn CPU/memory at
-    # will. The atomic re-check inside redeem_invite is still what actually
-    # guarantees single use — this only short-circuits the obvious rejects.
-    invite = _auth_lookup("invite lookup", lambda: store.get_invite(req.invite))
-    if invite is None:
-        raise HTTPException(status_code=400, detail="Unknown invite link.")
-    try:
-        invite.check_redeemable()
-    except InviteError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    try:
-        # Hashing runs OUTSIDE _auth_lookup: it is CPU work in this process, not
-        # a call to the backend, so its failures are not backend unavailability.
-        password_hash = hash_password(req.password)
-        # ...and the store call is wrapped, so an outage mid-redemption is a 503
-        # rather than a 500. The domain errors below pass straight through it.
-        user = _auth_lookup(
-            "redeem invite",
-            lambda: store.redeem_invite(req.invite, req.email, password_hash),
-        )
-    except HashingCapacityError as exc:
-        # Overloaded, not rejected — shed load with a retryable status.
-        log.warning("signup shed: %s", exc)
-        raise HTTPException(status_code=503, detail="busy, please retry") from exc
-    except EmailTaken as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except InviteError as exc:
-        # Unknown / used / expired / revoked — the message says which.
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _set_session_cookie(
-        response, encode_session(SessionData(user_id=user.id, role=user.role), secret),
-    )
-    return AuthUser(email=user.email, role=user.role)
-
-
-@app.post("/auth/login", response_model=AuthUser)
-def login(
-    req: LoginRequest,
-    request: Request,
-    response: Response,
-    store: AuthStore = Depends(get_auth_store),
-) -> AuthUser:
-    secret = _session_secret()
-    # Before the lookup AND before hashing: this is the brute-force ceiling and
-    # what keeps waiting-for-a-hash-slot requests from starving the instance.
-    _throttle_auth(request, req.email)
-    # Identity and hash together, in one guarded query. A store outage here must
-    # not become a 500: this is the endpoint testers hit when the pilot looks
-    # broken, and "retry later" is the truthful answer.
-    creds = _auth_lookup("credentials lookup", lambda: store.get_credentials(req.email))
-    stored_hash = creds[1] if creds is not None else None
-    # Always run one argon2 verification, even for an unknown email — otherwise
-    # the response time itself reveals whether an account exists, and the generic
-    # message below buys nothing. DUMMY_PASSWORD_HASH never matches.
-    try:
-        ok = verify_password(stored_hash or DUMMY_PASSWORD_HASH, req.password)
-    except HashingCapacityError as exc:
-        # Overloaded, not wrong credentials — must NOT be reported as a 401.
-        log.warning("login shed: %s", exc)
-        raise HTTPException(status_code=503, detail="busy, please retry") from exc
-    if creds is None or not ok:
-        # One generic message — never reveal whether the email is registered.
-        raise HTTPException(status_code=401, detail="invalid email or password")
-    user = creds[0]
-    _set_session_cookie(
-        response, encode_session(SessionData(user_id=user.id, role=user.role), secret),
-    )
-    return AuthUser(email=user.email, role=user.role)
-
-
-@app.post("/auth/logout")
-def logout(request: Request, response: Response) -> dict[str, bool]:
-    check_same_origin(request)
-    _clear_session_cookie(response)
-    response.headers["clear-site-data"] = CLEAR_SITE_DATA
-    response.headers["cache-control"] = "no-store"
-    return {"ok": True}
-
-
-@app.get("/auth/me", response_model=AuthUser)
-def me(
-    request: Request,
-    session: SessionData = Depends(require_session),
-    store: AuthStore = Depends(get_auth_store),
-) -> AuthUser:
-    """Who the session cookie belongs to.
-
-    `require_session` has already re-read the account this request (that re-read
-    is what makes a deleted account stop working immediately), so normally there
-    is nothing left to fetch. The lookup below is for a caller that supplies its
-    own session dependency and therefore never populated the stash — it is
-    guarded, because an unguarded repeat of this query is exactly how a store
-    outage used to leave here as a 500.
-    """
-    user: User | None = getattr(request.state, "auth_user", None)
-    if user is None:
-        user = _auth_lookup("account lookup",
-                            lambda: store.get_user_by_id(session.user_id))
-    if user is None:
-        # Session points at a since-deleted account — treat as unauthenticated.
-        raise HTTPException(status_code=401, detail="account not found")
-    return AuthUser(email=user.email, role=user.role)
+app.include_router(auth_api.build_router(auth_api.AuthDeps(
+    get_auth_store=get_auth_store,
+    require_session=require_session,
+    lookup=_auth_lookup,
+    session_secret=_session_secret,
+    throttle=_throttle_auth,
+    encode_user_session=_encode_user_session,
+    set_session_cookie=_set_session_cookie,
+    clear_session_cookie=_clear_session_cookie,
+    logger=log,
+)))
 
 
 def _job_driver() -> job_driver.JobDriver | None:
