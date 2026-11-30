@@ -3379,3 +3379,140 @@ def test_rc9_a_stop_is_answered_while_four_confirms_wait_on_the_campaign_lock(pg
     assert elapsed > QUICK.lock_timeout_s * 0.5, "the Stop's slot was one a Confirm freed by its RevealBusy"
     assert _live(w, session.id) == [] and _epoch(w, session.id) == epoch + 1
     assert _shown(w, session.id) == {None: None}, "the table shows nothing, and the Stop's one epoch advance is all"
+
+
+@needs_db
+def test_signed_gm_reveal_controls_hide_foreign_campaigns_sessions_and_documents(
+    pgs: Served, dsn: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 on mounted Reveal Read, Confirm and both Stop scopes."""
+    from contextlib import closing
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import config
+    import service.app as appmod
+    from service import campaign_identity as ident
+    from service import reveals_api
+    from service.auth_store import PostgresAuthStore
+    from service.session import SessionData, encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+    from service.workbench_contracts import RevealAnswer
+
+    w = pgs.w
+    owners = (w.owner, w.other_owner)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = ANY(%s)", (list(owners),))
+    campaigns = {owner: _campaign(w, owner=owner) for owner in owners}
+    sessions = {owner: _session(w, campaign, owner=owner).id for owner, campaign in campaigns.items()}
+    documents = {owner: _document(w, campaign, name=f"Table {owner}") for owner, campaign in campaigns.items()}
+    missing_campaign = ident.new_id(ident.CAMPAIGN)
+    missing_session = ident.new_id(ident.TABLE_SESSION)
+    missing_document = ident.new_id(ident.DOCUMENT)
+
+    origin, secret = "https://testserver", "local-signed-gm-reveal-test-only"
+    now = _now()
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    for dependency, replacement in {
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=w.db),
+        appmod.get_reveals: lambda: pgs.reveals,
+        reveals_api.get_clock: lambda: now,
+    }.items():
+        monkeypatch.setitem(appmod.app.dependency_overrides, dependency, replacement)
+
+    confirms = {
+        owner: {
+            "schema_version": 1, "command_id": _command(), "session_id": sessions[owner],
+            "document_id": documents[owner], "reveal_epoch": _epoch(w, sessions[owner]), "version": 1,
+            "mask": ["name"], "audience": {"kind": "table"},
+        }
+        for owner in owners
+    }
+
+    def durable_state() -> dict[str, list[tuple[str]]]:
+        with connect(dsn) as conn:
+            return {
+                table: conn.execute(f"SELECT to_jsonb(r)::text AS payload FROM {table} r ORDER BY payload").fetchall()
+                for table in (
+                    "campaign.table_sessions", "campaign.reveal_disclosures", "campaign.reveal_slots",
+                    "campaign.reveal_stop_receipts", "campaign.authz_state", "audit.events", "app.jobs",
+                )
+            }
+
+    def same_refusal(foreign: httpx.Response, absent: httpx.Response) -> None:
+        assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+        assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+        assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+        assert foreign.headers["Cache-Control"] == "no-store"
+
+    with closing(TestClient(appmod.app, base_url=origin)) as client:
+        def send(
+            owner: int, campaign: str, method: str = "GET", body: dict[str, Any] | None = None, *, stop: bool = False,
+        ) -> httpx.Response:
+            signed = encode_session(SessionData(owner, "dm"), secret)
+            path = f"/campaigns/{campaign}/reveals" + ("/stop" if stop else "")
+            return client.request(method, path, json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        pictures = {}
+        for owner, campaign in campaigns.items():
+            result = send(owner, campaign, "POST", confirms[owner])
+            assert result.status_code == 200
+            state = RevealAnswer.model_validate_json(result.content).state
+            assert state is not None and state.session_id == sessions[owner]
+            live = state.slots[0].live
+            assert live is not None and (live.document_id, live.mask) == (documents[owner], ["name"])
+            assert _shown(w, sessions[owner]) == {None: live.disclosure_id}
+            assert send(owner, campaign).content == result.content
+            pictures[owner] = result.content
+
+        before = durable_state()
+        assert len(before["campaign.reveal_disclosures"]) == len(before["campaign.reveal_slots"]) == 2
+        assert before["audit.events"]
+        for caller, target in zip(owners, reversed(owners), strict=True):
+            own, foreign = campaigns[caller], campaigns[target]
+            stale = {**confirms[caller], "command_id": _command()}
+            conflict = send(caller, own, "POST", stale)
+            assert (conflict.status_code, conflict.json()["detail"]["code"]) == (409, "conflict")
+            same_refusal(send(caller, foreign), send(caller, missing_campaign))
+            for body in (confirms[target], {**confirms[target], "command_id": _command()}):
+                same_refusal(send(caller, foreign, "POST", body), send(caller, missing_campaign, "POST", body))
+            for field, actual, missing in (
+                ("session_id", sessions[target], missing_session),
+                ("document_id", documents[target], missing_document),
+            ):
+                # The reused own command must not short-circuit scope checks.
+                same_refusal(send(caller, own, "POST", {**confirms[caller], field: actual}),
+                             send(caller, own, "POST", {**confirms[caller], field: missing}))
+
+            stop_all = {"schema_version": 1, "command_id": _command(), "scope": "all"}
+            stop_doc = {**stop_all, "command_id": _command(), "scope": "document", "document_id": documents[target]}
+            for body in (stop_all, stop_doc):
+                same_refusal(send(caller, foreign, "POST", body, stop=True),
+                             send(caller, missing_campaign, "POST", body, stop=True))
+            same_refusal(send(caller, own, "POST", stop_doc, stop=True),
+                         send(caller, own, "POST", {**stop_doc, "document_id": missing_document}, stop=True))
+
+        assert durable_state() == before
+        for owner, campaign in campaigns.items():
+            assert send(owner, campaign).content == pictures[owner]
+
+        owner, other = owners
+        stop = {"schema_version": 1, "scope": "document", "document_id": documents[owner], "command_id": _command()}
+        cleared = send(owner, campaigns[owner], "POST", stop, stop=True)
+        assert cleared.status_code == 200
+        state = RevealAnswer.model_validate_json(cleared.content).state
+        assert state is not None and state.reveal_epoch == confirms[owner]["reveal_epoch"] + 2
+        assert _shown(w, sessions[owner]) == {None: None}
+        assert send(other, campaigns[other]).content == pictures[other]
+        after_stop = durable_state()
+        assert len(after_stop["campaign.reveal_stop_receipts"]) == 1
+        assert len(after_stop["audit.events"]) == len(before["audit.events"]) + 1
+        replay = send(owner, campaigns[owner], "POST", stop, stop=True)
+        assert (replay.status_code, replay.content, replay.headers) == (200, cleared.content, cleared.headers)
+        same_refusal(send(other, campaigns[owner], "POST", stop, stop=True),
+                     send(other, missing_campaign, "POST", stop, stop=True))
+        assert durable_state() == after_stop
