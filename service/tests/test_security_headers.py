@@ -33,6 +33,7 @@ from service.route_errors import RouteErrors
 from service.security_headers import (
     CONTENT_SECURITY_POLICY,
     CROSS_ORIGIN_OPENER_POLICY,
+    CROSS_ORIGIN_RESOURCE_POLICY,
     PERMISSIONS_POLICY,
     REFERRER_POLICY,
     STRICT_TRANSPORT_SECURITY,
@@ -50,6 +51,7 @@ NEW_HEADERS = {
     "x-content-type-options": X_CONTENT_TYPE_OPTIONS,
     "referrer-policy": REFERRER_POLICY,
     "cross-origin-opener-policy": CROSS_ORIGIN_OPENER_POLICY,
+    "cross-origin-resource-policy": CROSS_ORIGIN_RESOURCE_POLICY,
     "permissions-policy": PERMISSIONS_POLICY,
     "strict-transport-security": STRICT_TRANSPORT_SECURITY,
 }
@@ -268,6 +270,7 @@ _ROUTE_OWNED_VALUES = [
     ),
     # A future popup flow (e.g. a payment provider's) would need this on its route.
     pytest.param("Cross-Origin-Opener-Policy", "same-origin-allow-popups", id="coop-popup-route"),
+    pytest.param("Cross-Origin-Resource-Policy", "cross-origin", id="corp-explicit-route"),
     # `nosniff` is the header's only defined value, so no route has a real
     # alternative; a marker is what makes "the route's own value survived"
     # observable at all.
@@ -312,6 +315,12 @@ def test_a_route_that_sets_its_own_policy_keeps_it(header_name: str, route_value
 
 
 # ── What the policy MEANS, not merely what it equals somewhere else ──────────
+
+
+def test_default_resource_policy_is_exactly_one_same_origin_header() -> None:
+    for path in ("/healthz", "/table/identity"):
+        response = TestClient(app).get(path)
+        assert response.headers.get_list("cross-origin-resource-policy") == ["same-origin"]
 
 
 def test_the_policy_says_exactly_what_it_is_supposed_to_say() -> None:

@@ -293,7 +293,7 @@ def test_a_ready_image_is_served_whole_with_exactly_sec_19s_headers(client: Test
     assert headers["content-disposition"] == "inline"
     assert headers["cache-control"] == "no-store"
     assert "etag" not in headers and "last-modified" not in headers
-    assert "cross-origin-resource-policy" not in headers, "CORP is undecided (TA-6, ifq)"
+    assert headers.get_list("cross-origin-resource-policy") == ["same-origin"]
     assert not [name for name in headers if name.startswith("access-control-")]
 
 

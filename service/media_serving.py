@@ -30,8 +30,8 @@ declared one, `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
 default-src 'none'; sandbox` — sent here, because the application's middleware
 only fills in a policy a response has not set — `Content-Disposition: inline`
 with no filename, `Cache-Control: no-store`, `Accept-Ranges: bytes`, and no
-`ETag` or `Last-Modified`. No `Cross-Origin-Resource-Policy`: whether pages
-other than the table's send one is undecided (threat model TA-6, `ifq`).
+`ETag` or `Last-Modified`. The application-wide middleware supplies the
+`Cross-Origin-Resource-Policy: same-origin` default (`ifq`).
 
 **The re-check seam** (requirement 5.6; SEC-16). A response may be given an
 async `recheck`, asked before sending any byte past each `RECHECK_BYTES`

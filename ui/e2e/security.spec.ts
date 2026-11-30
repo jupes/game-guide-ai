@@ -140,3 +140,52 @@ test('a model-authored remote image renders no <img> and starts no request to th
   // would make both negative assertions above it true by accident.
   expect(requests.some((url) => new URL(url).origin === APP_ORIGIN)).toBe(true)
 })
+
+test('nginx sends one same-origin resource policy on static pages, assets, proxies, and errors', async ({ request }) => {
+  const conf = await fs.readFile(path.resolve('nginx.conf'), 'utf-8')
+  const expected = declaredDefaultHeader(conf, 'Cross-Origin-Resource-Policy')
+  expect(expected).toBe('same-origin')
+  for (const [url, status] of [
+    ['/', 200], ['/table', 200], ['/app-icon-192.png', 200], ['/healthz', 200], ['/auth/me', 401], ['/table.html', 404],
+  ] as const) {
+    const response = await request.get(url)
+    expect(response.status(), url).toBe(status)
+    const policies = response.headersArray()
+      .filter(({ name }) => name.toLowerCase() === 'cross-origin-resource-policy')
+      .map(({ value }) => value)
+    expect(policies, url).toEqual([expected])
+  }
+})
+
+test('the same-origin app icon loads and a cross-origin image request is blocked by its policy', async ({ page }) => {
+  const { createServer } = await import('node:http')
+  const icon = `${APP_ORIGIN}/app-icon-192.png`
+  const loadImage = async (url: string) => {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    return image.naturalWidth
+  }
+
+  await page.goto('/')
+  expect(await page.evaluate(loadImage, icon)).toBe(192)
+
+  // Give Chromium a real loopback response from a separate origin.
+  const server = createServer((_req, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html>'))
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('The test origin is not listening')
+    await page.goto(`http://127.0.0.1:${address.port}/resource-policy-fixture`)
+
+    const remoteIcon = `${icon}?resource-policy=foreign`
+    const failed = page.waitForEvent('requestfailed', (request) => request.url() === remoteIcon)
+    await expect(page.evaluate(loadImage, remoteIcon)).rejects.toThrow()
+    expect((await failed).failure()?.errorText).toContain('NotSameOrigin')
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  }
+})

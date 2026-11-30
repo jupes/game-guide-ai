@@ -46,11 +46,9 @@ reviewable: ``default-src``, ``script-src``, ``style-src``, ``font-src``.
 before paint, and any ``script-src`` without a hash or ``'unsafe-inline'`` kills
 it — while ``default-src`` would reach ``script-src`` by falling back. The
 ``style`` attributes that survive the markdown sanitiser are ``style-src-attr``'s
-business. Those, and the table/enrolment pages' own stricter policy (SEC-17's
-``default-src 'self'; ...`` plus ``Referrer-Policy: no-referrer`` and
-``Cross-Origin-Resource-Policy: same-origin``), belong to the bead that writes
-SEC-17's full table-page policy (1kg.9.5); the self-hosted VAD model and WASM
-allowances belong to 1ir.9.1.
+business. The table and enrolment pages use SEC-17's own stricter CSP and
+``Referrer-Policy: no-referrer`` under 1kg.9.5. The self-hosted VAD model and
+WASM allowances belong to 1ir.9.1.
 
 The four headers below (agent-forge-harness-y58 / SEC-17) round out what SEC-17
 asked this bead to review, for every OTHER page — the non-table, non-enrolment
@@ -135,6 +133,11 @@ REFERRER_POLICY: Final[str] = "strict-origin-when-cross-origin"
 #: Non-table-page decision (docs/adr/security-headers-non-table-pages.md).
 CROSS_ORIGIN_OPENER_POLICY: Final[str] = "same-origin"
 
+#: ifq: responses are available to no-cors subresource loads from this origin.
+#: Keep an explicit route policy when present. nginx sends this fallback only
+#: when the upstream has not already emitted a policy.
+CROSS_ORIGIN_RESOURCE_POLICY: Final[str] = "same-origin"
+
 #: Non-table-page decision (docs/adr/security-headers-non-table-pages.md).
 #: Sent on EVERY page, so it stays a denial: `agent-forge-harness-1ir.3.4`'s
 #: `microphone=(self)` goes on the GM pages' own responses (kept by the
@@ -156,7 +159,7 @@ TABLE_PAGE_HEADERS: Final[dict[str, str]] = {
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
     ),
     "Referrer-Policy": "no-referrer",
-    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": CROSS_ORIGIN_RESOURCE_POLICY,
     "Cache-Control": "no-store",
 }
 
@@ -181,6 +184,7 @@ class SecurityHeadersMiddleware:
                 headers.setdefault("X-Content-Type-Options", X_CONTENT_TYPE_OPTIONS)
                 headers.setdefault("Referrer-Policy", REFERRER_POLICY)
                 headers.setdefault("Cross-Origin-Opener-Policy", CROSS_ORIGIN_OPENER_POLICY)
+                headers.setdefault("Cross-Origin-Resource-Policy", CROSS_ORIGIN_RESOURCE_POLICY)
                 headers.setdefault("Permissions-Policy", PERMISSIONS_POLICY)
                 headers.setdefault("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY)
                 message = {**message, "headers": headers.raw}

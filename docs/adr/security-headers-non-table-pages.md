@@ -89,3 +89,23 @@ browser E2E, `app.py` serves it in production). `tests/
 test_security_headers_contract.py` fails if `ui/nginx.conf` ever drifts from
 the Python constants; `service/tests/test_security_headers.py` fails if the
 middleware ever stops sending one of them.
+
+## 5. Cross-Origin-Resource-Policy
+
+Bead `agent-forge-harness-ifq` sets `Cross-Origin-Resource-Policy: same-origin`
+for the main app as well as the table. A browser can load the app's resources
+with a `no-cors` request from its own origin. Other origins, including sibling
+subdomains, cannot use that request mode to embed these resources. The policy
+leaves top-level links under the browser's navigation rules. [Fetch Standard, §3.7](https://fetch.spec.whatwg.org/#cross-origin-resource-policy-header)
+
+The app loads its bundle, icon, fonts, campaign media, and worker scripts from
+its own origin. Google sign-in uses top-level navigation. Player-copy printing
+opens an initially blank document and writes the print view locally. Shared
+table and install links open app pages directly. The documented integrations
+use navigation and first-party assets.
+
+FastAPI supplies the default while honoring explicit route headers. nginx
+adds the same default for static files, its own errors, and proxied responses
+without a policy. An upstream policy passes through once. The browser checks
+verify the single header on both static and proxied responses and exercise
+the app icon from the same origin and from a separate origin.
