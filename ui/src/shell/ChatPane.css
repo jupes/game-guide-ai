@@ -85,7 +85,8 @@
   }
   .chat-pane__utilities > * { flex: none; max-inline-size: 100%; }
   .chat-pane__utilities .chat-pane__jump { margin: 0; }
-  .chat-pane__utilities .chat-pane__toolbar { margin-inline-start: auto; }
+  .chat-pane__utilities .chat-pane__controls { margin-inline-start: auto; }
+  .chat-pane__utilities:has(.chat-pane__context[open]) { align-items: flex-start; }
   .chat-pane > .gm-composer { display: contents; }
   .gm-composer__row, .chat-pane__composer {
     position: sticky;
@@ -106,6 +107,10 @@
 }
 
 @container workbench-chat (height <= 16rem) {
+  .chat-pane__utilities:has(.chat-pane__context[open]) {
+    max-block-size: max(var(--aether-touch-min), 55cqh);
+  }
+
   /* The listbox is already named Tools. Keep the available space for its
      options and scroll those options when the active command changes. */
   .gm-composer__menu .gm-slash-menu__heading { display: none; }
@@ -201,11 +206,67 @@
   outline-offset: -3px;
 }
 
+.chat-pane__controls,
 .chat-pane__toolbar {
   display: flex;
   justify-content: flex-end;
   flex-shrink: 0;
 }
+
+.chat-pane__controls {
+  align-items: flex-start;
+  gap: var(--aether-space-1);
+}
+
+/* Reserve a second row only for the open preview. On a phone the slash menu
+   can use most of the remaining height, leaving earlier turns hard to reach. */
+.chat-pane__controls:has(.chat-pane__context[open]) {
+  flex-wrap: wrap;
+}
+
+.chat-pane__context {
+  min-inline-size: 0;
+  max-inline-size: min(100%, 25rem);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--aether-radius-card);
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--aether-font-ui);
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+}
+
+.chat-pane__context[open] { flex-shrink: 0; }
+
+.chat-pane__context summary {
+  box-sizing: border-box;
+  align-content: center;
+  min-block-size: var(--aether-touch-min);
+  padding-inline: var(--aether-space-2);
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.chat-pane__context-content {
+  max-block-size: min(11rem, 32cqh);
+  padding: 0 var(--aether-space-2) var(--aether-space-2);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.chat-pane__context-content dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--aether-space-1) var(--aether-space-2);
+  margin: 0;
+}
+
+.chat-pane__context-content dt { font-weight: 600; }
+.chat-pane__context-content dd { margin: 0; }
+.chat-pane__context-content ul { margin: 0; padding-inline-start: 1.125em; }
+.chat-pane__context-content p { margin: var(--aether-space-2) 0 0; }
 
 .chat-pane__export-feedback {
   color: var(--md-sys-color-on-surface-variant);

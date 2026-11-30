@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
-import { CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
+import { CAMPAIGN, CAMPAIGN_ID, DOCUMENT, DOCUMENT_ID, DOCUMENT_TITLE, HISTORY, installWorkbenchRoutes } from './workbenchStubs'
 import { DocumentHistoryPageSchema, DocumentSchema, DocumentVersionSchema, PlayerDocumentCopyRequestSchema, TIMELINE_PAGE_MAX_ITEMS, TOOL_IDS, type AssetRef, type DocumentTypeId, type EditRequest, type FieldPatchRequest, type PlayerDocumentCopyRequest, type TableSession, type TimelineEntry, type ToolInvocationRequest } from '../src/gm/contracts'
 import { cardResult, documentResult, TOOL_CARD_FIXTURES, toolInvocation } from '../src/gm/laneFixtures'
 import { liveFixture, pictureFixture } from '../src/gm/revealFixtures'
@@ -116,6 +116,54 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
   await expect(openNavigation).toBeFocused()
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
+test('a GM can review next-turn context beside the phone composer', async ({ page }, info) => {
+  await prepWorkbench(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const filename = 'Tidepool archive notes.txt'
+  const sent: string[] = []
+  await page.route('**/chat', (route) => {
+    sent.push(route.request().method())
+    return route.fulfill({ status: 503, json: {} })
+  })
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/attachments`, (route) => route.fulfill({ json: {
+    conversation_id: THREAD,
+    attachments: [{ id: 1, filename, content_type: 'text/plain', chars: 278, created_at: thread.created_at }],
+  } }))
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
+  } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/table-session`,
+    (route) => route.fulfill({ json: { schema_version: 1, session: null } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/reveals`,
+    (route) => route.fulfill({ json: { schema_version: 1, state: null } }))
+  await page.goto(WORKSPACE)
+
+  const trigger = page.locator('summary').filter({ hasText: /^Next-turn context$/ })
+  const preview = page.locator('details').filter({ has: trigger })
+  await expect(page.locator('.chat-pane__attachments').getByText(filename, { exact: true })).toBeVisible()
+  await expect(trigger).toBeVisible()
+  await expect.poll(async () => (await trigger.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44)
+  await expect(preview.getByText(filename)).toBeHidden()
+  await trigger.focus()
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(preview.getByText(CAMPAIGN.name, { exact: true })).toBeInViewport()
+  await expect(preview.getByText(filename, { exact: true })).toBeInViewport()
+  await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeInViewport({ ratio: 0.95 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.screenshot({ path: info.outputPath('gm-phone-context-preview.png'), scale: 'css', animations: 'disabled' })
+
+  await trigger.tap()
+  await expect(preview.getByText(filename)).toBeHidden()
+  await page.getByRole('button', { name: 'Open navigation', exact: true }).tap()
+  await page.getByRole('dialog', { name: 'Navigation', exact: true }).getByRole('button', { name: 'Sage', exact: true }).tap()
+  await expect(trigger).toHaveCount(0)
+  expect(sent).toEqual([])
 })
 
 test('a GM can start and end the live table from the phone workspace', async ({ page }) => {

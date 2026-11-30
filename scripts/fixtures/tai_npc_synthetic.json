@@ -1,0 +1,13 @@
+{
+  "format": "tavernai",
+  "version": "1.0",
+  "pack": {"name": "Synthetic demo", "primaryAssetId": "incoming-id"},
+  "cards": [{
+    "assetId": "incoming-id",
+    "uid": "DoNotKeep123",
+    "name": "Mira Quill",
+    "description": "A careful archivist who remembers every debt.",
+    "avatarImage": "ignored-base64",
+    "metadata": {"share": "public"}
+  }]
+}

@@ -161,11 +161,16 @@ export interface ChatPaneProps {
 type Side = 'gm' | 'chat'
 
 export function ChatPane(props: ChatPaneProps): React.JSX.Element {
-  const account = React.useContext(CurrentUserContext)?.user.id
-  return <ChatPaneScoped key={account ?? 'guest'} {...props} account={account} />
+  const identity = React.useContext(CurrentUserContext)
+  const account = identity?.user.id
+  const canPreviewContext = identity?.authStatus === 'authenticated' && identity.user.role === 'dm'
+  return <ChatPaneScoped key={account ?? 'guest'} {...props} account={account} canPreviewContext={canPreviewContext} />
 }
 
-function ChatPaneScoped({ account, onChatInFlightChange, ...props }: ChatPaneProps & { account: string | undefined }): React.JSX.Element {
+function ChatPaneScoped({ account, onChatInFlightChange, ...props }: ChatPaneProps & {
+  account: string | undefined
+  canPreviewContext: boolean
+}): React.JSX.Element {
   // 1kg.3.4: the GM channel and the others read history from different
   // sources, so crossing between them remounts the pane. Turns one source
   // already holds are then never drawn again beside the other's copy of them,
@@ -228,6 +233,7 @@ function ChatPaneScoped({ account, onChatInFlightChange, ...props }: ChatPanePro
 
 interface ChatPaneBodyProps extends ChatPaneProps {
   account?: string
+  canPreviewContext: boolean
   /** The mode's side of the GM boundary, or the side a turn in flight was sent from. */
   side: Side
   mode: ChatMode
@@ -240,6 +246,7 @@ interface ChatPaneBodyProps extends ChatPaneProps {
 
 function ChatPaneBody({
   account,
+  canPreviewContext,
   side,
   mode,
   onPendingChange,
@@ -474,15 +481,25 @@ function ChatPaneBody({
       wasOverLengthRef.current = overPlainLength
     }
   }, [overPlainLength])
-  // Scoped like useChat's history state: derive "this scope's attachments" from
-  // scopeId===conversationId rather than resetting via setState-in-effect (a
-  // synchronous setState in an effect body triggers cascading renders).
+  // Give each visit a fresh key. A return to a thread waits for its current
+  // attachment read before the preview can show any previously loaded names.
+  const attachmentVisit = React.useMemo(() => ({ conversationId, getAttachments }), [conversationId, getAttachments])
+  const currentAttachmentVisit = React.useRef<typeof attachmentVisit | null>(null)
+  React.useLayoutEffect(() => {
+    currentAttachmentVisit.current = attachmentVisit
+    return () => { currentAttachmentVisit.current = null }
+  }, [attachmentVisit])
   const [attachmentState, setAttachmentState] = React.useState<{
-    scopeId: string | null
+    visit: typeof attachmentVisit
+    status: 'loading' | 'ready' | 'unavailable'
     attachments: Attachment[]
-  }>({ scopeId: conversationId, attachments: [] })
-  const attachments = attachmentState.scopeId === conversationId ? attachmentState.attachments : []
-  const [attachmentError, setAttachmentError] = React.useState<string | null>(null)
+  } | null>(null)
+  const currentAttachments = attachmentState?.visit === attachmentVisit ? attachmentState : null
+  const attachments = currentAttachments?.attachments ?? []
+  const [attachmentError, setAttachmentError] = React.useState<{
+    visit: typeof attachmentVisit
+    message: string
+  } | null>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const campaignId = selection.kind === 'selected' ? selection.campaign.campaign_id : null
   const [exportStatus, setExportStatus] = React.useState<{
@@ -840,21 +857,26 @@ function ChatPaneBody({
   React.useEffect(() => {
     if (conversationId === null) return
     let cancelled = false
-    void getAttachments(conversationId).then(
-      (result) => {
-        if (cancelled) return
-        if (result.kind === 'ok') {
-          setAttachmentState({ scopeId: conversationId, attachments: result.attachments })
+    async function load(id: string) {
+      // A rejecting GetAttachmentsFn degrades like an error result.
+      const result = await getAttachments(id).catch(() => null)
+      if (cancelled || currentAttachmentVisit.current !== attachmentVisit) return
+      setAttachmentState((previous) => {
+        const uploadedDuringRead = previous?.visit === attachmentVisit ? previous.attachments : []
+        if (result?.kind !== 'ok') {
+          return { visit: attachmentVisit, status: 'unavailable', attachments: uploadedDuringRead }
         }
-      },
-      // A rejecting GetAttachmentsFn degrades like an error result (chips just
-      // don't show) — an unhandled rejection here would take the pane down.
-      () => {},
-    )
-    return () => {
-      cancelled = true
+        const listed = new Set(result.attachments.map(({ id: attachmentId }) => attachmentId))
+        return {
+          visit: attachmentVisit,
+          status: 'ready',
+          attachments: [...result.attachments, ...uploadedDuringRead.filter(({ id: attachmentId }) => !listed.has(attachmentId))],
+        }
+      })
     }
-  }, [conversationId, getAttachments])
+    void load(conversationId)
+    return () => { cancelled = true }
+  }, [attachmentVisit, conversationId, getAttachments])
 
   const handleFileSelected = React.useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -864,24 +886,32 @@ function ChatPaneBody({
       setAttachmentError(null)
       void uploadAttachment(conversationId, file).then(
         (result) => {
-          if (result.kind === 'ok') {
-            setAttachmentState((prev) => ({
-              scopeId: conversationId,
-              attachments: [
-                ...(prev.scopeId === conversationId ? prev.attachments : []),
-                result.attachment,
-              ],
-            }))
-          } else {
-            setAttachmentError(result.message)
+          const activeVisit = currentAttachmentVisit.current
+          if (result.kind !== 'ok') {
+            if (activeVisit === attachmentVisit) setAttachmentError({ visit: attachmentVisit, message: result.message })
+            return
           }
+          // The same owner may return while this upload is still in flight.
+          // Acknowledged files belong to the thread, even on a later visit.
+          if (activeVisit?.conversationId !== conversationId) return
+          setAttachmentState((prev) => ({
+            visit: activeVisit,
+            status: prev?.visit === activeVisit ? prev.status : 'loading',
+            attachments: prev?.visit === activeVisit
+              ? [...prev.attachments.filter(({ id }) => id !== result.attachment.id), result.attachment]
+              : [result.attachment],
+          }))
         },
         // A rejecting UploadAttachmentFn surfaces like an error result instead
         // of vanishing into an unhandled rejection (useChat's posture).
-        () => setAttachmentError("Couldn't upload the file — please try again."),
+        () => {
+          if (currentAttachmentVisit.current === attachmentVisit) {
+            setAttachmentError({ visit: attachmentVisit, message: "Couldn't upload the file — please try again." })
+          }
+        },
       )
     },
-    [conversationId, uploadAttachment],
+    [attachmentVisit, conversationId, uploadAttachment],
   )
 
   const attachmentControl = (
@@ -1141,30 +1171,64 @@ function ChatPaneBody({
             ))}
           </div>
         )}
-        {attachmentError && <ChatMessage role="system">{attachmentError}</ChatMessage>}
+        {attachmentError?.visit === attachmentVisit && <ChatMessage role="system">{attachmentError.message}</ChatMessage>}
         {shownExport && <p className="chat-pane__export-feedback">{shownExport.message}</p>}
 
-        {/* Toolbar: export button */}
-        <div className="chat-pane__toolbar">
-          {showTools && campaignId && scope && selectedId === conversationId && <ThreadImageAttachment
-            key={conversationId ?? scope.key} campaignId={campaignId} triggerRef={imageTrigger} onOpenChange={onComposerDialogChange}
-            getThread={() => conversationId ? Promise.resolve(conversationId) : ensureThread()}
-            onAttached={(thread, entry) => {
-              if (!isCurrentScope(scope.key) || currentSelection.current !== selectionAtSend) return
-              if (conversationId === null) {
-                drafts.moveToThread(thread)
-                setConversationId(thread)
-              }
-              addAttachment(entry, thread)
-              setArrival(entry.use === 'map' ? 'Map added to the GM thread.' : 'Portrait added to the GM thread.')
-            }}
-          />}
-          <IconButton
-            icon="download"
-            ariaLabel="Export chat"
-            aria-disabled={shownExport?.pending || undefined}
-            onClick={() => void exportConversation()}
-          />
+        <div className="chat-pane__controls">
+          <div className="chat-pane__toolbar">
+            {showTools && campaignId && scope && selectedId === conversationId && <ThreadImageAttachment
+              key={conversationId ?? scope.key} campaignId={campaignId} triggerRef={imageTrigger} onOpenChange={onComposerDialogChange}
+              getThread={() => conversationId ? Promise.resolve(conversationId) : ensureThread()}
+              onAttached={(thread, entry) => {
+                if (!isCurrentScope(scope.key) || currentSelection.current !== selectionAtSend) return
+                if (conversationId === null) {
+                  drafts.moveToThread(thread)
+                  setConversationId(thread)
+                }
+                addAttachment(entry, thread)
+                setArrival(entry.use === 'map' ? 'Map added to the GM thread.' : 'Portrait added to the GM thread.')
+              }}
+            />}
+            <IconButton
+              icon="download"
+              ariaLabel="Export chat"
+              aria-disabled={shownExport?.pending || undefined}
+              onClick={() => void exportConversation()}
+            />
+          </div>
+
+          {gmLive && canPreviewContext && (
+            <details key={conversationId ?? 'new'} className="chat-pane__context">
+              <summary>Next-turn context</summary>
+              <div className="chat-pane__context-content" role="region" aria-label="Context details" tabIndex={0}>
+                <dl>
+                  <dt>Chat mode</dt>
+                  <dd>GM</dd>
+                  <dt>Campaign</dt>
+                  <dd>
+                    {selection.kind === 'selected' ? selection.campaign.name
+                      : selection.kind === 'none' ? 'No campaign selected.'
+                      : selection.kind === 'restoring' ? 'Waiting for the campaign to load.'
+                      : 'Campaign unavailable for this turn.'}
+                  </dd>
+                  <dt>Chat files</dt>
+                  <dd>
+                    {attachments.length > 0 && (
+                      <ul>{attachments.map(({ id, filename }) => <li key={id}>{filename}</li>)}</ul>
+                    )}
+                    {conversationId === null ? 'Start a thread to attach files.'
+                      : currentAttachments?.status === 'unavailable' ? 'The attachment list is unavailable.'
+                      : currentAttachments?.status !== 'ready' ? 'Checking this thread’s attachments…'
+                      : attachments.length === 0 ? 'No files attached to this thread.' : null}
+                  </dd>
+                  <dt>Editing</dt>
+                  <dd>{editTarget ? `${editTarget.title}${editTarget.field ? ` · ${editTarget.field}` : ''} (assistant edit only)`
+                    : 'No document selected.'}</dd>
+                </dl>
+                <p>Chat files may inform the answer. Other sources are chosen when you send.</p>
+              </div>
+            </details>
+          )}
         </div>
 
         {/* Composer */}

@@ -449,11 +449,14 @@ export const SkipLinksByKeyboard: Story = {
     const shown = toConversation.getBoundingClientRect()
     await expect(shown.top).toBeGreaterThanOrEqual(0)
     await expect(shown.right).toBeLessThanOrEqual(window.innerWidth)
-    await userEvent.keyboard('{Enter}')
-    await expect(canvas.getByRole('region', { name: 'Conversation' })).toHaveFocus()
-    await tabTo(toDocument, 40)
+    await userEvent.tab()
+    await expect(toDocument).toHaveFocus()
     await userEvent.keyboard('{Enter}')
     await expect(canvas.getByRole('heading', { level: 2, name: TITLE })).toHaveFocus()
+    // Both links were reached by Tab. Return to the first to verify its destination.
+    toConversation.focus()
+    await userEvent.keyboard('{Enter}')
+    await expect(canvas.getByRole('region', { name: 'Conversation' })).toHaveFocus()
   },
 }
 
