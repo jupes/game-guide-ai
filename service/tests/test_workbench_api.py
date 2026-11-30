@@ -1133,6 +1133,54 @@ def test_every_workbench_route_on_the_real_app_answers_no_store(
     assert (legacy.status_code, legacy.headers.get("cache-control")) == (401, None)
 
 
+@pytest.mark.real_auth
+@pytest.mark.parametrize("request_headers", [
+    pytest.param({"origin": "https://untrusted.invalid"}, id="foreign-origin"),
+    pytest.param({"origin": "null"}, id="null-origin"),
+    pytest.param({"sec-fetch-site": "cross-site"}, id="cross-site"),
+    pytest.param({"content-type": "application/x-www-form-urlencoded"}, id="form"),
+    pytest.param({"content-type": "multipart/form-data; boundary=fixture"}, id="multipart"),
+])
+def test_mounted_workbench_writes_refuse_foreign_requests_before_store_access(
+    request_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "SESSION_SECRET", _GOLDEN_SECRET)
+    monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.setattr(config, "WORKBENCH_IMPORT_BY_URL", True)
+
+    store_accesses: list[str] = []
+
+    def stop_before_store_access() -> None:
+        store_accesses.append("store")
+        raise HTTPException(status_code=503, detail="Fixture stopped before store access")
+
+    for dependency in (get_auth_store, appmod.get_timeline_database, appmod.get_table_sessions,
+                       appmod.get_reveals, appmod._media):
+        monkeypatch.setitem(app.dependency_overrides, dependency, stop_before_store_access)
+
+    _, workbench = _census(app)
+    assert workbench == EXPECTED_WORKBENCH_ROUTES
+    writes = sorted((method, path) for method, path in workbench if method in {"POST", "PUT", "PATCH", "DELETE"})
+    origin_body = _json_bytes({"detail": dict(FORBIDDEN_ORIGIN_DETAIL)})
+    table_body = _json_bytes({"detail": dict(workbench_api.CROSS_SITE_DETAIL)})
+    client = TestClient(app, base_url="https://testserver")
+    for method, path in writes:
+        own_origin = {
+            **_cookie(_OWNER_A),
+            "origin": "https://testserver",
+            "content-type": "image/png" if path.endswith("/bytes") else "application/json",
+        }
+        target = re.sub(r"\{[^}]+\}", "x", path)
+        answer = client.request(method, target, content=b"{}", headers={**own_origin, **request_headers})
+        body = table_body if path.startswith("/table/") and "sec-fetch-site" in request_headers else origin_body
+        assert _answer(answer) == (403, body, _json_headers(body, _NO_STORE)), (method, path)
+        assert store_accesses == [], (method, path)
+
+        allowed = client.request(method, target, content=b"{}", headers=own_origin)
+        assert allowed.status_code == 503 and store_accesses == ["store"], (method, path)
+        store_accesses.clear()
+
+
 def test_a_workbench_route_that_sends_its_own_cache_control_keeps_it() -> None:
     target = FastAPI()
     install_workbench(target)
