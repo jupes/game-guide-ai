@@ -216,11 +216,16 @@
 .chat-pane__controls {
   align-items: flex-start;
   gap: var(--aether-space-1);
+}
+
+/* Reserve a second row only for the open preview. On a phone the slash menu
+   can use most of the remaining height, leaving earlier turns hard to reach. */
+.chat-pane__controls:has(.chat-pane__context[open]) {
   flex-wrap: wrap;
 }
 
 .chat-pane__context {
-  flex-shrink: 0;
+  min-inline-size: 0;
   max-inline-size: min(100%, 25rem);
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--aether-radius-card);
@@ -231,6 +236,8 @@
   line-height: var(--md-sys-typescale-body-medium-line-height);
 }
 
+.chat-pane__context[open] { flex-shrink: 0; }
+
 .chat-pane__context summary {
   box-sizing: border-box;
   align-content: center;
@@ -238,6 +245,7 @@
   padding-inline: var(--aether-space-2);
   cursor: pointer;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .chat-pane__context-content {
