@@ -243,3 +243,166 @@ def test_p1_i28_a_monster_stores_int_never_int_underscore_in_the_jsonb_column(wo
     raw = stored if isinstance(stored, dict) else json.loads(stored)
     abilities = raw["card"]["stat_block"]["abilities"]
     assert "int" in abilities and "int_" not in abilities
+
+
+def test_signed_document_sources_hide_foreign_cards_threads_and_destinations(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 for signed promotion and bibliography through the mounted document routes."""
+    from contextlib import closing
+    from dataclasses import replace
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import service.app as appmod
+    from service import campaign_identity as ident
+    from service import documents_api
+    from service.auth_store import PostgresAuthStore
+    from service.conversation_store import new_conversation_id
+    from service.session import encode_session
+    from service.timeline_store import new_entry_id
+    from service.workbench_api import NOT_FOUND_DETAIL
+    from service.workbench_contracts import Author, Document, DocumentTypeId
+
+    with connect(world.dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (world.owner,))
+        other = conn.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('other@example.com', 'x', 'dm') RETURNING id",
+        ).fetchone()[0]
+    documents = PostgresDocumentStore()
+    with world.db.transaction() as unit:
+        campaign = world.stores.campaigns.create(unit, owner_id=other, name="Aubade").id
+        thread = world.stores.conversations.create(
+            unit, owner_id=other, campaign_id=campaign, title=None, started_mode="gm",
+        ).id
+    PostgresMessageStore(db=world.db).claim_conversation(thread, other)
+    peer = replace(world, owner=other, campaign=campaign, conversation=thread)
+
+    monster_entries, rules_entries, replacement_entries, lore = {}, {}, {}, {}
+    for source in (world, peer):
+        owner = source.owner
+        source.llm = ScriptedLLM(
+            fx.envelope(ToolId.MONSTER, stat_block={**fx.MONSTER_FIELDS, "name": f"Sentinel {owner}"}),
+            fx.envelope(ToolId.RULES),
+        )
+        retrieved = replace(_rules_result(), book_by_id={"c1": f"Private source {owner}"})
+        monkeypatch.setattr(ce, "_provider", lambda result=retrieved: FakeRag(FakeRetriever(result)))
+        monster = _attempt(source, f"inv_promote_{owner:08d}", ToolId.MONSTER, T0)
+        rules = _attempt(source, f"inv_biblio_{owner:08d}", ToolId.RULES, T0)
+        replacement = replace(retrieved, book_by_id={"c1": f"Replacement source {owner}"})
+        monkeypatch.setattr(ce, "_provider", lambda result=replacement: FakeRag(FakeRetriever(result)))
+        alternate_rules = _attempt(source, f"inv_alternate_{owner:08d}", ToolId.RULES, T0)
+        assert monster.status.value == rules.status.value == alternate_rules.status.value == "done"
+        monster_entries[owner], rules_entries[owner] = monster.entry_id, rules.entry_id
+        replacement_entries[owner] = alternate_rules.entry_id
+        with world.db.transaction() as unit:
+            lore[owner] = documents.create(
+                unit, source.campaign, doc_type=DocumentTypeId.LORE, type_version=1,
+                data={"name": f"Private lore {owner}", "rumours": []}, author=Author.GM, now=T0,
+            )
+
+    missing_campaign = ident.new_id(ident.CAMPAIGN)
+    missing_thread = new_conversation_id()
+    missing_entry = new_entry_id()
+    missing_document = ident.new_id(ident.DOCUMENT)
+    origin, secret = "https://testserver", "local-signed-document-source-test-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    for dependency, substitute in {
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=world.db),
+        appmod.get_timeline_database: lambda: world.db,
+        documents_api.get_clock: lambda: T0,
+    }.items():
+        monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+    def promote(campaign: str, thread: str, entry: str) -> str:
+        return f"/campaigns/{campaign}/conversations/{thread}/timeline/{entry}/promote"
+
+    def bibliography(campaign: str, document: str) -> str:
+        return f"/campaigns/{campaign}/documents/{document}/bibliography"
+
+    def durable_state() -> dict[str, list[tuple[str]]]:
+        with connect(world.dsn) as conn:
+            return {
+                table: conn.execute(f"SELECT to_jsonb(r)::text AS payload FROM {table} r ORDER BY payload").fetchall()
+                for table in (
+                    "campaign.documents", "campaign.document_versions", "campaign.authz_state",
+                    "campaign.tool_invocations", "campaign.tool_attempts", "chat.conversations",
+                    "chat.timeline_entries", "audit.events", "app.jobs",
+                )
+            }
+
+    def same_refusal(foreign: httpx.Response, absent: httpx.Response) -> None:
+        assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+        assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+        assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+        assert foreign.headers["cache-control"] == "no-store"
+
+    with closing(TestClient(appmod.app, base_url=origin)) as client:
+        def post(caller: int, path: str, body: dict[str, Any] | None = None) -> httpx.Response:
+            signed = encode_session(SessionData(caller, "dm"), secret)
+            return client.post(path, json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        attached, promotions, requests = {}, {}, {}
+        for source in (world, peer):
+            owner, campaign, thread = source.owner, source.campaign, source.conversation
+            promoted = post(owner, promote(campaign, thread, monster_entries[owner]))
+            assert promoted.status_code == 200, promoted.text
+            card = Document.model_validate_json(promoted.content)
+            assert card.type is DocumentTypeId.STATBLOCK and card.data["name"] == f"Sentinel {owner}"
+            promotions[owner] = promoted.content
+
+            request = {
+                "schema_version": 1, "conversation_id": thread, "entry_id": rules_entries[owner],
+                "base_write_revision": lore[owner].write_revision,
+            }
+            changed = post(owner, bibliography(campaign, lore[owner].id), request)
+            assert changed.status_code == 200, changed.text
+            result = Document.model_validate_json(changed.content)
+            assert result.document_id == lore[owner].id and result.write_revision > lore[owner].write_revision
+            assert changed.json()["bibliography"] == [{
+                "n": 1, "book": f"Private source {owner}", "chapter": "Conditions", "section": "Held", "page": 12,
+            }]
+            assert fx.RULES_FIELDS["answer"] not in changed.text
+            requests[owner], attached[owner] = request, result
+
+        before = durable_state()
+        assert len(before["campaign.documents"]) == 4 and len(before["chat.timeline_entries"]) == 6
+        for caller, target in ((world, peer), (peer, world)):
+            owner, rival = caller.owner, target.owner
+            own, foreign = caller.campaign, target.campaign
+            own_thread, foreign_thread = caller.conversation, target.conversation
+            own_monster, rival_monster = monster_entries[owner], monster_entries[rival]
+            own_bib = bibliography(own, lore[owner].id)
+            rival_lore = lore[rival].id
+            valid = {**requests[owner], "base_write_revision": attached[owner].write_revision}
+
+            same_refusal(post(owner, promote(foreign, foreign_thread, rival_monster)),
+                         post(owner, promote(missing_campaign, foreign_thread, rival_monster)))
+            same_refusal(post(owner, promote(own, foreign_thread, rival_monster)),
+                         post(owner, promote(own, missing_thread, rival_monster)))
+            same_refusal(post(owner, promote(own, own_thread, rival_monster)),
+                         post(owner, promote(own, own_thread, missing_entry)))
+            assert post(owner, promote(own, own_thread, own_monster)).content == promotions[owner]
+
+            same_refusal(post(owner, bibliography(foreign, rival_lore), requests[rival]),
+                         post(owner, bibliography(missing_campaign, rival_lore), requests[rival]))
+            same_refusal(post(owner, bibliography(own, rival_lore), valid),
+                         post(owner, bibliography(own, missing_document), valid))
+            same_refusal(post(owner, own_bib, {
+                **valid, "conversation_id": foreign_thread, "entry_id": rules_entries[rival],
+            }), post(owner, own_bib, {
+                **valid, "conversation_id": missing_thread, "entry_id": rules_entries[rival],
+            }))
+            same_refusal(post(owner, own_bib, {**valid, "entry_id": rules_entries[rival]}),
+                         post(owner, own_bib, {**valid, "entry_id": missing_entry}))
+
+            identical = post(owner, own_bib, requests[owner])
+            assert identical.status_code == 200 and Document.model_validate_json(identical.content) == attached[owner]
+            stale = post(owner, own_bib, {**requests[owner], "entry_id": replacement_entries[owner]})
+            assert stale.status_code == 409 and stale.json()["detail"]["code"] == "conflict"
+
+        assert durable_state() == before
