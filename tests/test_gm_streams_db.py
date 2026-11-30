@@ -256,3 +256,159 @@ def test_delayed_opening_subscribes_before_read_and_captures_one_shot_committed_
             world.db.close()
 
     asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+
+
+def test_signed_gm_snapshot_and_stream_open_only_for_the_campaign_owner(dsn, monkeypatch):
+    """T-2 through the optional mounted GM routes and real admission and projection."""
+    import httpx
+    from fastapi import FastAPI
+
+    import config
+    from service import app as appmod
+    from service import campaign_identity as ident
+    from service import gm_stream_api, ratelimit, table_api
+    from service.auth_store import PostgresAuthStore
+    from service.security_headers import SecurityHeadersMiddleware
+    from service.session import SessionData, encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL, install_workbench
+
+    world = _pg_world(dsn, fill=True)
+    owners = (world.owner, world.other_owner)
+    players = world.players[:2]
+    campaigns = {owner: _campaign(world, owner=owner) for owner in owners}
+    archived = {owner: _campaign(world, owner=owner) for owner in owners}
+    absent = ident.new_id(ident.CAMPAIGN)
+    seats, docs, grants, cues = {}, {}, {}, {}
+    for index, (owner, player) in enumerate(zip(owners, players, strict=True), start=1):
+        _dm(dsn, owner)
+        campaign = campaigns[owner]
+        session = _session(world, campaign, owner=owner)
+        seats[owner] = _seat(world, campaign, "confirmed", player)
+        docs[owner] = _document(world, campaign, name=f"Private lore {owner}")
+        _write(world, campaign, session.id, docs[owner], _parts(seats[owner]))
+        _, cues[owner] = _ready_ambience(dsn, campaign, owner, asset_number=index, title=f"Private sound {owner}")
+        with world.db.transaction() as unit:
+            world.campaigns.set_archived(unit, archived[owner], owner_id=owner, archived=True)
+        with world.db.transaction() as unit:
+            grant, secret = world.sessions.mint_screen(unit, campaign, session.id, owner_id=owner)
+            grants[owner] = (grant.id, secret)
+        with world.db.transaction() as unit:
+            cue_playback.play(pg(unit), campaign, session.id, owner, CuePlayRequest(
+                schema_version=1, command_id=f"cmd-gm-stream-{index:04d}", cue_id=cues[owner], audio_epoch=0, loop=True,
+            ), datetime.now(UTC))
+
+    origin, secret = "https://testserver", "local-signed-gm-stream-test-secret"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.setattr(ratelimit, "table_read_limiter", ratelimit.SlidingWindowLimiter(
+        config.TABLE_READ_RATE_LIMIT_PER_PRINCIPAL, config.TABLE_READ_RATE_LIMIT_WINDOW_S,
+    ))
+
+    def account(user_id, role):
+        return f"{config.SESSION_COOKIE_NAME}={encode_session(SessionData(user_id, role), secret)}"
+
+    def same_refusal(foreign, absent_reply):
+        assert (foreign.status_code, foreign.content) == (absent_reply.status_code, absent_reply.content)
+        assert sorted(foreign.headers.multi_items()) == sorted(absent_reply.headers.multi_items())
+        assert foreign.headers["cache-control"] == "no-store"
+        assert "x-accel-buffering" not in foreign.headers and "text/event-stream" not in foreign.headers["content-type"]
+
+    def stable_frame(frame):
+        if frame["event"] != "audio" or frame["playing"] is None:
+            return frame
+        playing = frame["playing"].copy()
+        assert 0 <= playing.pop("start_offset_ms") < playing["duration_ms"]
+        return {**frame, "playing": playing}
+
+    async def scenario():
+        db = Database(dsn, PoolSettings(sync_max=0, async_max=2))
+        opened = []
+
+        class OpeningStreams(GmStreams):
+            async def bytes(self, lease, *, auth_expires_at, include_presence=True):
+                async with db.async_connection() as conn:
+                    committed = await conn.execute(
+                        "SELECT campaign_id, account_id FROM campaign.gm_stream_connections WHERE lease_id = %s",
+                        (lease.id,),
+                    )
+                    opened.append(await committed.fetchone())
+                # Consume the real first snapshot without keeping the HTTP test open for the full SSE lifetime.
+                async with aclosing(super().bytes(
+                    lease, auth_expires_at=auth_expires_at, include_presence=include_presence,
+                )) as stream:
+                    async for frame in stream:
+                        yield frame
+                        if frame.startswith(b"event: ready\n"):
+                            return
+
+        table = TableStreams(TableAdmission(db), TableFanout(
+            TableStreamReads(db), lambda notify: listen_table_wakeups(dsn, notify),
+        ))
+        gm = OpeningStreams(GmAdmission(db), GmReads(db), table)
+        local = FastAPI()
+        install_workbench(local)
+        local.add_middleware(SecurityHeadersMiddleware)
+        local.include_router(gm_stream_api.build_router(appmod.WORKBENCH_GM, lambda: gm, media_enabled=lambda: True))
+        local.dependency_overrides[appmod.get_auth_store] = lambda: PostgresAuthStore(db=world.db)
+
+        def remaining_permits():
+            with connect(dsn) as conn:
+                return conn.execute("SELECT campaign_id, account_id FROM campaign.gm_stream_connections").fetchall()
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=local), base_url=origin) as client:
+                async def get(campaign, route, cookie=None):
+                    headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin", "X-Table-Audio-Presence": "1"}
+                    if cookie is not None:
+                        headers["Cookie"] = cookie
+                    return await asyncio.wait_for(client.get(f"/campaigns/{campaign}/{route}", headers=headers), 10)
+
+                for index, (owner, other) in enumerate(zip(owners, reversed(owners), strict=True)):
+                    signed = account(owner, "dm")
+                    owned = campaigns[owner]
+                    screen = f"{table_api.SCREEN_COOKIE}={grants[owner][1]}"
+                    player = account(players[index], "player")
+                    for route in ("snapshot", "stream"):
+                        unknown = await get(absent, route, signed)
+                        assert (unknown.status_code, unknown.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+                        same_refusal(await get(campaigns[other], route, signed), unknown)
+                        same_refusal(await get(archived[owner], route, signed), unknown)
+                        anonymous = await get(owned, route)
+                        assert anonymous.status_code == 401
+                        same_refusal(await get(owned, route, screen), anonymous)
+                        same_refusal(await get(owned, route, f"{account(other, 'dm')}; {screen}"), unknown)
+                        seated = await get(owned, route, player)
+                        assert seated.status_code == 403
+                        same_refusal(await get(owned, route, f"{player}; {screen}"), seated)
+                        assert len(opened) == index and remaining_permits() == []
+
+                    snapshot = await get(owned, "snapshot", signed)
+                    assert snapshot.status_code == 200
+                    assert snapshot.headers["cross-origin-resource-policy"] == "same-origin"
+                    frames = snapshot.json()["frames"]
+                    assert [frame["event"] for frame in frames] == [
+                        "session", "snapshot", "presence", "audio", "audio", "ready",
+                    ]
+                    assert [slot["live"]["document_id"] for slot in frames[1]["state"]["slots"] if slot["live"]] == [
+                        docs[owner],
+                    ]
+                    assert frames[0]["session"]["screens"][0]["screen_id"] == grants[owner][0]
+                    assert frames[2]["participants"][0]["alias"] == f"Seat {players[index]}"
+                    assert frames[3]["playing"]["title"] == f"Private sound {owner}"
+                    assert docs[other] not in snapshot.text and grants[owner][1] not in snapshot.text
+
+                    streamed = await get(owned, "stream", signed)
+                    assert streamed.status_code == 200 and streamed.headers["x-accel-buffering"] == "no"
+                    assert streamed.headers["content-type"].startswith("text/event-stream")
+                    events = [json.loads(line[6:]) for line in streamed.text.splitlines() if line.startswith("data: ")]
+                    assert [stable_frame(event) for event in events] == [stable_frame(frame) for frame in frames]
+                    assert opened[-1] == (owned, owner)
+                    assert remaining_permits() == [] and gm.stream_count == 0
+        finally:
+            await gm.close()
+            await table.close()
+            await db.aclose()
+
+    try:
+        asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+    finally:
+        world.db.close()
