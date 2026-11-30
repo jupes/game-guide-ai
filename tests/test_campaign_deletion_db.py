@@ -428,6 +428,7 @@ def test_signed_campaign_index_and_lifecycle_hide_foreign_campaigns_and_deletion
         campaigns: dict[int, str] = {}
         second: dict[int, str] = {}
         receipts: dict[int, bytes] = {}
+        cursors: dict[int, str] = {}
         for owner in owners:
             for name, index in ((titles[owner], campaigns), (separate[owner], second)):
                 created = send(owner, "POST", "/campaigns", {**schema, "name": name})
@@ -440,6 +441,7 @@ def test_signed_campaign_index_and_lifecycle_hide_foreign_campaigns_and_deletion
             assert first.status_code == 200
             page = CampaignPage.model_validate_json(first.content)
             assert page.next_cursor
+            cursors[owner] = page.next_cursor
             following = send(owner, "GET", "/campaigns", params={"limit": 1, "cursor": page.next_cursor})
             assert following.status_code == 200
             last = CampaignPage.model_validate_json(following.content)
@@ -452,6 +454,10 @@ def test_signed_campaign_index_and_lifecycle_hide_foreign_campaigns_and_deletion
         assert before[1] and before[3] and before[4], "the starting tables wrote real sessions, jobs and audit"
 
         for caller, target in zip(owners, reversed(owners), strict=True):
+            continued = send(caller, "GET", "/campaigns", params={"cursor": cursors[target]})
+            assert continued.status_code == 200
+            page = CampaignPage.model_validate_json(continued.content)
+            assert {item.campaign_id for item in page.items} <= {campaigns[caller], second[caller]}
             foreign = f"/campaigns/{campaigns[target]}"
             for method, suffix, body in (
                 ("GET", "", None), ("PATCH", "", {**schema, "name": "Unexpected rename"}),
@@ -471,10 +477,12 @@ def test_signed_campaign_index_and_lifecycle_hide_foreign_campaigns_and_deletion
         other_missing = send(world.other_owner, "POST", absent_path + "/delete", other_body)
         compare(send(world.other_owner, "POST", retiring, other_body), other_missing)
         erased = send(world.owner, "POST", retiring, owner_body)
-        replayed = send(world.owner, "POST", retiring, owner_body)
         assert (erased.status_code, erased.content, erased.headers["Cache-Control"]) == (204, b"", "no-store")
+        after_delete = state()
+        replayed = send(world.owner, "POST", retiring, owner_body)
         assert (replayed.status_code, replayed.content, replayed.headers) == (204, b"", erased.headers)
         compare(send(world.other_owner, "POST", retiring, other_body), other_missing)
+        assert state() == after_delete
         for owner, campaign in campaigns.items():
             assert send(owner, "GET", f"/campaigns/{campaign}").content == receipts[owner]
 
