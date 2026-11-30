@@ -407,6 +407,11 @@ def test_signed_tool_observability_keeps_private_content_out_of_telemetry(
     leak_capture.rows("provider-ledger", attempts)
     leak_capture.assert_clean(must_see=expected)
 
+    # The recording model doesn't dispatch LangChain callbacks. Inspect what
+    # the adapter was given as well as what the trace recorder received.
+    model_configs = [json.loads(event.data) for event in leak_capture.captures("model") if event.facet == "config"]
+    assert len(model_configs) == llm.calls
+    assert all(not model_config.get("callbacks") for model_config in model_configs)
     trace = leak_capture.captures("trace")
     assert not any(event.facet.startswith("on_") for event in trace)
     spans = [json.loads(event.data)["kwargs"] for event in trace if event.facet == "start_observation"]
