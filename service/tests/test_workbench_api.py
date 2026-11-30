@@ -1046,6 +1046,7 @@ EXPECTED_WORKBENCH_ROUTES = {
     # Capability reads report availability. Media commands require it.
     ("POST", "/campaigns/{campaign_id}/assets"), ("PUT", "/campaigns/{campaign_id}/assets/{asset_id}/bytes"),
     ("POST", "/campaigns/{campaign_id}/assets/attachment-intents"),
+    ("POST", "/campaigns/{campaign_id}/assets/import-url"),
     ("DELETE", "/campaigns/{campaign_id}/assets/{asset_id}/attachment-intent"),
     ("GET", "/campaigns/{campaign_id}/assets/upload-capability"),
     ("GET", "/campaigns/{campaign_id}/assets/{asset_id}/status"),
@@ -1117,10 +1118,11 @@ def test_every_workbench_route_on_the_real_app_answers_no_store(
 ) -> None:
     """5ir1 (release review S8) over the whole census, not a sample: every
     Workbench route answers a caller with no cookie with `Cache-Control:
-    no-store`, once. The media capability is on, or its two routes would
-    match nothing. Positive control: a legacy answer carries none — it is
+    no-store`, once. Enable the optional media capabilities for the sweep.
+    Positive control: a legacy answer carries none — it is
     the route class that sends it, not the middleware."""
     monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.setattr(config, "WORKBENCH_IMPORT_BY_URL", True)
     client = TestClient(app)
     _, workbench = _census(app)
     assert workbench == EXPECTED_WORKBENCH_ROUTES

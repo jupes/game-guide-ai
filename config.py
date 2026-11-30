@@ -452,6 +452,7 @@ WORKBENCH_DOCUMENT_BYTES_PER_ACCOUNT_MAX: int = _limit("WORKBENCH_DOCUMENT_BYTES
 # per-campaign media quotas. Each thumbnail and waveform has a separate size bound.
 WORKBENCH_MEDIA_BYTES_PER_ACCOUNT_MAX: int = _limit("WORKBENCH_MEDIA_BYTES_PER_ACCOUNT_MAX", 1_000_000_000)
 WORKBENCH_MEDIA_ASSETS_PER_ACCOUNT_MAX: int = _limit("WORKBENCH_MEDIA_ASSETS_PER_ACCOUNT_MAX", 1000)
+WORKBENCH_IMPORT_BY_URL: bool = _bool("WORKBENCH_IMPORT_BY_URL", False)
 
 # --- GM tools (agent-forge-harness-1kg.4.1) -----------------------------------
 

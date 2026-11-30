@@ -38,6 +38,7 @@ def store(monkeypatch):
     # 1kg.8.1.2's media routes match nothing while the capability is off, which
     # it is by default; the matrix must see them live to test their guard.
     monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.setattr(config, "WORKBENCH_IMPORT_BY_URL", True)
     monkeypatch.setattr(config, "SESSION_SECRET", "test-secret-please-rotate-at-least-32-chars")
     monkeypatch.setattr(config, "SESSION_COOKIE_SECURE", False)
     s = InMemoryAuthStore()
@@ -179,6 +180,10 @@ PROTECTED_ROUTES: list[Route] = [
      "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assets/attachment-intents",
      {"schema_version": 1, "command_id": "cmd-guard-000000001", "campaign_id": "cmp_aaaaaaaaaaaaaaaaaaaaaa",
       "kind": "audio", "media_type": "audio/mpeg", "size_bytes": 10}),
+    ("POST", "/campaigns/{campaign_id}/assets/import-url",
+     "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assets/import-url",
+     {"schema_version": 1, "command_id": "cmd-guard-000000001", "campaign_id": "cmp_aaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "audio", "media_type": "audio/mpeg", "size_bytes": 10, "url": "https://media.invalid/sample"}),
     ("DELETE", "/campaigns/{campaign_id}/assets/{asset_id}/attachment-intent",
      "/campaigns/cmp_aaaaaaaaaaaaaaaaaaaaaa/assets/ast_aaaaaaaaaaaaaaaaaaaaaa/attachment-intent", None),
     ("PUT", "/campaigns/{campaign_id}/assets/{asset_id}/bytes",

@@ -93,6 +93,14 @@ Verified in the repository and the deployment scripts on 2026-09-17.
 | MS-11 | **Cost has four drivers and one guard.** Storage is cents per GB-month at the quotas of MS-4. Egress is the real one: table responses are `no-store` (SEC-13), so a 5 MB portrait revealed to six phones moves 30 MB, and a 20 MB ambience pushed to six moves 120 MB; a busy pilot campaign moves a few GB a month, which is cents. Instance CPU while streaming, and the larger image's cold start, are the rest. The numbers matter more than the drivers: the pilot runs under a **hard $10 monthly cap whose Cloud Function detaches billing at 100 %** (`docs/deploy-gcp.md` §5), and Cloud SQL alone is about $9.40 of it, which leaves cents — Q-4's egress at 20 GB would be about $2.40 and would end the month, and the whole service with it, mid-session. That is why every media capability is **off by default** (the registry's `capabilities`, the same posture as S-4): switching one on is a budget decision before it is a product decision (Q-5), and until the cap is raised the **per-campaign monthly egress budget** is 3 GB (*suggested*; about $0.36) — over it, media for that campaign stops serving until the next UTC day, the GM is told plainly, and a table client simply sees no image (Q-4). RT-9 lists what a detached billing account looks like. | R + I · **E** (Q-4, Q-5) |
 | MS-12 | **Media is not backed up in the pilot.** The database backups do not contain it, the bucket has no versioning and no soft delete (MS-1), and a bucket loss loses it; the runbook says so. Deletion is therefore immediate and complete — SEC-36's rule, without the backup window SEC-36 documents, because media is in no backup. Revisit before the Workbench leaves the pilot (Q-3). | I · **E** (Q-3) |
 
+The optional import endpoint is `POST /campaigns/{campaign_id}/assets/import-url`.
+It accepts the normal asset reservation fields plus a private `url`. The GM write
+gate and the campaign and account quotas apply before any fetch. `size_bytes`
+reserves storage and caps the decoded response body. The staged file enters the
+same content check and processing as an uploaded file. A completed `command_id`
+returns the stored result. Both the media capability and `WORKBENCH_IMPORT_BY_URL`
+must be enabled for the route to match.
+
 ## 4. How a change reaches every browser
 
 ### 4.1 Options
