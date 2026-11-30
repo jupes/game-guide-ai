@@ -1245,6 +1245,36 @@ def test_signed_document_history_and_lifecycle_keep_foreign_and_missing_targets_
                 "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
             })
 
+        execute = psycopg.Cursor.execute
+
+        def with_statements(
+            account: int, method: str, path: str, body: dict[str, Any] | None,
+            params: dict[str, Any] | None,
+        ) -> tuple[httpx.Response, list[tuple[int, str]]]:
+            connections: dict[object, int] = {}
+            statements: list[tuple[int, str]] = []
+
+            def record(cursor: psycopg.Cursor[Any], query: Any, *args: Any, **kwargs: Any) -> Any:
+                # Keep each statement template and its connection's ordinal. Never keep bind parameters.
+                connection = connections.setdefault(cursor.connection, len(connections))
+                statements.append((connection, str(query)))
+                return execute(cursor, query, *args, **kwargs)
+
+            with monkeypatch.context() as probe:
+                probe.setattr(psycopg.Cursor, "execute", record)
+                response = send(account, method, path, body, params)
+            return response, statements
+
+        def compare_work(
+            caller: int, method: str, foreign_path: str, missing_path: str, body: dict[str, Any] | None = None,
+            *, foreign_params: dict[str, Any] | None = None, missing_params: dict[str, Any] | None = None,
+        ) -> None:
+            denied, denied_work = with_statements(caller, method, foreign_path, body, foreign_params)
+            absent, absent_work = with_statements(caller, method, missing_path, body, missing_params)
+            assert any("campaign." in query for _, query in denied_work), method
+            assert denied_work == absent_work, (method, foreign_path, missing_path)
+            compare(denied, absent)
+
         documents: dict[int, str] = {}
         for account in owners:
             campaign_id = campaigns[account]
@@ -1295,16 +1325,16 @@ def test_signed_document_history_and_lifecycle_keep_foreign_and_missing_targets_
                     ("POST", "/restore", {**schema, "version_number": 1}), ("POST", "/seal", schema),
                     ("POST", "/archive", schema), ("POST", "/unarchive", schema), ("POST", "/delete", confirmed),
                 ):
-                    compare(send(caller, method, denied_path + suffix, body),
-                            send(caller, method, missing_path + suffix, body))
+                    compare_work(caller, method, denied_path + suffix, missing_path + suffix, body)
                 # A history cursor contains its document ID. Compare equally valid cursors for the two paths.
-                compare(
-                    send(caller, "GET", denied_path + "/versions", params={
+                compare_work(
+                    caller, "GET", denied_path + "/versions", missing_path + "/versions",
+                    foreign_params={
                         "limit": 1, "cursor": encode_history_cursor(foreign_document, 2),
-                    }),
-                    send(caller, "GET", missing_path + "/versions", params={
+                    },
+                    missing_params={
                         "limit": 1, "cursor": encode_history_cursor(missing_document, 2),
-                    }),
+                    },
                 )
 
             wrong_confirmation = {**schema, "password": wrong}
