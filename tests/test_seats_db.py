@@ -842,3 +842,20 @@ def test_signed_gm_seat_management_hides_foreign_campaigns_and_participants(
         assert state() == before
         for account, path in paths.items():
             assert send(account, "GET", path).content == receipts[account]
+
+        # A valid confirmation does allow the owner to remove their own seat.
+        removal_path = f"{paths[owner]}/{seats[owner]}/remove"
+        confirmed = {**schema, "password": passwords[owner]}
+        removed = send(owner, "POST", removal_path, confirmed)
+        assert (removed.status_code, removed.content, removed.headers["Cache-Control"]) == (204, b"", "no-store")
+        after_remove = state()
+        replay = send(owner, "POST", removal_path, confirmed)
+        assert (replay.status_code, replay.content, replay.headers) == (204, b"", removed.headers)
+        assert state() == after_remove
+        assert send(other, "GET", paths[other]).content == receipts[other]
+        with connect(dsn) as conn:
+            removed_seats = conn.execute("SELECT id FROM campaign.participants WHERE removed_at IS NOT NULL")
+            assert removed_seats.fetchall() == [(seats[owner],)]
+            removal_audit = conn.execute("SELECT actor_ref, object_ref FROM audit.events WHERE action = %s",
+                                         (AuditAction.PARTICIPANT_REMOVED.value,))
+            assert removal_audit.fetchall() == [(str(owner), seats[owner])]
