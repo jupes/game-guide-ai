@@ -886,18 +886,21 @@ function ChatPaneBody({
       setAttachmentError(null)
       void uploadAttachment(conversationId, file).then(
         (result) => {
-          if (currentAttachmentVisit.current !== attachmentVisit) return
-          if (result.kind === 'ok') {
-            setAttachmentState((prev) => ({
-              visit: attachmentVisit,
-              status: prev?.visit === attachmentVisit ? prev.status : 'loading',
-              attachments: prev?.visit === attachmentVisit
-                ? [...prev.attachments.filter(({ id }) => id !== result.attachment.id), result.attachment]
-                : [result.attachment],
-            }))
-          } else {
-            setAttachmentError({ visit: attachmentVisit, message: result.message })
+          const activeVisit = currentAttachmentVisit.current
+          if (result.kind !== 'ok') {
+            if (activeVisit === attachmentVisit) setAttachmentError({ visit: attachmentVisit, message: result.message })
+            return
           }
+          // The same owner may return while this upload is still in flight.
+          // Acknowledged files belong to the thread, even on a later visit.
+          if (activeVisit?.conversationId !== conversationId) return
+          setAttachmentState((prev) => ({
+            visit: activeVisit,
+            status: prev?.visit === activeVisit ? prev.status : 'loading',
+            attachments: prev?.visit === activeVisit
+              ? [...prev.attachments.filter(({ id }) => id !== result.attachment.id), result.attachment]
+              : [result.attachment],
+          }))
         },
         // A rejecting UploadAttachmentFn surfaces like an error result instead
         // of vanishing into an unhandled rejection (useChat's posture).

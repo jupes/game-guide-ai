@@ -102,6 +102,7 @@ async function mount(options: {
   tools?: typeof fetch
   loadTimeline?: LoadTimelinePageFn
   getAttachments?: typeof api.getAttachments
+  uploadAttachment?: typeof api.uploadAttachment
 } = {}) {
   vi.spyOn(api, 'getMe').mockResolvedValue({ kind: 'ok', user: { email: 'ada@example.com', role: 'dm' } })
   const recordFirstPrompt = vi.spyOn(LocalStorageConversationStore.prototype, 'recordFirstPrompt')
@@ -131,6 +132,7 @@ async function mount(options: {
               loadHistory={async (id) => { read.history.push(id); return { kind: 'ok', messages: [] } }}
               loadTimeline={options.loadTimeline ?? (async (id) => { read.timeline.push(id); return { kind: 'missing' } })}
               getAttachments={options.getAttachments ?? (async (id) => { read.attachments.push(id); return { kind: 'ok', attachments: [] } })}
+              uploadAttachment={options.uploadAttachment}
             />
             <Probe />
           </CampaignProvider>
@@ -207,6 +209,33 @@ it('previews only the current GM scope while a private attachment read settles a
   act(() => live.nav.setMode('gm'))
   expect(screen.queryByText('Next-turn context')).toBeNull()
   expect(screen.queryByText('B crossing notes.txt')).toBeNull()
+})
+
+it('includes an acknowledged upload after returning to its GM thread', async () => {
+  let finishUpload!: (result: api.UploadAttachmentResult) => void
+  const uploadAttachment = vi.fn<typeof api.uploadAttachment>(() => new Promise((resolve) => { finishUpload = resolve }))
+  const { read } = await mount({ uploadAttachment })
+  await waitFor(() => expect(live.threads.threads.map((thread) => thread.id)).toEqual(['cmp_A-1']))
+  act(() => live.nav.setConversationId('cmp_A-1'))
+
+  const user = userEvent.setup()
+  const filename = 'Harbour ledger.txt'
+  const input = screen.getByLabelText('Attach file', { selector: 'input' }) as HTMLInputElement
+  await user.upload(input, new File(['A ledger'], filename, { type: 'text/plain' }))
+  expect(uploadAttachment).toHaveBeenCalledOnce()
+  act(() => live.nav.setConversationId(null))
+  expect(live.nav.conversationId).toBeNull()
+  act(() => live.nav.setConversationId('cmp_A-1'))
+  const trigger = screen.getByText('Next-turn context', { selector: 'summary' })
+  await user.click(trigger)
+  const preview = within(trigger.parentElement!)
+  expect(await preview.findByText('No files attached to this thread.')).toBeVisible()
+  expect(read.attachments).toEqual(['cmp_A-1', 'cmp_A-1'])
+
+  await act(async () => finishUpload({
+    kind: 'ok', attachment: { id: 3, filename, content_type: 'text/plain', chars: 8, created_at: '2026-09-16T19:20:11Z' },
+  }))
+  expect(preview.getByText(filename)).toBeVisible()
 })
 
 it('draws an acknowledged cue after the live turn in the current GM thread only', async () => {
