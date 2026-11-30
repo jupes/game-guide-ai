@@ -73,20 +73,24 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
 
 import anyio.from_thread
+import httpx
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 from starlette.types import Scope
 
+import config
+
 from . import campaign_identity as ident
-from . import media_objects
+from . import media_objects, remote_media
 from . import media_processing as processing
 from .asset_store import AccountMediaQuotaExceeded, AssetRecord, AssetStore, IllegalTransition, Measured, QuotaExceeded
 from .campaign_store import MissingParent
@@ -141,6 +145,12 @@ TYPE_MESSAGE = "That isn't the type this file was declared as."
 #: The status a failed asset is answered with (the body is the `Asset`).
 FAILURE_STATUS: dict[AssetFailure, int] = {AssetFailure.UNSUPPORTED_TYPE: 415, AssetFailure.TOO_LARGE: 413}
 FAILED_STATUS = 422
+
+
+class AssetImportRequest(AssetCreateRequest):
+    """A private HTTPS source and a reservation sized as the decoded byte ceiling."""
+
+    url: Annotated[SecretStr, Field(min_length=1, max_length=remote_media.MAX_URL_CHARS)]
 
 
 @dataclass(frozen=True)
@@ -287,22 +297,51 @@ class Upload:
         declared = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if declared != record.declared_media_type:
             raise _refusal(415, ErrorCode.VALIDATION_FAILED, TYPE_MESSAGE, field="content-type")
+
+        stream = request.stream()
+
+        def chunks() -> Iterator[bytes]:
+            while (chunk := anyio.from_thread.run(_next_chunk, stream)) is not None:
+                yield chunk
+
+        async def receive(record: AssetRecord, lease: StoreLease) -> None:
+            await lease.run(lambda: self._receive(chunks(), record, length))
+
+        return await self._run(receive)
+
+    async def import_from(self, url: httpx.URL, ceiling: int) -> JSONResponse:
+        async def receive(record: AssetRecord, lease: StoreLease) -> None:
+            with tempfile.TemporaryDirectory(prefix="aetheril-import-") as scratch:
+                source = Path(scratch) / "source"
+                try:
+                    length = await remote_media.download(url, source, ceiling)
+                except remote_media.RemoteMediaTooLarge:
+                    raise _BodyRefused(AssetFailure.TOO_LARGE) from None
+                except remote_media.RemoteMediaError:
+                    raise _BodyRefused(AssetFailure.UNREADABLE) from None
+                await lease.run(lambda: self._receive(processing.file_chunks(source), record, length))
+
+        return await self._run(receive)
+
+    async def _run(self, receive: Callable[[AssetRecord, StoreLease], Awaitable[None]]) -> JSONResponse:
         try:
             lease = media_objects.STORE_LIMITER.lease()
         except StoreBusy:
             raise _busy() from None
         try:
-            return await self._run_leased(request, length, lease)
+            return await self._run_leased(receive, lease)
         finally:
             lease.close()
 
-    async def _run_leased(self, request: Request, length: int, lease: StoreLease) -> JSONResponse:
+    async def _run_leased(
+        self, receive: Callable[[AssetRecord, StoreLease], Awaitable[None]], lease: StoreLease,
+    ) -> JSONResponse:
         # The tmp key is shared by retries of this intent. Only the request
         # that wins the database transition may touch it.
         record = await run_in_threadpool(_guarded, self._transition("start_processing"))
         refused: AssetFailure | None = None
         try:
-            await lease.run(lambda: self._receive(request, record, length))
+            await receive(record, lease)
         except _BodyRefused as body:
             refused = body.failure
         except ObjectTooLarge:
@@ -354,15 +393,14 @@ class Upload:
 
     # Bytes: in a worker thread, with no connection open.
 
-    def _receive(self, request: Request, record: AssetRecord, length: int) -> None:
+    def _receive(self, source: Iterator[bytes], record: AssetRecord, length: int) -> None:
         """Stream the body to `tmp/`, counted, judged by its first bytes before
         any is written. Nothing is kept when any rule fails."""
         cap = ASSET_MAX_BYTES[record.kind]
-        stream = request.stream()
 
         def chunks() -> Iterator[bytes]:
             head, count, judged = b"", 0, False
-            while (chunk := anyio.from_thread.run(_next_chunk, stream)) is not None:
+            for chunk in source:
                 count += len(chunk)
                 if count > cap:
                     raise _BodyRefused(AssetFailure.TOO_LARGE)
@@ -471,7 +509,10 @@ def _judge(head: bytes, record: AssetRecord) -> bool:
 
 
 def answer(record: AssetRecord) -> JSONResponse:
-    wire = record.to_wire()
+    return _wire_answer(record.to_wire())
+
+
+def _wire_answer(wire: Asset) -> JSONResponse:
     status = 200 if wire.failure is None else FAILURE_STATUS.get(wire.failure, FAILED_STATUS)
     return JSONResponse(status_code=status, content=wire.model_dump(mode="json"))
 
@@ -500,8 +541,10 @@ def build_router(
     route_class = media_route(enabled)
     create_router = workbench_router(gm)
     bytes_router = workbench_router(gm, content_types=UPLOAD_TYPES)
+    import_router = workbench_router(gm)
     # Every route on these routers is a MediaRoute: set before any is declared.
     create_router.route_class = bytes_router.route_class = route_class
+    import_router.route_class = media_route(lambda: enabled() and config.WORKBENCH_IMPORT_BY_URL)
 
     def _available(db: TransactionalDatabase | None, runtime: MediaRuntime | None) -> tuple[
         TransactionalDatabase, MediaRuntime
@@ -606,7 +649,35 @@ def build_router(
         _shaped(campaign_id, asset_id)
         return await Upload(live_db, live, campaign_id, asset_id, user.user_id, clock, metrics).run(request, length)
 
+    @import_router.post(f"{CREATE_PATH}/import-url", response_model=Asset, include_in_schema=False)
+    async def import_asset(
+        campaign_id: str,
+        user: SessionData = Depends(gm),
+        raw: bytes = Depends(read_body),
+        db: TransactionalDatabase | None = Depends(database),
+        runtime: MediaRuntime | None = Depends(media),
+        clock: Callable[[], datetime] = Depends(get_clock),
+        metrics: MetricsSink = Depends(metrics_sink),
+    ) -> JSONResponse:
+        body = _parse(AssetImportRequest, raw)
+        try:
+            source = remote_media.target_url(body.url.get_secret_value())
+        except remote_media.RemoteMediaError:
+            raise _invalid("url") from None
+        live_db, live = _available(db, runtime)
+        _shaped(campaign_id)
+        made = await run_in_threadpool(
+            create_asset, live_db, live.assets, campaign_id=campaign_id, owner_id=user.user_id, request=body,
+            now=clock(),
+        )
+        if made.state is not AssetState.UPLOADING:
+            return _wire_answer(made)
+        return await Upload(live_db, live, campaign_id, made.asset_id, user.user_id, clock, metrics).import_from(
+            source, made.size_bytes,
+        )
+
     router = APIRouter()
     router.include_router(create_router)
     router.include_router(bytes_router)
+    router.include_router(import_router)
     return router

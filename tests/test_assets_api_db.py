@@ -1000,3 +1000,108 @@ def test_signed_asset_writes_hide_foreign_campaigns_assets_and_attachment_target
             assert sorted(audit.fetchall()) == sorted([(str(owner), asset), (str(owner), pending[owner])])
             queued = conn.execute("SELECT dedupe_key FROM app.jobs WHERE kind = 'asset.delete'").fetchall()
             assert sorted(queued) == deleted
+
+
+def test_signed_url_import_is_dark_by_default_and_uses_the_upload_pipeline(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import config
+    from service import campaign_identity as ident
+    from service import ratelimit, remote_media
+    from service.auth_store import PostgresAuthStore
+    from service.session import encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (owner,))
+        other = conn.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('other@example.com', 'x', 'dm') RETURNING id",
+        ).fetchone()[0]
+    origin, secret = "https://testserver", "local-signed-url-import-test-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.setattr(config, "WORKBENCH_IMPORT_BY_URL", False)
+    monkeypatch.setattr(ratelimit, "workbench_write_limiter", ratelimit.SlidingWindowLimiter(
+        config.WORKBENCH_WRITE_RATE_LIMIT_PER_ACCOUNT, config.WORKBENCH_WRITE_RATE_LIMIT_WINDOW_S,
+    ))
+    monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.delitem(app.dependency_overrides, require_session, raising=False)
+    image = io.BytesIO()
+    Image.new("RGB", (64, 48), (91, 7, 32)).save(image, "PNG")
+    fixture = image.getvalue()
+    sources = []
+    private = "remote-fixture-private-canary"
+
+    async def stage(url, target, max_bytes):
+        sources.append((str(url), max_bytes))
+        target.write_bytes(fixture)
+        return len(fixture)
+
+    monkeypatch.setattr(remote_media, "download", stage)
+    objects = InMemoryObjectStore()
+    with closing(Database(dsn, PoolSettings(async_max=0))) as db, closing(TestClient(app, base_url=origin)) as client:
+        runtime = assets_api.MediaRuntime(objects, PostgresAssetStore(PostgresJobQueue(db)))
+        for dependency, replacement in {
+            get_timeline_database: lambda: db,
+            appmod._media: lambda: runtime,
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+        }.items():
+            monkeypatch.setitem(app.dependency_overrides, dependency, replacement)
+
+        def headers(account):
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return {"Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin}
+
+        collection = f"/campaigns/{CAMPAIGN}/assets"
+        route = collection + "/import-url"
+        body = {
+            "schema_version": 1, "campaign_id": CAMPAIGN, "command_id": "cmd-fixture-import-01",
+            "kind": "image", "media_type": "image/png", "size_bytes": 4096, "alt": "GM map",
+            "url": f"https://source.invalid/{private}",
+        }
+        dark = client.post(route, json=body, headers=headers(owner))
+        absent = client.post(collection + "/unknown-import", json=body, headers=headers(owner))
+        assert (dark.status_code, dark.content, dark.headers) == (absent.status_code, absent.content, absent.headers)
+
+        monkeypatch.setattr(config, "WORKBENCH_IMPORT_BY_URL", True)
+        denied = client.post(route, json=body, headers=headers(other))
+        missing_campaign = ident.new_id(ident.CAMPAIGN)
+        missing = client.post(
+            f"/campaigns/{missing_campaign}/assets/import-url",
+            json={**body, "campaign_id": missing_campaign}, headers=headers(other),
+        )
+        assert (denied.status_code, denied.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+        assert (denied.content, denied.headers) == (missing.content, missing.headers)
+        untrusted_origin = client.post(
+            route, json=body, headers={**headers(owner), "Origin": "https://untrusted.invalid"},
+        )
+        assert untrusted_origin.status_code == 403
+        with monkeypatch.context() as limited:
+            limited.setattr(config, "WORKBENCH_MEDIA_BYTES_PER_ACCOUNT_MAX", body["size_bytes"] - 1)
+            over_quota = client.post(route, json=body, headers=headers(owner))
+            assert over_quota.status_code == 409
+            assert over_quota.json()["detail"]["code"] == "account_limit_reached"
+        assert sources == []
+
+        imported = client.post(route, json=body, headers=headers(owner))
+        assert imported.status_code == 200, imported.text
+        saved = imported.json()
+        assert (saved["state"], saved["width"], saved["height"]) == ("ready", 64, 48)
+        assert sources == [(body["url"], body["size_bytes"])]
+        path = f"{collection}/{saved['asset_id']}"
+        original = client.get(path, headers=headers(owner))
+        assert original.status_code == 200 and original.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert client.get(path + "?rendition=thumb", headers=headers(owner)).headers["content-type"] == "image/webp"
+        replay = client.post(route, json=body, headers=headers(owner))
+        assert replay.content == imported.content and len(sources) == 1
+
+        wrong_kind = client.post(
+            route, json={**body, "command_id": "cmd-fixture-import-02", "media_type": "image/jpeg"},
+            headers=headers(owner),
+        )
+        assert wrong_kind.status_code == 415 and wrong_kind.json()["failure"] == "unsupported_type"
+        assert private not in (imported.text + replay.text + wrong_kind.text + caplog.text)
+        with connect(dsn) as conn:
+            rows = conn.execute("SELECT to_jsonb(a)::text FROM campaign.assets a").fetchall()
+            audit = conn.execute("SELECT to_jsonb(e)::text FROM audit.events e").fetchall()
+            jobs = conn.execute("SELECT to_jsonb(j)::text FROM app.jobs j").fetchall()
+        assert all(private not in row[0] for row in [*rows, *audit, *jobs])

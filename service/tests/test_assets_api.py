@@ -429,7 +429,7 @@ def test_the_real_app_starts_dark_and_no_catch_all_exists(monkeypatch: pytest.Mo
     prefix = "/campaigns/{campaign_id}/assets"
     assert sorted(path for path, _ in media if path.startswith("/campaigns/")) == sorted([
         prefix, prefix + "/upload-capability", prefix + "/{asset_id}/status", prefix + "/{asset_id}/bytes",
-        prefix + "/attachment-intents", prefix + "/{asset_id}/attachment-intent",
+        prefix + "/attachment-intents", prefix + "/{asset_id}/attachment-intent", prefix + "/import-url",
         prefix + "/{asset_id}/attach", prefix + "/{asset_id}", prefix + "/{asset_id}",
     ])
     assert [path for path, _ in media if not path.startswith("/campaigns/")] == ["/table/assets/{handle}"]
