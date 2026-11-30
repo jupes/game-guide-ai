@@ -58,6 +58,7 @@ from service.media_objects import MediaSettings
 from service.security_headers import (
     CONTENT_SECURITY_POLICY,
     CROSS_ORIGIN_OPENER_POLICY,
+    CROSS_ORIGIN_RESOURCE_POLICY,
     PERMISSIONS_POLICY,
     REFERRER_POLICY,
     STRICT_TRANSPORT_SECURITY,
@@ -105,6 +106,7 @@ def _is_spa(route: APIRoute) -> bool:
 _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("content-security-policy", CONTENT_SECURITY_POLICY),
     ("cross-origin-opener-policy", CROSS_ORIGIN_OPENER_POLICY),
+    ("cross-origin-resource-policy", CROSS_ORIGIN_RESOURCE_POLICY),
     ("permissions-policy", PERMISSIONS_POLICY),
     ("referrer-policy", REFERRER_POLICY),
     ("strict-transport-security", STRICT_TRANSPORT_SECURITY),
