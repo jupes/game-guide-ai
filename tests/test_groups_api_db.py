@@ -517,3 +517,117 @@ def test_the_audit_row_commits_with_the_change_or_nothing_does(dsn):
             owner_id=world.owner, now=NOW,
         )
     assert _state(world, table.campaign, table.group) == before
+
+
+@needs_db
+def test_signed_group_routes_keep_foreign_campaigns_groups_and_seats_indistinguishable(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    """T-2 with signed GM accounts on every mounted group route."""
+    from contextlib import closing
+
+    from fastapi.testclient import TestClient
+
+    import config
+    import service.app as appmod
+    from service import campaign_identity as ident
+    from service.auth_store import PostgresAuthStore
+    from service.session import SessionData, encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    world = _pg_world(dsn)
+    request.addfinalizer(world.db.close)
+    owners = (world.owner, world.stranger)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = ANY(%s)", (list(owners),))
+
+    campaign_ids = {owner: _campaign(world, owner) for owner in owners}
+    group_names = {owner: f"Private signed group {owner}" for owner in owners}
+    aliases = {owner: f"Private signed seat {owner}" for owner in owners}
+    seats = {owner: _seat(world, campaign_ids[owner], aliases[owner]) for owner in owners}
+    bases = {owner: f"/campaigns/{campaign_ids[owner]}/groups" for owner in owners}
+    absent_base = f"/campaigns/{ident.new_id(ident.CAMPAIGN)}/groups"
+    absent_group = ident.new_id(ident.GROUP)
+    absent_seat = ident.new_id(ident.PARTICIPANT)
+    origin = "https://testserver"
+    secret = "local-signed-groups-authorization-test"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    for dependency, substitute in {
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=world.db),
+        appmod.get_timeline_database: lambda: world.db,
+        appmod.get_group_stores: lambda: world.stores,
+        groups_api.get_clock: lambda: NOW,
+    }.items():
+        monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+    def audit_rows() -> list[tuple[str]]:
+        with connect(dsn) as conn:
+            return conn.execute("SELECT to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall()
+
+    with closing(TestClient(appmod.app, base_url=origin)) as client:
+        def send(owner: int, method: str, path: str, body: dict[str, Any] | None = None):
+            signed = encode_session(SessionData(owner, "dm"), secret)
+            return client.request(method, path, json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        def compare(
+            owner: int, method: str, foreign_path: str, absent_path: str,
+            body: dict[str, Any] | None = None, *, status: int = 404,
+        ) -> None:
+            foreign = send(owner, method, foreign_path, body)
+            absent = send(owner, method, absent_path, body)
+            assert absent.status_code == status
+            if status == 404:
+                assert absent.json() == {"detail": dict(NOT_FOUND_DETAIL)}
+            else:
+                assert absent.content == b""
+            assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+            assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+            assert foreign.headers["Cache-Control"] == "no-store"
+            for value in (*group_names.values(), *aliases.values()):
+                assert value not in foreign.text
+
+        groups: dict[int, str] = {}
+        initial: dict[int, bytes] = {}
+        action = {"schema_version": 1}
+        for owner in owners:
+            created = send(owner, "POST", bases[owner], {**action, "name": group_names[owner], "command_id": _key()})
+            assert created.status_code == 201
+            groups[owner] = Group.model_validate_json(created.content).group_id
+            added = send(owner, "POST", f"{bases[owner]}/{groups[owner]}/members/{seats[owner]}", action)
+            assert added.status_code == 204
+            listed = send(owner, "GET", bases[owner])
+            assert listed.status_code == 200
+            [group] = GroupPage.model_validate_json(listed.content).items
+            assert (group.group_id, group.name, group.member_ids) == (groups[owner], group_names[owner], [seats[owner]])
+            initial[owner] = listed.content
+        states = {owner: _state(world, campaign_ids[owner], groups[owner]) for owner in owners}
+        audit = audit_rows()
+        assert audit
+
+        for caller, other in zip(owners, reversed(owners), strict=True):
+            compare(caller, "GET", bases[other], absent_base)
+            compare(caller, "POST", bases[other], absent_base, {
+                **action, "name": group_names[other], "command_id": _key(),
+            })
+            for method, suffix, body in (
+                ("PATCH", "", {**action, "name": "Unexpected rename"}),
+                ("POST", "/remove", action),
+                ("POST", f"/members/{seats[caller]}", action),
+                ("POST", f"/members/{seats[caller]}/remove", action),
+            ):
+                compare(caller, method, f"{bases[other]}/{groups[other]}{suffix}",
+                        f"{absent_base}/{groups[other]}{suffix}", body)
+                compare(caller, method, f"{bases[caller]}/{groups[other]}{suffix}",
+                        f"{bases[caller]}/{absent_group}{suffix}", body)
+            base = f"{bases[caller]}/{groups[caller]}/members"
+            compare(caller, "POST", f"{base}/{seats[other]}", f"{base}/{absent_seat}", action)
+            # Removing a seat that isn't in an owned group is an idempotent no-op.
+            compare(caller, "POST", f"{base}/{seats[other]}/remove", f"{base}/{absent_seat}/remove", action, status=204)
+
+        for owner in owners:
+            assert send(owner, "GET", bases[owner]).content == initial[owner]
+            assert _state(world, campaign_ids[owner], groups[owner]) == states[owner]
+        assert audit_rows() == audit
