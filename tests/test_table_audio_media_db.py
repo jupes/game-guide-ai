@@ -777,3 +777,150 @@ def test_signed_audio_ranges_and_presence_require_the_current_table_grant(
     with connect(dsn) as conn:
         durable = {key for (key,) in conn.execute("SELECT registration FROM campaign.audio_presence").fetchall()}
     assert durable == registrations and len(durable) == (6 if lifecycle == "live" else 0)
+
+
+def test_signed_live_gm_audio_hides_foreign_sessions_cues_and_presence(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    """T-2 for mounted GM audio state, presence, settings, Play and Stop."""
+    import httpx
+
+    from service import campaign_identity as ident
+    from service.assets_api import MediaRuntime
+    from service.jobs import PostgresJobQueue
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    owners = (world.owner, world.other_owner)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = ANY(%s)", (list(owners),))
+    campaigns = {owner: _campaign(world, owner=owner) for owner in owners}
+    sessions, cues, seats, titles = {}, {}, {}, {}
+    for index, (owner, player) in enumerate(zip(owners, world.players[:2], strict=True), start=1):
+        campaign = campaigns[owner]
+        sessions[owner] = _session(world, campaign, owner=owner).id
+        seats[owner] = _seat(world, campaign, "confirmed", player)
+        titles[owner] = f"Private sound {owner}"
+        _, cues[owner] = _ready_ambience(dsn, campaign, owner, asset_number=index, title=titles[owner])
+
+    missing_campaign = ident.new_id(ident.CAMPAIGN)
+    missing_session = ident.new_id(ident.TABLE_SESSION)
+    missing_cue = ident.new_id(ident.CUE)
+    monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    runtime = MediaRuntime(InMemoryObjectStore(), PostgresAssetStore(PostgresJobQueue(world.db)))
+    now = datetime.now(UTC)
+    monkeypatch.setitem(appmod.app.dependency_overrides, appmod._media, lambda: runtime)
+    monkeypatch.setitem(appmod.app.dependency_overrides, cues_api.get_clock, lambda: lambda: now)
+    monkeypatch.setattr(ratelimit, "workbench_write_limiter", ratelimit.SlidingWindowLimiter(
+        config.WORKBENCH_WRITE_RATE_LIMIT_PER_ACCOUNT, config.WORKBENCH_WRITE_RATE_LIMIT_WINDOW_S,
+    ))
+
+    def durable_state() -> dict[str, list[tuple[str]]]:
+        with connect(dsn) as conn:
+            return {
+                table: conn.execute(f"SELECT to_jsonb(r)::text AS payload FROM {table} r ORDER BY payload").fetchall()
+                for table in (
+                    "campaign.table_sessions", "campaign.audio_cues", "campaign.audio_slots",
+                    "campaign.audio_commands", "campaign.audio_presence", "campaign.authz_state",
+                    "audit.events", "app.jobs",
+                )
+            }
+
+    def same_refusal(foreign: httpx.Response, absent: httpx.Response) -> None:
+        assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+        _assert_same_refusal(foreign, absent)
+        assert foreign.headers["cache-control"] == "no-store"
+        assert "x-table-audio-enabled" not in foreign.headers and "x-table-audio-epoch" not in foreign.headers
+
+    with closing(_http(world, monkeypatch)) as client:
+        def send(caller, campaign, session, suffix="", body=None):
+            signed = encode_session(SessionData(caller, "dm"), config.SESSION_SECRET)
+            return client.request(
+                "GET" if body is None else "POST", f"/campaigns/{campaign}/sessions/{session}/audio{suffix}",
+                json=body, headers={"Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": "https://testserver"},
+            )
+
+        plays, pictures, presences = {}, {}, {}
+        for index, owner in enumerate(owners):
+            campaign, session = campaigns[owner], sessions[owner]
+            play = {
+                "schema_version": 1, "command_id": _command(), "cue_id": cues[owner], "loop": True, "audio_epoch": 0,
+            }
+            playing = send(owner, campaign, session, "/play", play)
+            assert playing.status_code == 200, playing.text
+            ambience, silence = playing.json()
+            assert ambience["slot"] == "ambience" and ambience["audio_epoch"] == 1
+            assert (ambience["playing"]["cue_id"], ambience["playing"]["title"]) == (cues[owner], titles[owner])
+            assert silence["playing"] is None
+            assert send(owner, campaign, session).content == playing.content
+            presence = send(owner, campaign, session, "/presence")
+            assert presence.status_code == 200
+            assert presence.headers["x-table-audio-enabled"] == "1" and presence.headers["x-table-audio-epoch"] == "1"
+            assert presence.json()["participants"] == [{
+                "participant_id": seats[owner], "alias": f"Seat {world.players[index]}", "audio": "absent",
+            }]
+            plays[owner], pictures[owner], presences[owner] = play, playing.content, presence.content
+
+        before = durable_state()
+        assert len(before["campaign.audio_commands"]) == len(before["campaign.audio_slots"]) == 2
+        for caller, target in zip(owners, reversed(owners), strict=True):
+            own, rival = campaigns[caller], campaigns[target]
+            own_session, rival_session = sessions[caller], sessions[target]
+            stale = {**plays[caller], "command_id": _command()}
+            stale_reply = send(caller, own, own_session, "/play", stale)
+            assert stale_reply.status_code == 409 and stale_reply.json()["detail"]["code"] == "conflict"
+            for suffix, body in (
+                ("", None), ("/presence", None),
+                ("/settings", {"schema_version": 1, "command_id": _command(), "enabled": True, "audio_epoch": 1}),
+                ("/settings", {"schema_version": 1, "command_id": _command(), "enabled": False}),
+                ("/play", plays[target]),
+                ("/stop", {"schema_version": 1, "command_id": _command(), "cue_id": None}),
+                ("/stop", {"schema_version": 1, "command_id": _command(), "cue_id": cues[target]}),
+            ):
+                same_refusal(send(caller, rival, rival_session, suffix, body),
+                             send(caller, missing_campaign, rival_session, suffix, body))
+                same_refusal(send(caller, own, rival_session, suffix, body),
+                             send(caller, own, missing_session, suffix, body))
+            fresh = {**stale, "audio_epoch": 1}
+            same_refusal(send(caller, own, own_session, "/play", {**fresh, "cue_id": cues[target]}),
+                         send(caller, own, own_session, "/play", {**fresh, "cue_id": missing_cue}))
+
+        assert durable_state() == before
+        for owner in owners:
+            assert send(owner, campaigns[owner], sessions[owner]).content == pictures[owner]
+            assert send(owner, campaigns[owner], sessions[owner], "/presence").content == presences[owner]
+
+        owner, other = owners
+        own, session = campaigns[owner], sessions[owner]
+        initial = send(owner, own, session).json()
+        for epoch, cue in enumerate((cues[other], missing_cue), start=2):
+            miss = {"schema_version": 1, "command_id": _command(), "cue_id": cue}
+            fenced = send(owner, own, session, "/stop", miss)
+            assert fenced.status_code == 200
+            assert fenced.json() == [{**frame, "audio_epoch": epoch} for frame in initial]
+        after_misses = durable_state()
+        assert after_misses["campaign.audio_slots"] == before["campaign.audio_slots"]
+        with connect(dsn) as conn:
+            unmatched = conn.execute(
+                "SELECT session_id, cue_id FROM campaign.audio_commands WHERE operation = 'stop'",
+            ).fetchall()
+        assert sorted(unmatched) == sorted([(session, cues[other]), (session, missing_cue)])
+
+        stop = {"schema_version": 1, "command_id": _command(), "cue_id": cues[owner]}
+        cleared = send(owner, own, session, "/stop", stop)
+        assert cleared.status_code == 200 and all(frame["playing"] is None for frame in cleared.json())
+        assert {frame["audio_epoch"] for frame in cleared.json()} == {4}
+        after_stop = durable_state()
+        assert send(owner, own, session, "/stop", stop).content == cleared.content
+        same_refusal(send(other, own, session, "/stop", stop),
+                     send(other, missing_campaign, session, "/stop", stop))
+        assert durable_state() == after_stop
+
+        disable = {"schema_version": 1, "command_id": _command(), "enabled": False}
+        disabled = send(owner, own, session, "/settings", disable)
+        assert disabled.status_code == 200 and disabled.json()["enabled"] is False
+        assert send(owner, own, session, "/presence").headers["x-table-audio-enabled"] == "0"
+        assert send(other, campaigns[other], sessions[other]).content == pictures[other]
+        assert send(other, campaigns[other], sessions[other], "/presence").content == presences[other]
