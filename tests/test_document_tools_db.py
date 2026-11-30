@@ -16,29 +16,43 @@ From the repo root:
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from _pg import connect, needs_db, throwaway_database
+from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
+import config
+import service.app as appmod
+from ingestion.retrieval import RetrievalResult, RetrievedChunk
+from service import card_executors, ratelimit, table_session_api, tool_invocations, tool_invocations_api, usage_capture
 from service import migrations as mig
-from service import tool_invocations
 from service.campaign_store import PostgresCampaignStore
 from service.conversation_store import PostgresConversationStore
 from service.db import Database, PoolSettings
 from service.document_store import PostgresDocumentStore
 from service.document_tools import DocumentToolStores, document_executors
 from service.history import PostgresMessageStore
+from service.metrics import build_metrics_sink
 from service.model_catalog import DEFAULT_ALIAS
 from service.providers import ProviderClientFactory
-from service.session import SessionData
+from service.service_runtime import _build_stores
+from service.session import SessionData, encode_session
 from service.session_divider_store import PostgresSessionDividerStore
 from service.session_dividers import divider_entry
+from service.tests import card_generation_fixtures as card_fx
 from service.tests import document_generation_fixtures as fx
+from service.tests.canary.core import Audience, CanarySet, CanaryWorld, Surface
+from service.tests.canary.sinks import LeakCapture
 from service.tests.test_recap_window import append_chat
 from service.timeline_store import PostgresTimelineStore, TimelineStoreError, new_entry_id
 from service.tool_invocation_store import PostgresToolInvocationStore
@@ -271,3 +285,155 @@ def test_d5_recap_reads_session_dividers_and_replay_creates_no_extra_notes(world
     assert done.result.prose.startswith("Recap of the last session.")
     assert _attempt(world, now + timedelta(seconds=20), ToolId.RECAP) == done
     assert world.llm.calls == world.count("documents") == world.count("document_versions") == 1
+
+
+def _tool_reply(tool: ToolId, title: str) -> str:
+    documents = {ToolId.NPC: fx.NPC, ToolId.ENCOUNTER: fx.ENCOUNTER, ToolId.RECAP: fx.NOTES}
+    if tool in documents:
+        return fx.envelope({**fx.BASE_FIELDS[documents[tool]], "name": title})
+    key, field = ("stat_block", "name") if tool is ToolId.MONSTER else (tool.value, "title")
+    return card_fx.envelope(tool, **{key: {**card_fx.BASE_ENVELOPE[tool][key], field: title}})
+
+
+def test_signed_tool_observability_keeps_private_content_out_of_telemetry(
+    leak_capture: LeakCapture, canary_world: CanaryWorld, world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-12 through every registered executor, with real admission, settlement and storage."""
+    tools = tuple(tool_invocations_api.get_tool_executors())
+    assert set(tools) == {*card_fx.CARD_TOOLS, ToolId.NPC, ToolId.ENCOUNTER, ToolId.RECAP}
+    titles = {tool: canary_world.mint(f"{tool.value}-title", surface=Surface.TITLE) for tool in tools}
+    briefs = {tool: canary_world.mint(f"{tool.value}-brief", surface=Surface.PROMPT) for tool in tools}
+    passage = canary_world.mint("retrieved-passage")
+    campaign_name = canary_world.mint("campaign-name", surface=Surface.CAMPAIGN_NAME)
+    invalid = canary_world.mint("malformed-provider-output")
+    rejected_brief = canary_world.mint("rejected-brief", surface=Surface.PROMPT)
+    llm = leak_capture.llm("model", audience=Audience.GM, replies=[
+        *(_tool_reply(tool, titles[tool].value) for tool in tools), f"Malformed {invalid.value}",
+    ])
+    unexpected_provider = Mock(side_effect=AssertionError("test tried to build a live provider"))
+    monkeypatch.setattr(ProviderClientFactory, "_build", unexpected_provider)
+    monkeypatch.setattr(ratelimit, "chat_user_limiter", ratelimit.SlidingWindowLimiter(
+        config.CHAT_RATE_LIMIT_PER_USER, config.CHAT_RATE_LIMIT_WINDOW_S,
+    ))
+    leak_capture.tracing()
+    monkeypatch.setenv("RAG_TRACE_FULL_CONTENT", "1")
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.setattr(appmod.app.state, "metrics_sink", build_metrics_sink(enabled=True), raising=False)
+
+    chunk = RetrievedChunk(
+        chunk_id="synthetic-condition", content_type="rule", entity_name=None, class_name=None,
+        feature_name=None, chapter="Conditions", section="Held", page_start=1, text_preview="synthetic",
+        cosine_distance=0.1,
+    )
+    retrieve = Mock(return_value=RetrievalResult(
+        chunks=[chunk], full_texts={chunk.chunk_id: passage.value}, top1_distance=0.1,
+        answerable=True, book_by_id={chunk.chunk_id: "synthetic-5e"},
+    ))
+    monkeypatch.setattr(card_executors, "_provider", lambda: SimpleNamespace(
+        retriever=SimpleNamespace(retrieve=retrieve), reranker=None,
+    ))
+    now = T0 + timedelta(minutes=2)
+    recap = briefs[ToolId.RECAP].value
+    with world.db.transaction() as unit:
+        renamed = world.stores.campaigns.rename(unit, world.campaign, owner_id=world.owner, name=campaign_name.value)
+        assert renamed is not None and renamed.name == campaign_name.value
+        append_chat(world.stores.timeline, unit, world.conversation, world.owner, T0, recap, "The crew searched.")
+    with connect(world.dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (world.owner,))
+
+    secret = "local-signed-tool-observability-test"
+    stores: dict[str, Any] = {}
+    _build_stores(world.db, appmod.app.state, stores)
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.setattr(usage_capture, "_ledger_provider", lambda: stores["ledger"])
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    for dependency, override in {
+        appmod.get_auth_store: lambda: stores["auth"],
+        appmod.get_timeline_database: lambda: world.db,
+        appmod.get_usage_day: lambda: stores["usage_day"],
+        appmod.get_table_sessions: lambda: stores["table_sessions"],
+        table_session_api.get_clock: lambda: now,
+        tool_invocations_api.get_tool_settings: lambda: ToolSettings(frozenset(tools)),
+        tool_invocations_api.get_clock: lambda: lambda: now,
+        tool_invocations_api.get_provider_factory: lambda: ProviderClientFactory(client_builders={DEFAULT_ALIAS: llm}),
+    }.items():
+        monkeypatch.setitem(appmod.app.dependency_overrides, dependency, override)
+
+    origin = "https://testserver"
+    signed = encode_session(SessionData(world.owner, "dm"), secret)
+    path = f"/campaigns/{world.campaign}/tool-invocations"
+    expected = {"model": CanarySet([*briefs.values(), passage, campaign_name, rejected_brief])}
+    with closing(TestClient(appmod.app, base_url=origin, headers={
+        "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+    })) as client:
+        for index, tool in enumerate((*tools, ToolId.LOOT)):
+            success = index < len(tools)
+            brief = briefs[tool].value if success else rejected_brief.value
+            request = {
+                "schema_version": 1, "invocation_id": f"inv_tool_telemetry_{index:02d}", "tool_id": tool.value,
+                "brief": "" if tool is ToolId.RECAP else brief,
+                "campaign_id": world.campaign, "conversation_id": world.conversation,
+            }
+            response = client.post(path, json=request)
+            assert response.status_code == 200, (tool, response.status_code, response.text)
+            assert response.json()["status"] == ("done" if success else "failed")
+            receipt = client.get(f"{path}/{request['invocation_id']}")
+            assert receipt.status_code == 200
+            assert receipt.content == response.content
+            label = f"{tool.value}-receipt" if success else "refused-receipt"
+            leak_capture.http(label, receipt, audience=Audience.GM if success else Audience.TELEMETRY)
+            if success:
+                expected[label] = CanarySet([titles[tool]])
+
+        # A real Start on the same campaign gives this flow durable audit and
+        # outbox records to inspect, even though the tools don't enqueue jobs.
+        started = client.post(f"/campaigns/{world.campaign}/table-session", json={
+            "schema_version": 1, "action": "start", "command_id": "cmd_tool_observability_00001",
+        })
+        assert started.status_code == 200, started.text
+
+    with connect(world.dsn) as conn:
+        audit = conn.execute("SELECT e.action, to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall()
+        outbox = conn.execute("SELECT j.kind, to_jsonb(j)::text FROM app.jobs j ORDER BY j.id").fetchall()
+        attempts = conn.execute("SELECT a.operation_id, to_jsonb(a)::text FROM metering.provider_attempts a").fetchall()
+    assert [action for action, _ in audit] == ["session.started"]
+    assert {kind for kind, _ in outbox} == {"table_session.expire", "timeline.session_divider"}
+    assert len({operation_id for operation_id, _ in attempts}) == len(tools) + 1
+    assert llm.calls == len(tools) + 1
+    unexpected_provider.assert_not_called()
+    retrieve.assert_called_once()
+    leak_capture.rows("audit", audit)
+    leak_capture.rows("outbox", outbox)
+    leak_capture.rows("provider-ledger", attempts)
+    leak_capture.assert_clean(must_see=expected)
+
+    trace = leak_capture.captures("trace")
+    assert not any(event.facet.startswith("on_") for event in trace)
+    spans = [json.loads(event.data)["kwargs"] for event in trace if event.facet == "start_observation"]
+    scores = [json.loads(event.data)["kwargs"] for event in trace if event.facet == "create_score"]
+    outcome_name = "service.workbench.tool_attempt_outcome"
+    duration_name = "service.workbench.tool_attempt_duration_ms"
+    transition_name = "service.workbench.table_transition"
+    assert Counter(score["name"] for score in scores) == {
+        outcome_name: len(tools) + 1, duration_name: len(tools) + 1, transition_name: 1,
+    }
+    outcomes: Counter[tuple[str, str]] = Counter()
+    durations: Counter[str] = Counter()
+    for span, score in zip(spans, scores, strict=True):
+        name = score["name"]
+        labels = score["metadata"]
+        assert span == {"name": f"metric:{name}", "as_type": "span", "metadata": {"metric_name": name, **labels}}
+        if name == transition_name:
+            assert labels == {"unit": "category"}
+            assert score["value"] == "session.started"
+        elif name == outcome_name:
+            tool_id = ToolId(labels["tool_id"]).value
+            assert labels == {"unit": "category", "tool_id": tool_id}
+            outcomes[tool_id, score["value"]] += 1
+        else:
+            tool_id = ToolId(labels["tool_id"]).value
+            assert labels == {"unit": "ms", "tool_id": tool_id}
+            assert score["value"] >= 0
+            durations[tool_id] += 1
+    assert outcomes == Counter([*((tool.value, "done") for tool in tools), ("loot", "schema_refused")])
+    assert durations == Counter(tool.value for tool in (*tools, ToolId.LOOT))
