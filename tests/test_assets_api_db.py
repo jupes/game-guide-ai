@@ -994,7 +994,7 @@ def test_signed_asset_writes_hide_foreign_campaigns_assets_and_attachment_target
         assert send(other, "GET", rival_campaign, f"/{ready[other]}/status").json()["state"] == "ready"
         assert send(other, "GET", rival_campaign, f"/{pending[other]}/status").json()["state"] == "uploading"
         with connect(dsn) as conn:
-            deleted = conn.execute("SELECT id FROM campaign.assets WHERE state = 'deleted' ORDER BY id").fetchall()
+            deleted = sorted(conn.execute("SELECT id FROM campaign.assets WHERE state = 'deleted'").fetchall())
             assert deleted == sorted([(asset,), (pending[owner],)])
             audit = conn.execute("SELECT actor_ref, object_ref FROM audit.events WHERE action = 'asset.deleted'")
             assert sorted(audit.fetchall()) == sorted([(str(owner), asset), (str(owner), pending[owner])])

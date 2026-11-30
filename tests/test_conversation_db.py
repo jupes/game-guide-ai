@@ -1618,3 +1618,141 @@ def test_signed_conversation_metadata_and_timeline_refuse_foreign_and_missing_al
             assert timeline.owner_of(unit, missing) is None
             for owner, row in linked.items():
                 assert timeline.owner_of(unit, row.id) == owner
+
+
+@needs_db
+def test_signed_conversation_index_and_create_stay_in_the_requested_channel_and_owner_scope(
+    dsn: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 for signed conversation collection reads, cursors and creation."""
+    from contextlib import closing
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import service.app as appmod
+    from service import campaign_identity as ident
+    from service import ratelimit
+    from service.auth_store import PostgresAuthStore
+    from service.session import SessionData, encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    with connect(dsn) as conn:
+        owners = [
+            conn.execute(
+                "INSERT INTO auth.users (email, password_hash, role) VALUES (%s, 'x', 'dm') RETURNING id",
+                (f"owner{index}@example.com",),
+            ).fetchone()[0]
+            for index in range(2)
+        ]
+    absent_campaign = ident.new_id(ident.CAMPAIGN)
+    origin, secret = "https://testserver", "local-signed-conversation-index-test-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.setattr(ratelimit, "workbench_write_limiter", ratelimit.SlidingWindowLimiter(
+        config.WORKBENCH_WRITE_RATE_LIMIT_PER_ACCOUNT, config.WORKBENCH_WRITE_RATE_LIMIT_WINDOW_S,
+    ))
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+
+    def same_response(foreign: httpx.Response, absent: httpx.Response) -> None:
+        assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+        assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+        assert foreign.headers["cache-control"] == "no-store"
+
+    def durable_rows() -> dict[str, list[tuple[str]]]:
+        with connect(dsn) as conn:
+            return {
+                table: conn.execute(f"SELECT to_jsonb(r)::text AS payload FROM {table} r ORDER BY payload").fetchall()
+                for table in (
+                    "chat.conversations", "chat.timeline_entries", "chat.messages", "chat.attachments",
+                    "campaign.authz_state", "audit.events",
+                )
+            }
+
+    with closing(_database(dsn)) as db, closing(TestClient(appmod.app, base_url=origin)) as client:
+        for dependency, substitute in {
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+            appmod.get_timeline_database: lambda: db,
+        }.items():
+            monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+        with db.transaction() as unit:
+            store = PostgresCampaignStore()
+            campaigns = {owner: store.create(unit, owner_id=owner, name=f"Campaign {owner}").id for owner in owners}
+
+        def request(
+            owner: int, method: str, *, body: dict[str, Any] | None = None, params: dict[str, Any] | None = None,
+        ) -> httpx.Response:
+            signed = encode_session(SessionData(owner, "dm"), secret)
+            return client.request(method, "/conversations", json=body, params=params, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        rows: dict[int, dict[str, str]] = {}
+        for owner_index, owner in enumerate(owners):
+            rows[owner] = {}
+            for index, (key, mode) in enumerate((
+                ("sage", "sage"), ("old-spell", "spell"), ("new-spell", "spell"), ("table", "gm"),
+            )):
+                campaign = campaigns[owner] if mode == "gm" else None
+                result = request(owner, "POST", body={
+                    "schema_version": 1, "started_mode": mode, "title": f"Private {key} {owner}",
+                    "campaign_id": campaign,
+                })
+                assert result.status_code == 201
+                made = result.json()
+                assert (made["campaign_id"], made["started_mode"]) == (campaign, mode)
+                conversation = made["conversation_id"]
+                rows[owner][key] = conversation
+                # Keep every sort key distinct so an unknown cursor at the same cutoff has identical ordering.
+                with connect(dsn) as conn:
+                    conn.execute("UPDATE chat.conversations SET created_at = %s WHERE conversation_id = %s",
+                                 (T0 + timedelta(minutes=owner_index, seconds=index), conversation))
+
+        cursors, pages = {}, {}
+        for owner in owners:
+            sage = request(owner, "GET", params={"started_mode": "sage"})
+            assert sage.status_code == 200
+            assert [item["conversation_id"] for item in sage.json()["items"]] == [rows[owner]["sage"]]
+            first = request(owner, "GET", params={"started_mode": "spell", "limit": 1})
+            assert first.status_code == 200
+            assert [item["conversation_id"] for item in first.json()["items"]] == [rows[owner]["new-spell"]]
+            cursors[owner] = first.json()["next_cursor"]
+            assert isinstance(cursors[owner], str) and cursors[owner]
+            second = request(owner, "GET", params={"started_mode": "spell", "limit": 1, "cursor": cursors[owner]})
+            assert second.status_code == 200 and second.json()["next_cursor"] is None
+            assert [item["conversation_id"] for item in second.json()["items"]] == [rows[owner]["old-spell"]]
+            table = request(owner, "GET", params={"campaign_id": campaigns[owner]})
+            assert table.status_code == 200
+            assert [item["conversation_id"] for item in table.json()["items"]] == [rows[owner]["table"]]
+            pages[owner] = sage.content, first.content, table.content
+
+        before = durable_rows()
+        assert len(before["chat.conversations"]) == 8
+        for owner_index, (caller, target) in enumerate(zip(owners, reversed(owners), strict=True)):
+            foreign = campaigns[target]
+            cursor = cursors[target]
+            absent_page = request(caller, "GET", params={"campaign_id": absent_campaign, "cursor": cursor})
+            assert absent_page.status_code == 200
+            assert absent_page.json() == {"schema_version": 1, "items": [], "next_cursor": None}
+            same_response(request(caller, "GET", params={"campaign_id": foreign, "cursor": cursor}), absent_page)
+
+            timestamp, _ = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+            missing_tuple = json.dumps([timestamp, new_conversation_id()]).encode()
+            absent_cursor = base64.urlsafe_b64encode(missing_tuple).decode().rstrip("=")
+            comparison = request(caller, "GET", params={"started_mode": "spell", "cursor": absent_cursor})
+            assert comparison.status_code == 200
+            expected = [rows[caller]["new-spell"], rows[caller]["old-spell"]] if owner_index == 0 else []
+            assert [item["conversation_id"] for item in comparison.json()["items"]] == expected
+            same_response(request(caller, "GET", params={"started_mode": "spell", "cursor": cursor}), comparison)
+
+            create = {"schema_version": 1, "started_mode": "gm", "title": "Uncommitted table"}
+            absent_create = request(caller, "POST", body={**create, "campaign_id": absent_campaign})
+            assert (absent_create.status_code, absent_create.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            same_response(request(caller, "POST", body={**create, "campaign_id": foreign}), absent_create)
+
+        for owner in owners:
+            assert (
+                request(owner, "GET", params={"started_mode": "sage"}).content,
+                request(owner, "GET", params={"started_mode": "spell", "limit": 1}).content,
+                request(owner, "GET", params={"campaign_id": campaigns[owner]}).content,
+            ) == pages[owner]
+        assert durable_rows() == before
