@@ -1493,3 +1493,128 @@ def test_signed_conversation_delete_cascades_and_refuses_stale_writes(
         assert messages.claim_conversation(missing, owner) == owner
     finally:
         db.close()
+
+
+@needs_db
+def test_signed_conversation_metadata_and_timeline_refuse_foreign_and_missing_alike(
+    dsn: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 through mounted GM routes and PostgreSQL, including a real cursor and relink conflict."""
+    from contextlib import closing
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import service.app as appmod
+    from service.auth_store import PostgresAuthStore
+    from service.session import SessionData, encode_session
+    from service.tests.test_recap_window import append_chat
+    from service.timeline_store import PostgresTimelineStore
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    with connect(dsn) as connection:
+        owners = [
+            connection.execute(
+                "INSERT INTO auth.users (email, password_hash, role) VALUES (%s, 'x', 'dm') RETURNING id",
+                (email,),
+            ).fetchone()[0]
+            for email in ("gm@example.com", "other@example.com")
+        ]
+    campaigns, conversations, timeline = PostgresCampaignStore(), PostgresConversationStore(), PostgresTimelineStore()
+    secret = "local-conversation-authorization-test"
+    origin = "https://testserver"
+    missing = new_conversation_id()
+    titles = {owner: f"Private route title {owner}" for owner in owners}
+    newer = {owner: f"Private latest turn {owner}" for owner in owners}
+    older = {owner: f"Private earlier turn {owner}" for owner in owners}
+    tokens = {
+        owner: {"Cookie": f"{config.SESSION_COOKIE_NAME}={encode_session(SessionData(owner, 'dm'), secret)}",
+                "Origin": origin}
+        for owner in owners
+    }
+
+    with closing(_database(dsn)) as db:
+        linked: dict[int, Conversation] = {}
+        alternatives: dict[int, str] = {}
+        with db.transaction() as unit:
+            for owner in owners:
+                campaign = campaigns.create(unit, owner_id=owner, name="Current campaign").id
+                alternatives[owner] = campaigns.create(unit, owner_id=owner, name="Other own campaign").id
+                row = conversations.create(
+                    unit, owner_id=owner, campaign_id=campaign, title=titles[owner], started_mode="gm", now=T0,
+                )
+                linked[owner] = row
+                append_chat(timeline, unit, row.id, owner, T0, older[owner], "Recorded")
+                append_chat(timeline, unit, row.id, owner, T0 + timedelta(seconds=1), newer[owner], "Recorded")
+
+        monkeypatch.setattr(config, "SESSION_SECRET", secret)
+        monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+        for dependency, substitute in {
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+            appmod.get_timeline_database: lambda: db,
+            appmod.get_timeline_store: lambda: timeline,
+        }.items():
+            monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+        def expect_same_refusal(foreign: httpx.Response, absent: httpx.Response) -> None:
+            assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+            assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+            assert foreign.headers["Cache-Control"] == "no-store"
+            for canary in (*titles.values(), *newer.values(), *older.values()):
+                assert canary not in foreign.text
+
+        with closing(TestClient(appmod.app, base_url=origin)) as client:
+            headers_and_paths = {
+                owner: (tokens[owner], f"/conversations/{linked[owner].id}") for owner in owners
+            }
+            absent_path = f"/conversations/{missing}"
+            receipts: dict[int, tuple[bytes, bytes, bytes]] = {}
+            cursors: dict[int, str] = {}
+            for owner, (headers, path) in headers_and_paths.items():
+                metadata = client.get(path, headers=headers)
+                assert metadata.status_code == 200 and metadata.json()["title"] == titles[owner]
+                first = client.get(path + "/timeline", headers=headers, params={"limit": 1})
+                assert first.status_code == 200
+                assert first.json()["items"][0]["prompt"] == newer[owner]
+                cursor = first.json()["next_cursor"]
+                assert isinstance(cursor, str) and cursor
+                cursors[owner] = cursor
+                second = client.get(path + "/timeline", headers=headers, params={"limit": 1, "cursor": cursor})
+                assert second.status_code == 200
+                assert second.json()["items"][0]["prompt"] == older[owner]
+                assert second.json()["next_cursor"] is None
+                receipts[owner] = metadata.content, first.content, second.content
+
+            for owner, caller in zip(owners, reversed(owners), strict=True):
+                _, own_path = headers_and_paths[owner]
+                other_headers, other_path = headers_and_paths[caller]
+                patch = {"schema_version": 1, "campaign_id": alternatives[caller]}
+                conflict = client.patch(other_path, headers=other_headers, json=patch)
+                assert conflict.status_code == 409
+                assert conflict.json()["detail"]["code"] == "already_linked"
+                rebind = {"schema_version": 1, "started_mode": "sage"}
+                invalid = client.patch(other_path, headers=other_headers, json=rebind)
+                assert invalid.status_code == 422
+                assert invalid.json()["detail"]["field"] == "started_mode"
+                expect_same_refusal(client.get(own_path, headers=other_headers),
+                                    client.get(absent_path, headers=other_headers))
+                for mutation in (patch, rebind, {"schema_version": 1, "title": "Should never be written"}):
+                    expect_same_refusal(client.patch(own_path, headers=other_headers, json=mutation),
+                                        client.patch(absent_path, headers=other_headers, json=mutation))
+                for params in ({"limit": 1}, {"limit": 1, "cursor": cursors[owner]}):
+                    expect_same_refusal(client.get(own_path + "/timeline", headers=other_headers, params=params),
+                                        client.get(absent_path + "/timeline", headers=other_headers, params=params))
+
+            for owner, (own_headers, own_path) in headers_and_paths.items():
+                current = client.get(own_path, headers=own_headers)
+                first = client.get(own_path + "/timeline", headers=own_headers, params={"limit": 1})
+                second = client.get(
+                    own_path + "/timeline", headers=own_headers, params={"limit": 1, "cursor": cursors[owner]},
+                )
+                assert (current.content, first.content, second.content) == receipts[owner]
+
+        with db.transaction() as unit:
+            assert timeline.owner_of(unit, missing) is None
+            for owner, row in linked.items():
+                assert timeline.owner_of(unit, row.id) == owner
