@@ -621,6 +621,7 @@ def test_signed_gm_cue_library_hides_foreign_cues_assets_threads_and_cursors(
 
     import config
     from service import campaign_identity as ident
+    from service import ratelimit
     from service.auth_store import PostgresAuthStore
     from service.conversation_store import new_conversation_id
     from service.hashing import hash_password
@@ -672,6 +673,14 @@ def test_signed_gm_cue_library_hides_foreign_cues_assets_threads_and_cursors(
     runtime = assets_api.MediaRuntime(objects, PostgresAssetStore(PostgresJobQueue(db)))
     origin, secret = "https://testserver", "local-signed-gm-cue-library-test-only"
     monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    # Local accounts and TestClient share limiter keys with other PostgreSQL tests.
+    for limiter, maximum, window in (
+        ("account_limiter", config.AUTH_RATE_LIMIT_PER_ACCOUNT, config.AUTH_RATE_LIMIT_WINDOW_S),
+        ("source_limiter", config.AUTH_RATE_LIMIT_PER_SOURCE, config.AUTH_RATE_LIMIT_WINDOW_S),
+        ("workbench_write_limiter", config.WORKBENCH_WRITE_RATE_LIMIT_PER_ACCOUNT,
+         config.WORKBENCH_WRITE_RATE_LIMIT_WINDOW_S),
+    ):
+        monkeypatch.setattr(ratelimit, limiter, ratelimit.SlidingWindowLimiter(maximum, window))
     monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
     monkeypatch.delitem(app.dependency_overrides, require_session, raising=False)
     for dependency, replacement in {
