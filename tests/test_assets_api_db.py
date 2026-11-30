@@ -611,3 +611,207 @@ def test_archived_cue_delete_reauthenticates_and_cleans_up_audio_and_waveform(
             assert conn.execute("SELECT id FROM campaign.assets WHERE id = %s", (asset,)).fetchone() is None
     finally:
         db.close()
+
+
+def test_signed_gm_cue_library_hides_foreign_cues_assets_threads_and_cursors(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    """T-2 for capability, list, create, read, attach, rename, archive, restore and delete."""
+    import httpx
+
+    import config
+    from service import campaign_identity as ident
+    from service import ratelimit
+    from service.auth_store import PostgresAuthStore
+    from service.conversation_store import new_conversation_id
+    from service.hashing import hash_password
+    from service.session import encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    other_campaign, absent_campaign = (ident.new_id(ident.CAMPAIGN) for _ in range(2))
+    absent_asset, absent_cue = ident.new_id(ident.ASSET), ident.new_id(ident.CUE)
+    absent_thread = new_conversation_id()
+    passwords = {owner: "correct password for first private cue owner"}
+    objects = InMemoryObjectStore()
+    with connect(dsn) as conn:
+        other_password = "correct password for second private cue owner"
+        other = int(conn.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('other@example.com', %s, 'dm') RETURNING id",
+            (hash_password(other_password),),
+        ).fetchone()[0])
+        passwords[other] = other_password
+        conn.execute("UPDATE auth.users SET role = 'dm', password_hash = %s WHERE id = %s",
+                     (hash_password(passwords[owner]), owner))
+        conn.execute("INSERT INTO campaign.campaigns (id, owner_id, name) VALUES (%s, %s, 'Aubade')",
+                     (other_campaign, other))
+        campaigns = {owner: CAMPAIGN, other: other_campaign}
+        threads = {account: new_conversation_id() for account in campaigns}
+        assets, keys = {}, {}
+        for account, campaign in campaigns.items():
+            assets[account] = []
+            reserved_bytes = 0
+            conn.execute("INSERT INTO chat.conversations (conversation_id, user_id, campaign_id, started_mode) "
+                         "VALUES (%s, %s, %s, 'gm')", (threads[account], account, campaign))
+            for index in range(2):
+                asset, key = ident.new_id(ident.ASSET), new_object_key()
+                payload = f"Private cue audio {account}-{index}".encode()
+                objects.put_stream(key, [payload], max_bytes=100)
+                reserved_bytes += len(payload)
+                conn.execute(
+                    "INSERT INTO campaign.assets (id, campaign_id, kind, state, declared_media_type, "
+                    "declared_size_bytes, media_type, size_bytes, duration_ms, object_key, tmp_key) "
+                    "VALUES (%s,%s,'audio','ready','audio/mpeg',%s,'audio/mpeg',%s,1000,%s,%s)",
+                    (asset, campaign, len(payload), len(payload), key, new_tmp_key()),
+                )
+                assets[account].append(asset)
+                keys[asset] = key
+            conn.execute("UPDATE campaign.media_usage SET bytes_reserved = %s, asset_count = 2 WHERE campaign_id = %s",
+                         (reserved_bytes, campaign))
+
+    db = Database(dsn, PoolSettings(async_max=0))
+    request.addfinalizer(db.close)
+    runtime = assets_api.MediaRuntime(objects, PostgresAssetStore(PostgresJobQueue(db)))
+    origin, secret = "https://testserver", "local-signed-gm-cue-library-test-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    # Local accounts and TestClient share limiter keys with other PostgreSQL tests.
+    for limiter, maximum, window in (
+        ("account_limiter", config.AUTH_RATE_LIMIT_PER_ACCOUNT, config.AUTH_RATE_LIMIT_WINDOW_S),
+        ("source_limiter", config.AUTH_RATE_LIMIT_PER_SOURCE, config.AUTH_RATE_LIMIT_WINDOW_S),
+        ("workbench_write_limiter", config.WORKBENCH_WRITE_RATE_LIMIT_PER_ACCOUNT,
+         config.WORKBENCH_WRITE_RATE_LIMIT_WINDOW_S),
+    ):
+        monkeypatch.setattr(ratelimit, limiter, ratelimit.SlidingWindowLimiter(maximum, window))
+    monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.delitem(app.dependency_overrides, require_session, raising=False)
+    for dependency, replacement in {
+        get_timeline_database: lambda: db,
+        appmod._media: lambda: runtime,
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+        appmod._job_driver: lambda: None,
+    }.items():
+        monkeypatch.setitem(app.dependency_overrides, dependency, replacement)
+
+    def data(campaign: str, **fields: Any) -> dict[str, Any]:
+        return {"schema_version": 1, "campaign_id": campaign, **fields}
+
+    def same_response(foreign: httpx.Response, absent: httpx.Response) -> None:
+        assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+        assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+        assert foreign.headers["cache-control"] == "no-store"
+
+    def same_refusal(foreign: httpx.Response, absent: httpx.Response) -> None:
+        assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+        same_response(foreign, absent)
+
+    def durable_state() -> dict[str, list[tuple[str]]]:
+        with connect(dsn) as conn:
+            return {
+                table: conn.execute(f"SELECT to_jsonb(r)::text AS payload FROM {table} r ORDER BY payload").fetchall()
+                for table in (
+                    "campaign.audio_cues", "campaign.assets", "campaign.media_usage", "campaign.authz_state",
+                    "chat.timeline_entries", "audit.events", "app.jobs",
+                )
+            }
+
+    with closing(TestClient(app, base_url=origin)) as client:
+        def send(
+            account: int, method: str, campaign: str, suffix: str = "", body: dict[str, Any] | None = None,
+        ) -> httpx.Response:
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return client.request(method, f"/campaigns/{campaign}/cues" + suffix, json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        created, cursors = {}, {}
+        page = {"search": "", "sort": "name", "archived": False, "limit": 1}
+        for account, campaign in campaigns.items():
+            assert send(account, "GET", campaign, "/capability").status_code == 204
+            created[account] = []
+            for index, asset in enumerate(assets[account]):
+                added = send(account, "POST", campaign, body=data(
+                    campaign, command_id=f"cmd-signed-cue-{account:04d}-{index:04d}", asset_id=asset,
+                    title=f"Private cue {account}-{index}", kind="one_shot",
+                ))
+                assert added.status_code == 201, added.text
+                created[account].append(added.json()["cue_id"])
+            first = send(account, "POST", campaign, "/list", data(campaign, **page)).json()
+            cursors[account] = first["next_cursor"]
+            assert cursors[account] == created[account][0]
+            second = send(account, "POST", campaign, "/list", data(campaign, **page, cursor=cursors[account])).json()
+            assert [cue["cue_id"] for cue in second["items"]] == [created[account][1]]
+            attached = send(account, "POST", campaign, f"/{created[account][0]}/attach",
+                            {"schema_version": 1, "conversation_id": threads[account]})
+            assert attached.status_code == 200 and attached.json()["cue_id"] == created[account][0]
+
+        before = durable_state()
+        before_objects = {key: objects.stat_object(key) for key in keys.values()}
+        assert len(before_objects) == 4 and all(before_objects.values())
+        assert len(before["campaign.audio_cues"]) == 4 and len(before["chat.timeline_entries"]) == 2
+        for caller, target in ((owner, other), (other, owner)):
+            own, foreign = campaigns[caller], campaigns[target]
+            own_cue, rival_cue = created[caller][0], created[target][0]
+            attach = {"schema_version": 1, "conversation_id": threads[caller]}
+            rename = {"schema_version": 1, "title": "Changed title"}
+            remove = {"schema_version": 1, "password": passwords[caller]}
+            conflict = send(caller, "POST", own, f"/{own_cue}/delete", remove)
+            assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "conflict"
+            same_refusal(send(caller, "GET", foreign, "/capability"),
+                         send(caller, "GET", absent_campaign, "/capability"))
+            rival_page = {**page, "cursor": cursors[target]}
+            same_refusal(send(caller, "POST", foreign, "/list", data(foreign, **rival_page)),
+                         send(caller, "POST", absent_campaign, "/list", data(absent_campaign, **rival_page)))
+            unknown_cursor = send(caller, "POST", own, "/list", data(own, **page, cursor=absent_cue))
+            assert unknown_cursor.status_code == 200 and unknown_cursor.json()["items"] == []
+            same_response(send(caller, "POST", own, "/list", data(own, **page, cursor=cursors[target])), unknown_cursor)
+
+            new_cue = {
+                "command_id": "cmd-signed-cue-unknown", "title": "Candidate", "kind": "one_shot",
+                "asset_id": assets[target][0],
+            }
+            same_refusal(send(caller, "POST", foreign, body=data(foreign, **new_cue)),
+                         send(caller, "POST", absent_campaign, body=data(absent_campaign, **new_cue)))
+            same_refusal(send(caller, "POST", own, body=data(own, **new_cue)),
+                         send(caller, "POST", own, body=data(own, **{**new_cue, "asset_id": absent_asset})))
+            for method, suffix, body in (
+                ("GET", "", None), ("PATCH", "", rename), ("POST", "/attach", attach),
+                ("POST", "/archive", None), ("POST", "/restore", None), ("POST", "/delete", remove),
+            ):
+                same_refusal(send(caller, method, foreign, f"/{rival_cue}{suffix}", body),
+                             send(caller, method, absent_campaign, f"/{rival_cue}{suffix}", body))
+                same_refusal(send(caller, method, own, f"/{rival_cue}{suffix}", body),
+                             send(caller, method, own, f"/{absent_cue}{suffix}", body))
+            same_refusal(send(caller, "POST", own, f"/{own_cue}/attach",
+                              {**attach, "conversation_id": threads[target]}),
+                         send(caller, "POST", own, f"/{own_cue}/attach",
+                              {**attach, "conversation_id": absent_thread}))
+            wrong = {**remove, "password": "wrong password for every test owner"}
+            missing = send(caller, "POST", absent_campaign, f"/{rival_cue}/delete", wrong)
+            assert missing.status_code == 403 and missing.json()["detail"]["code"] == "reauth_failed"
+            same_response(send(caller, "POST", foreign, f"/{rival_cue}/delete", wrong), missing)
+            same_response(send(caller, "POST", own, f"/{own_cue}/delete", wrong), missing)
+
+        assert durable_state() == before
+        assert {key: objects.stat_object(key) for key in keys.values()} == before_objects
+        chooser = f"/{created[owner][0]}"
+        renamed = send(owner, "PATCH", CAMPAIGN, chooser, {"schema_version": 1, "title": "Evening cue"})
+        assert renamed.status_code == 200 and renamed.json()["title"] == "Evening cue"
+        assert send(owner, "POST", CAMPAIGN, chooser + "/archive").json()["archived"] is True
+        assert send(owner, "POST", CAMPAIGN, chooser + "/restore").json()["archived"] is False
+        assert send(owner, "POST", CAMPAIGN, chooser + "/archive").json()["archived"] is True
+        removed = send(owner, "POST", CAMPAIGN, chooser + "/delete",
+                       {"schema_version": 1, "password": passwords[owner]})
+        assert (removed.status_code, removed.content) == (204, b"")
+        assert send(owner, "GET", CAMPAIGN, chooser).status_code == 404
+        assert send(other, "GET", other_campaign, f"/{created[other][0]}").json()["title"] == f"Private cue {other}-0"
+        after = durable_state()
+        assert len(after["campaign.audio_cues"]) == 3
+        assert after["chat.timeline_entries"] == before["chat.timeline_entries"]
+        assert len(after["audit.events"]) == len(before["audit.events"]) + 1
+        assert len(after["app.jobs"]) == len(before["app.jobs"]) + 1
+        with connect(dsn) as conn:
+            deleted = conn.execute("SELECT id FROM campaign.assets WHERE state = 'deleted'").fetchall()
+            assert deleted == [(assets[owner][0],)]
+            audited = conn.execute("SELECT actor_ref, object_ref FROM audit.events WHERE action = 'asset.deleted'")
+            assert audited.fetchall() == [(str(owner), assets[owner][0])]
+            queued = conn.execute("SELECT dedupe_key FROM app.jobs WHERE kind = 'asset.delete'")
+            assert queued.fetchall() == [(assets[owner][0],)]
