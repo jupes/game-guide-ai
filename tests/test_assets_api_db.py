@@ -815,3 +815,188 @@ def test_signed_gm_cue_library_hides_foreign_cues_assets_threads_and_cursors(
             assert audited.fetchall() == [(str(owner), assets[owner][0])]
             queued = conn.execute("SELECT dedupe_key FROM app.jobs WHERE kind = 'asset.delete'")
             assert queued.fetchall() == [(assets[owner][0],)]
+
+
+def test_signed_asset_writes_hide_foreign_campaigns_assets_and_attachment_targets(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    """T-2 across media reservation, upload, read, attach, discard and delete."""
+    from datetime import timedelta
+
+    import httpx
+
+    import config
+    from service import campaign_identity as ident
+    from service import ratelimit
+    from service.auth_store import PostgresAuthStore
+    from service.conversation_store import new_conversation_id
+    from service.media_objects import ASSETS_PREFIX, TMP_PREFIX
+    from service.session import encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    rival_campaign = ident.new_id(ident.CAMPAIGN)
+    absent_campaign = ident.new_id(ident.CAMPAIGN)
+    absent_asset, absent_thread = ident.new_id(ident.ASSET), new_conversation_id()
+    with connect(dsn) as conn:
+        other = int(conn.execute(
+            "INSERT INTO auth.users (email, password_hash, role) VALUES ('peer@example.com', 'x', 'dm') RETURNING id",
+        ).fetchone()[0])
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = %s", (owner,))
+        conn.execute("INSERT INTO campaign.campaigns (id, owner_id, name) VALUES (%s, %s, 'Aubade')",
+                     (rival_campaign, other))
+        campaigns = {owner: CAMPAIGN, other: rival_campaign}
+        threads = {account: new_conversation_id() for account in campaigns}
+        for account, campaign in campaigns.items():
+            conn.execute("INSERT INTO chat.conversations (conversation_id, user_id, campaign_id, started_mode) "
+                         "VALUES (%s, %s, %s, 'gm')", (threads[account], account, campaign))
+
+    objects = InMemoryObjectStore()
+    db = Database(dsn, PoolSettings(async_max=0))
+    request.addfinalizer(db.close)
+    runtime = assets_api.MediaRuntime(objects, PostgresAssetStore(PostgresJobQueue(db)))
+    origin, secret = "https://testserver", "local-signed-asset-write-test-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.setattr(ratelimit, "workbench_write_limiter", ratelimit.SlidingWindowLimiter(
+        config.WORKBENCH_WRITE_RATE_LIMIT_PER_ACCOUNT, config.WORKBENCH_WRITE_RATE_LIMIT_WINDOW_S,
+    ))
+    monkeypatch.setitem(appmod._state, "media_settings", MediaSettings(enabled=True, store="memory"))
+    monkeypatch.delitem(app.dependency_overrides, require_session, raising=False)
+    for dependency, replacement in {
+        get_timeline_database: lambda: db,
+        appmod._media: lambda: runtime,
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+        appmod._job_driver: lambda: None,
+    }.items():
+        monkeypatch.setitem(app.dependency_overrides, dependency, replacement)
+
+    payloads = {}
+    for account in campaigns:
+        image = io.BytesIO()
+        Image.new("RGB", (64, 48), (account, 47, 91)).save(image, "PNG")
+        payloads[account] = image.getvalue()
+
+    def reservation(account: int, campaign: str, name: str) -> dict[str, Any]:
+        return {
+            "schema_version": 1, "campaign_id": campaign, "command_id": f"cmd-signed-asset-{account:04d}-{name}",
+            "kind": "image", "media_type": "image/png", "size_bytes": len(payloads[account]),
+            "alt": f"Private image {account}-{name}",
+        }
+
+    def durable_rows() -> dict[str, list[tuple[str]]]:
+        with connect(dsn) as conn:
+            return {
+                table: conn.execute(f"SELECT to_jsonb(r)::text AS payload FROM {table} r ORDER BY payload").fetchall()
+                for table in (
+                    "campaign.assets", "campaign.asset_attachment_intents", "campaign.media_usage",
+                    "chat.timeline_entries", "campaign.authz_state", "audit.events", "app.jobs",
+                )
+            }
+
+    def local_objects() -> dict[str, bytes]:
+        cutoff = datetime.now(UTC) + timedelta(days=1)
+        return {
+            key: b"".join(objects.get_stream(key))
+            for prefix in (ASSETS_PREFIX, TMP_PREFIX)
+            for key in objects.list_objects(prefix, older_than=cutoff, limit=100).keys
+        }
+
+    def same_response(foreign: httpx.Response, absent: httpx.Response, status: int = 404) -> None:
+        assert absent.status_code == status
+        if status == 404:
+            assert absent.json() == {"detail": dict(NOT_FOUND_DETAIL)}
+        else:
+            assert absent.content == b""
+        assert (foreign.status_code, foreign.content) == (status, absent.content)
+        assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+        assert foreign.headers["cache-control"] == "no-store" and "content-range" not in foreign.headers
+
+    with closing(TestClient(app, base_url=origin)) as client:
+        def send(
+            account: int, method: str, campaign: str, suffix: str = "", body: dict[str, Any] | None = None,
+            *, payload: bytes | None = None, extra_headers: dict[str, str] | None = None,
+        ) -> httpx.Response:
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return client.request(
+                method, f"/campaigns/{campaign}/assets{suffix}", json=body, content=payload,
+                headers={"Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin} | (extra_headers or {}),
+            )
+
+        pending, ready = {}, {}
+        png = {"Content-Type": "image/png"}
+        head = {"Range": "bytes=0-7"}
+        for account, campaign in campaigns.items():
+            assert send(account, "GET", campaign, "/upload-capability").status_code == 204
+            for path, records, name in (("", pending, "pending"), ("/attachment-intents", ready, "ready")):
+                reserved = send(account, "POST", campaign, path, reservation(account, campaign, name))
+                assert reserved.status_code == 201 and reserved.json()["state"] == "uploading"
+                records[account] = reserved.json()["asset_id"]
+            asset = ready[account]
+            uploaded = send(account, "PUT", campaign, f"/{asset}/bytes", payload=payloads[account], extra_headers=png)
+            assert uploaded.status_code == 200 and uploaded.json()["state"] == "ready"
+            downloaded = send(account, "GET", campaign, f"/{asset}", extra_headers=head)
+            assert downloaded.status_code == 206 and downloaded.content == payloads[account][:8]
+            thumb = send(account, "GET", campaign, f"/{asset}?rendition=thumb")
+            assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/webp"
+
+        before, original_objects = durable_rows(), local_objects()
+        assert len(before["campaign.assets"]) == len(original_objects) == 4
+        assert len(before["campaign.asset_attachment_intents"]) == 2
+        for caller, target in ((owner, other), (other, owner)):
+            own, foreign = campaigns[caller], campaigns[target]
+            same_response(send(caller, "GET", foreign, "/upload-capability"),
+                          send(caller, "GET", absent_campaign, "/upload-capability"))
+            for path, name in (("", "pending"), ("/attachment-intents", "ready")):
+                body = reservation(target, foreign, name)
+                # The known command and body/path mismatch both stay behind path ownership.
+                same_response(send(caller, "POST", foreign, path, body),
+                              send(caller, "POST", absent_campaign, path, body))
+                same_response(send(caller, "POST", foreign, path, body),
+                              send(caller, "POST", absent_campaign, path, {**body, "campaign_id": absent_campaign}))
+
+            attach = {"schema_version": 1, "conversation_id": threads[caller], "use": "map"}
+            for method, asset, suffix, body, headers, payload in (
+                ("GET", ready[target], "/status", None, None, None),
+                ("GET", ready[target], "", None, head, None),
+                ("GET", ready[target], "?rendition=thumb", None, None, None),
+                ("PUT", pending[target], "/bytes", None, png, payloads[target]),
+                ("POST", ready[target], "/attach", attach, None, None),
+                ("DELETE", ready[target], "", None, None, None),
+                ("DELETE", ready[target], "/attachment-intent", None, None, None),
+            ):
+                options = {"extra_headers": headers, "payload": payload}
+                same_response(send(caller, method, foreign, f"/{asset}{suffix}", body, **options),
+                              send(caller, method, absent_campaign, f"/{asset}{suffix}", body, **options))
+                nested_status = 204 if suffix == "/attachment-intent" else 404
+                same_response(send(caller, method, own, f"/{asset}{suffix}", body, **options),
+                              send(caller, method, own, f"/{absent_asset}{suffix}", body, **options), nested_status)
+            own_attachment = f"/{ready[caller]}/attach"
+            same_response(send(caller, "POST", own, own_attachment, {**attach, "conversation_id": threads[target]}),
+                          send(caller, "POST", own, own_attachment, {**attach, "conversation_id": absent_thread}))
+
+        assert durable_rows() == before and local_objects() == original_objects
+
+        attached = send(owner, "POST", CAMPAIGN, f"/{ready[owner]}/attach", {
+            "schema_version": 1, "conversation_id": threads[owner], "use": "map",
+        })
+        assert attached.status_code == 200 and attached.json()["asset_id"] == ready[owner]
+        claimed = durable_rows()
+        assert len(claimed["campaign.asset_attachment_intents"]) == 1
+        assert len(claimed["chat.timeline_entries"]) == 1
+        discard = send(owner, "DELETE", CAMPAIGN, f"/{ready[owner]}/attachment-intent")
+        assert (discard.status_code, discard.content) == (204, b"")
+        assert durable_rows() == claimed and local_objects() == original_objects
+
+        disposable = send(owner, "POST", CAMPAIGN, "/attachment-intents", reservation(owner, CAMPAIGN, "discard"))
+        assert disposable.status_code == 201
+        asset = disposable.json()["asset_id"]
+        assert send(owner, "DELETE", CAMPAIGN, f"/{asset}/attachment-intent").status_code == 204
+        assert send(owner, "DELETE", CAMPAIGN, f"/{pending[owner]}").status_code == 204
+        assert send(other, "GET", rival_campaign, f"/{ready[other]}/status").json()["state"] == "ready"
+        assert send(other, "GET", rival_campaign, f"/{pending[other]}/status").json()["state"] == "uploading"
+        with connect(dsn) as conn:
+            deleted = conn.execute("SELECT id FROM campaign.assets WHERE state = 'deleted' ORDER BY id").fetchall()
+            assert deleted == sorted([(asset,), (pending[owner],)])
+            audit = conn.execute("SELECT actor_ref, object_ref FROM audit.events WHERE action = 'asset.deleted'")
+            assert sorted(audit.fetchall()) == sorted([(str(owner), asset), (str(owner), pending[owner])])
+            queued = conn.execute("SELECT dedupe_key FROM app.jobs WHERE kind = 'asset.delete'").fetchall()
+            assert sorted(queued) == deleted
