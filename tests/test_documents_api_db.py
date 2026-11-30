@@ -1164,3 +1164,157 @@ def test_every_signed_player_copy_keeps_unselected_fields_out_of_the_artifact(
         disclosed = _write(world, campaign, session.id, document, TableTarget(), mask=("qualifier",))
         check("table", {"kind": "table", "disclosure_id": disclosed.disclosure.id}, table_qualifier)
         leak_capture.assert_clean(visible=visible, must_see=visible)
+
+
+def test_signed_document_history_and_lifecycle_keep_foreign_and_missing_targets_indistinguishable(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 and SEC-40 on mounted routes with existing drafts and snapshots."""
+    from service import document_lifecycle_api, documents_api, ratelimit
+    from service.document_wire import encode_history_cursor
+    from service.hashing import hash_password
+    from service.workbench_api import REAUTH_FAILED_DETAIL
+
+    other = _stranger(dsn, owner)
+    owners = (owner, other)
+    passwords = {account: f"fixture-password-for-{account}" for account in owners}
+    with connect(dsn) as conn:
+        for account in owners:
+            conn.execute("UPDATE auth.users SET role = 'dm', password_hash = %s WHERE id = %s",
+                         (hash_password(passwords[account]), account))
+    for limiter, maximum in (
+        ("account_limiter", config.AUTH_RATE_LIMIT_PER_ACCOUNT),
+        ("source_limiter", config.AUTH_RATE_LIMIT_PER_SOURCE),
+    ):
+        fresh = ratelimit.SlidingWindowLimiter(maximum, config.AUTH_RATE_LIMIT_WINDOW_S)
+        monkeypatch.setattr(ratelimit, limiter, fresh)
+
+    secret, origin = "signed-document-lifecycle-local-only", "https://testserver"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    campaigns = {owner: CAMPAIGN, other: THEIRS}
+    earlier = {account: f"Private sealed voice {account}" for account in owners}
+    current = {account: f"Private current voice {account}" for account in owners}
+    absent_document = ident.new_id(ident.DOCUMENT)
+    absent_campaign = ident.new_id(ident.CAMPAIGN)
+    schema = {"schema_version": 1}
+    wrong = "incorrect-fixture-password"
+
+    def state() -> tuple[Any, ...]:
+        with connect(dsn) as conn:
+            return (
+                conn.execute("SELECT to_jsonb(d)::text FROM campaign.documents d ORDER BY d.id").fetchall(),
+                conn.execute(
+                    "SELECT to_jsonb(v)::text FROM campaign.document_versions v ORDER BY v.document_id, v.number",
+                ).fetchall(),
+                conn.execute(
+                    "SELECT to_jsonb(a)::text FROM campaign.authz_state a ORDER BY a.campaign_id",
+                ).fetchall(),
+                conn.execute("SELECT to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall(),
+            )
+
+    def root(campaign_id: str, document_id: str) -> str:
+        return f"/campaigns/{campaign_id}/documents/{document_id}"
+
+    def compare(denied: httpx.Response, absent: httpx.Response, *, confirmed: bool = True) -> None:
+        expected = (404, NOT_FOUND_DETAIL) if confirmed else (403, REAUTH_FAILED_DETAIL)
+        assert (absent.status_code, absent.json()) == (expected[0], {"detail": dict(expected[1])})
+        assert (denied.status_code, denied.content) == (absent.status_code, absent.content)
+        assert sorted(denied.headers.multi_items()) == sorted(absent.headers.multi_items())
+        assert denied.headers["Cache-Control"] == "no-store"
+        for value in (*earlier.values(), *current.values(), *passwords.values(), wrong):
+            assert value not in denied.text
+
+    with closing(_database(dsn)) as db, closing(TestClient(appmod.app, base_url=origin)) as client:
+        for dependency, substitute in {
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+            appmod.get_timeline_database: lambda: db,
+            documents_api.get_clock: lambda: NOW,
+            document_lifecycle_api.get_clock: lambda: NOW,
+        }.items():
+            monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+        def send(
+            account: int, method: str, path: str, body: dict[str, Any] | None = None,
+            params: dict[str, Any] | None = None,
+        ) -> httpx.Response:
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return client.request(method, path, json=body, params=params, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        documents: dict[int, str] = {}
+        for account in owners:
+            campaign_id = campaigns[account]
+            created = send(account, "POST", f"/campaigns/{campaign_id}/documents", {
+                **schema, "command_id": _command(), "campaign_id": campaign_id, "type": "npc",
+                "type_version": 1, "data": {"name": "Mira", "voice": earlier[account]},
+            })
+            assert created.status_code == 201
+            row = Document.model_validate_json(created.content)
+            documents[account] = row.document_id
+            path = root(campaign_id, row.document_id)
+            sealed = send(account, "POST", path + "/seal", schema)
+            assert sealed.status_code == 200
+            written = send(account, "PATCH", path, {
+                **schema, "type": "npc", "type_version": 1, "base_write_revision": sealed.json()["write_revision"],
+                "fields": {"voice": current[account]},
+            })
+            assert written.status_code == 200
+
+        paths = {account: root(campaigns[account], documents[account]) for account in owners}
+        assert send(other, "POST", paths[other] + "/archive", schema).status_code == 204
+        receipts: dict[int, tuple[bytes, ...]] = {}
+        for account, path in paths.items():
+            draft = send(account, "GET", path)
+            snapshot = send(account, "GET", path + "/versions/1")
+            versions = send(account, "GET", path + "/versions")
+            assert draft.status_code == snapshot.status_code == versions.status_code == 200
+            assert draft.json()["data"]["voice"] == current[account]
+            assert snapshot.json()["data"]["voice"] == earlier[account]
+            assert versions.json()["items"]
+            receipts[account] = (draft.content, snapshot.content, versions.content)
+        before = state()
+        assert before[-1], "the archive wrote a real audit row"
+        destructive = {"type": "npc", "type_version": 1, "base_write_revision": 1, "fields": {"voice": "Changed"}}
+
+        for caller, target in zip(owners, reversed(owners), strict=True):
+            candidate_paths = (
+                ((campaigns[target], documents[target]), (absent_campaign, documents[target])),
+                ((campaigns[caller], documents[target]), (campaigns[caller], absent_document)),
+            )
+            confirmed = {**schema, "password": passwords[caller]}
+            for (foreign_campaign, foreign_document), (missing_campaign, missing_document) in candidate_paths:
+                denied_path = root(foreign_campaign, foreign_document)
+                missing_path = root(missing_campaign, missing_document)
+                for method, suffix, body in (
+                    ("GET", "", None), ("GET", "/versions", None), ("GET", "/versions/1", None),
+                    ("PATCH", "", {**schema, **destructive}),
+                    ("POST", "/restore", {**schema, "version_number": 1}), ("POST", "/seal", schema),
+                    ("POST", "/archive", schema), ("POST", "/unarchive", schema), ("POST", "/delete", confirmed),
+                ):
+                    compare(send(caller, method, denied_path + suffix, body),
+                            send(caller, method, missing_path + suffix, body))
+                # A history cursor contains its document ID. Compare equally valid cursors for the two paths.
+                compare(
+                    send(caller, "GET", denied_path + "/versions", params={
+                        "limit": 1, "cursor": encode_history_cursor(foreign_document, 2),
+                    }),
+                    send(caller, "GET", missing_path + "/versions", params={
+                        "limit": 1, "cursor": encode_history_cursor(missing_document, 2),
+                    }),
+                )
+
+            wrong_confirmation = {**schema, "password": wrong}
+            missing_delete = root(campaigns[caller], absent_document) + "/delete"
+            missing_wrong = send(caller, "POST", missing_delete, wrong_confirmation)
+            for path in (paths[caller], paths[target]):
+                compare(send(caller, "POST", path + "/delete", wrong_confirmation), missing_wrong, confirmed=False)
+
+        active = send(owner, "POST", paths[owner] + "/delete", {**schema, "password": passwords[owner]})
+        assert active.status_code == 409
+        assert active.json()["detail"]["code"] == "document_not_archived"
+        for account, path in paths.items():
+            observed = tuple(send(account, "GET", path + suffix).content for suffix in ("", "/versions/1", "/versions"))
+            assert observed == receipts[account]
+        assert state() == before
