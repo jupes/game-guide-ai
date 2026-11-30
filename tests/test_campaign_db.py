@@ -4946,10 +4946,9 @@ def test_signed_table_controls_keep_foreign_campaign_sessions_and_screens_indist
     with connect(dsn) as conn:
         conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = ANY(%s)", (list(owners),))
 
-    ident = campaign_identity
-    absent_campaign = ident.new_id(ident.CAMPAIGN)
-    absent_session = ident.new_id(ident.TABLE_SESSION)
-    absent_screen = ident.new_id(ident.TABLE_CREDENTIAL)
+    absent_campaign = campaign_identity.new_id(campaign_identity.CAMPAIGN)
+    absent_session = campaign_identity.new_id(campaign_identity.TABLE_SESSION)
+    absent_screen = campaign_identity.new_id(campaign_identity.TABLE_CREDENTIAL)
     schema = {"schema_version": 1}
     origin, secret = "https://testserver", "local-signed-table-controls-test-only"
     monkeypatch.setattr(config, "SESSION_SECRET", secret)
@@ -5022,9 +5021,10 @@ def test_signed_table_controls_keep_foreign_campaign_sessions_and_screens_indist
         missing_path = path(absent_campaign)
         for caller, target in zip(owners, reversed(owners), strict=True):
             foreign_path, own_path = path(campaigns[target]), path(campaigns[caller])
+            alternative_path = path(alternatives[caller])
             compare(send(caller, "GET", foreign_path), send(caller, "GET", missing_path))
             start = {**schema, "action": "start", "command_id": _command()}
-            blocked = send(caller, "POST", path(alternatives[caller]), start)
+            blocked = send(caller, "POST", alternative_path, start)
             assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "live_elsewhere"
             compare(send(caller, "POST", foreign_path, start), send(caller, "POST", missing_path, start))
             for action in ("end", "rotate"):
@@ -5032,10 +5032,14 @@ def test_signed_table_controls_keep_foreign_campaign_sessions_and_screens_indist
                 compare(send(caller, "POST", foreign_path, command), send(caller, "POST", missing_path, command))
                 compare(send(caller, "POST", own_path, command),
                         send(caller, "POST", own_path, {**command, "session_id": absent_session}))
+                compare(send(caller, "POST", alternative_path, {**command, "session_id": session_ids[caller]}),
+                        send(caller, "POST", alternative_path, {**command, "session_id": absent_session}))
             screen = f"/screens/{screens[target]}"
             compare(send(caller, "DELETE", foreign_path + screen), send(caller, "DELETE", missing_path + screen))
             compare(send(caller, "DELETE", own_path + screen),
                     send(caller, "DELETE", f"{own_path}/screens/{absent_screen}"))
+            compare(send(caller, "DELETE", f"{alternative_path}/screens/{screens[caller]}"),
+                    send(caller, "DELETE", f"{alternative_path}/screens/{absent_screen}"))
 
         assert state() == before
         for account, campaign in campaigns.items():
