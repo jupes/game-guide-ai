@@ -43,6 +43,22 @@ const RENAME_FAILED = "Couldn't rename the conversation."
 const CHOOSE_CAMPAIGN = 'Choose a campaign'
 const SWITCH_CAMPAIGN = 'Switch campaign'
 
+interface DeletableConversation {
+  id: string
+  title: string
+}
+
+type RequestConversationDeletion = (row: DeletableConversation, opener: HTMLButtonElement) => void
+
+function DeleteConversationButton({ row, onDelete }: {
+  row: DeletableConversation
+  onDelete?: RequestConversationDeletion
+}): React.JSX.Element | null {
+  if (!onDelete) return null
+  return <IconButton icon="delete" ariaLabel={`Delete ${row.title}`} aria-haspopup="dialog" size="small"
+    className="left-nav__conversation-action" onClick={event => onDelete(row, event.currentTarget)} />
+}
+
 export interface LeftNavProps {
   /** Called AFTER a navigation action: a mode chip, a conversation button,
    * New conversation. Never for the rename button, the rename input, or
@@ -55,9 +71,10 @@ export interface LeftNavProps {
   /** Called when a Campaign Library row opened the panel, just before `onNavigate`: the shell hands focus to the panel as the drawer closes. */
   onOpenLibrary?: () => void
   onDeleteCampaign?: (opener: HTMLButtonElement) => void
+  onDeleteConversation?: RequestConversationDeletion
 }
 
-export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign }: LeftNavProps): React.JSX.Element {
+export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign, onDeleteConversation }: LeftNavProps): React.JSX.Element {
   const { mode, conversationId, setConversationId, openTavern } = useAppNav()
   const switchChannel = useChannelSwitch()
   const { user } = useCurrentUser()
@@ -89,6 +106,7 @@ export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign 
         className={conversationId === row.id ? 'left-nav__conversation left-nav__conversation--selected' : 'left-nav__conversation'}>
         {row.title}
       </button>
+      <DeleteConversationButton row={row} onDelete={onDeleteConversation} />
     </div>
   )
 
@@ -132,7 +150,7 @@ export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign 
           }}>{CHOOSE_CAMPAIGN}</Button>
         </div>
       )}
-      {campaignGm ? <CampaignConversations onNavigate={onNavigate} /> : (
+      {campaignGm ? <CampaignConversations onNavigate={onNavigate} onDeleteConversation={onDeleteConversation} /> : (
       /* Conversation list */
       <div className="left-nav__conversations">
         <div className="left-nav__conversations-header">
@@ -187,11 +205,12 @@ export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign 
                 icon="edit"
                 ariaLabel={`Rename ${conv.title}`}
                 size="small"
-                className="left-nav__conversation-rename"
+                className="left-nav__conversation-action"
                 onClick={() => {
                   setRenameState({ id: conv.id, title: conv.title })
                 }}
               />
+              {!isRenaming && <DeleteConversationButton row={conv} onDelete={onDeleteConversation} />}
             </div>
           )
         })}
@@ -247,7 +266,7 @@ interface RenameDraft {
 /** The GM channel's list while a campaign is chosen, loading, failed or gone
  * (section 7.7, critic 5). Retry, Load more, rename and Continue without a
  * campaign never call `onNavigate`; choosing a thread and New conversation do. */
-function CampaignConversations({ onNavigate }: Pick<LeftNavProps, 'onNavigate'>): React.JSX.Element {
+function CampaignConversations({ onNavigate, onDeleteConversation }: Pick<LeftNavProps, 'onNavigate' | 'onDeleteConversation'>): React.JSX.Element {
   const { conversationId, setConversationId, openTavern } = useAppNav()
   const { flushBeforeLeaving } = useCanvasActions()
   const { selection, retrySelection, clearCampaign } = useCampaign()
@@ -363,9 +382,10 @@ function CampaignConversations({ onNavigate }: Pick<LeftNavProps, 'onNavigate'>)
                 icon="edit"
                 ariaLabel={`Rename ${row.title}`}
                 size="small"
-                className="left-nav__conversation-rename"
+                className="left-nav__conversation-action"
                 onClick={() => setRename({ id: row.id, title: row.title, busy: false, error: null })}
               />
+              <DeleteConversationButton row={row} onDelete={onDeleteConversation} />
             </div>
           )))}
 

@@ -99,7 +99,7 @@
   outline-offset: 1px;
 }
 
-.left-nav__conversation-rename {
+.left-nav__conversation-action {
   flex-shrink: 0;
   color: var(--md-sys-color-on-surface-variant);
 }

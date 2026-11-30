@@ -65,11 +65,14 @@ import { useShellLayout, useShortLandscape, type ShellLayout } from './breakpoin
 import { canvasShown, CanvasProvider, useCanvasActions, useCanvasState, useWorkbenchActive } from './canvasContext'
 import { CampaignLibraryPanel } from './CampaignLibraryPanel'
 import { useCampaign } from './campaignContext'
+import { useConversationIndex } from './conversationIndex'
+import { CurrentUserContext } from './currentUser'
+import { LibraryDialog } from './LibraryDialog'
 import { PasswordDeleteDialog } from './LibraryDialogs'
 import { ChatPane } from './ChatPane'
 import { wrapTab } from './focusTrap'
 import { ImageViewerContext, ImageViewerSupersededContext } from './imageViewerContext'
-import { LeftNav } from './LeftNav'
+import { LeftNav, type LeftNavProps } from './LeftNav'
 import { LIBRARY_PANEL_ID, PARTICIPANTS_PANEL_ID, LibraryPanelProvider, useLibraryPanel } from './libraryPanel'
 import { LossGuardHost } from './LossGuardDialog'
 import { ModelCatalogProvider } from './ModelCatalogContext'
@@ -106,6 +109,12 @@ const SETTINGS_HOME = { narrow: 'drawer', medium: 'header', wide: 'header' } as 
 >
 
 type Column = 'chat' | 'canvas'
+type ConversationDeletion = {
+  id: string
+  title: string
+  opener: HTMLButtonElement
+  isCurrent(): boolean
+}
 
 export function WorkspaceShell(): React.JSX.Element {
   // agent-forge-harness-bta: the one ModelPicker (AppHeader's or the drawer's)
@@ -147,6 +156,14 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
   const [deletion, setDeletion] = React.useState<{ key: string; name: string; opener: HTMLButtonElement } | null>(null)
   const deleteOpen = deletion !== null && workbench && deletion.key === campaign.scope?.key
   if (deletion !== null && !deleteOpen) setDeletion(null)
+  const currentUser = React.useContext(CurrentUserContext)
+  const index = useConversationIndex()
+  const [conversationDeletion, setConversationDeletion] = React.useState<ConversationDeletion | null>(null)
+  const canDeleteConversations = currentUser?.authStatus === 'authenticated'
+  const conversationDeleteOpen = canDeleteConversations && conversationDeletion !== null &&
+    conversationDeletion.isCurrent === index.isCurrent
+  if (conversationDeletion !== null && !conversationDeleteOpen) setConversationDeletion(null)
+  const [chatInFlight, setChatInFlight] = React.useState(false)
   const reveals = useReveals()
   const { doc, view, guardDialog } = useCanvasState()
   const { setView, titleRef, chatRegionRef, setDrawerOpener } = useCanvasActions()
@@ -172,7 +189,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
     if (imageViewer) setView('chat')
   }, [imageViewer, setView])
   const otherModal = guardDialog !== null || sheetOpen || composerDialogOpen || participantsDialogOpen ||
-    exportDialogOpen || deleteOpen
+    exportDialogOpen || deleteOpen || conversationDeleteOpen
   const modal = otherModal || imageViewer !== null
   const chatVisible = !(single && shown && view === 'canvas')
   const canvasVisible = shown && (!single || view === 'canvas')
@@ -200,6 +217,18 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
       else deletion.opener.focus()
     })
   }, [deletion, isCurrentScope])
+  const restoreConversationFocus = React.useCallback(() => {
+    if (!conversationDeletion) return
+    window.requestAnimationFrame(() => {
+      if (!conversationDeletion.isCurrent() || document.activeElement !== document.body) return
+      const nav = navHostRef.current
+      const toggle = railButtonRef.current ?? menuButtonRef.current
+      if (toggle && !nav?.hasAttribute('data-open')) toggle.focus()
+      else if (conversationDeletion.opener.isConnected) conversationDeletion.opener.focus()
+      else (nav?.querySelector<HTMLElement>('.workspace-shell__drawer-close, .left-nav__conversations-header button') ??
+        mainRef.current)?.focus()
+    })
+  }, [conversationDeletion, mainRef])
   const lastFocusedRef = React.useRef<Element | null>(null)
   const focusColumnRef = React.useRef<Column | null>(null)
   const refocusRef = React.useRef<Element | null>(null)
@@ -325,7 +354,13 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
 
   // One element at one tree position in every state, so ChatPane never re-renders
   // for the canvas and never remounts across a layout change (LAYOUT-6, C-13).
-  const chat = React.useMemo(() => <ChatPane onComposerDialogChange={setComposerDialogOpen} />, [])
+  const chat = React.useMemo(() => <ChatPane onComposerDialogChange={setComposerDialogOpen}
+    onChatInFlightChange={setChatInFlight} />, [])
+  const requestConversationDeletion: LeftNavProps['onDeleteConversation'] = canDeleteConversations
+    ? (row, opener) => {
+      if (index.isCurrent()) setConversationDeletion({ ...row, opener, isCurrent: index.isCurrent })
+    }
+    : undefined
 
   const workspace = (
     <div className="workspace-shell" data-layout={layout} data-nav={presentation}
@@ -420,6 +455,7 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
           <LeftNav
             onNavigate={hasDrawer ? closeDrawer : undefined}
             onOpenLibrary={hasDrawer ? handOffToLibrary : undefined}
+            onDeleteConversation={requestConversationDeletion}
             onDeleteCampaign={opener => {
               const { scope, selection } = campaign
               if (!scope || selection.kind !== 'selected') return
@@ -481,6 +517,19 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
           return { kind: result.kind }
         }}
         returnFocus={restoreDeleteFocus} onCancel={() => setDeletion(null)} onDone={() => setDeletion(null)} />}
+      {conversationDeleteOpen && <ConversationDeletionDialog
+        title={conversationDeletion.title}
+        chatInFlight={chatInFlight}
+        remove={async () => {
+          if (!conversationDeletion.isCurrent()) return false
+          const deleted = await campaign.deleteOwnedConversation(conversationDeletion.id)
+          if (!deleted || !conversationDeletion.isCurrent()) return false
+          index.forget(conversationDeletion.id)
+          return true
+        }}
+        returnFocus={restoreConversationFocus}
+        close={() => setConversationDeletion(current => current === conversationDeletion ? null : current)}
+      />}
       <LossGuardHost />
     </div>
   )
@@ -489,6 +538,42 @@ function WorkspaceShellBody({ mainRef, railLibraryRef, railParticipantsRef }: Wo
       {workspace}
     </ImageViewerSupersededContext.Provider>
   </ImageViewerContext.Provider>
+}
+
+function ConversationDeletionDialog({ title, chatInFlight, remove, returnFocus, close }: {
+  title: string
+  chatInFlight: boolean
+  remove(): Promise<boolean>
+  returnFocus(): void
+  close(): void
+}): React.JSX.Element {
+  const [state, setState] = React.useState<'ready' | 'deleting' | 'failed'>('ready')
+  const pending = React.useRef(false)
+
+  return <LibraryDialog heading="Delete conversation"
+    body={`Delete “${title}” and its messages and attachments? This can’t be undone.`}
+    confirmLabel={state === 'deleting' ? 'Deleting…' : state === 'failed' ? 'Retry' : 'Delete conversation'}
+    cancelLabel="Cancel"
+    busy={state === 'deleting'}
+    confirmDisabled={chatInFlight}
+    initialFocus="cancel"
+    destructive
+    showTableStop
+    error={state === 'failed' ? 'Couldn’t confirm deletion. You can retry.' : null}
+    returnFocus={returnFocus}
+    onCancel={close}
+    onConfirm={() => {
+      if (pending.current) return
+      pending.current = true
+      setState('deleting')
+      void remove().then(deleted => {
+        pending.current = false
+        if (deleted) close()
+        else setState('failed')
+      })
+    }}>
+    {chatInFlight && <p className="library-dialog__body" role="status">Wait for the current reply before deleting.</p>}
+  </LibraryDialog>
 }
 
 /** Which column of the Workbench holds `element`, or null for neither. */

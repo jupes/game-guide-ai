@@ -80,6 +80,7 @@ export class ThreadStore {
   private readonly listeners = new Set<() => void>()
   private readonly cueListeners = new Set<CueListener>()
   private readonly creating = new Map<string, Promise<string | null>>()
+  private readonly forgotten = new Set<string>()
   /** Made by a send and not opened yet: the next send of its scope reuses it. */
   private fresh: { readonly key: string; readonly id: string } | null = null
   private readonly host: ThreadHost
@@ -119,6 +120,7 @@ export class ThreadStore {
   reset(): void {
     this.lists = new Map()
     this.creating.clear()
+    this.forgotten.clear()
     this.fresh = null
     for (const listener of [...this.listeners]) listener()
   }
@@ -126,6 +128,16 @@ export class ThreadStore {
   /** The nav opened `id`: a fresh thread is fresh no longer. */
   opened(id: string | null): void {
     if (this.fresh?.id === id) this.fresh = null
+  }
+
+  forget(id: string): void {
+    this.forgotten.add(id)
+    this.opened(id)
+    for (const [key, list] of this.lists) {
+      if (list.rows.some(row => row.id === id)) {
+        this.put(key, { ...list, rows: list.rows.filter(row => row.id !== id) })
+      }
+    }
   }
 
   load(scope: CampaignScope): void {
@@ -155,7 +167,7 @@ export class ThreadStore {
         this.put(key, { ...now, reading: null, failed: which })
         return
       }
-      const page = result.items.map(toRow)
+      const page = result.items.map(toRow).filter(row => !this.forgotten.has(row.id))
       this.host.claim(key, page.map((row) => row.id))
       const shown = new Set(now.rows.map((row) => row.id))
       const listed = new Set(page.map((row) => row.id))

@@ -314,6 +314,18 @@ export async function getConversation(
   return conversation.kind === 'ok' ? { kind: 'ok', conversation: conversation.value } : { kind: 'failed' }
 }
 
+/** A 204 acknowledges the whole deletion, including an absent conversation. */
+export async function deleteConversation(
+  id: string, fetchImpl: typeof fetch = fetch,
+): Promise<'deleted' | 'unauthorized' | 'failed'> {
+  if (!isOpaqueId(id)) return 'failed'
+  const response = await send(fetchImpl, `/conversations/${id}`, {
+    method: 'DELETE', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+  })
+  if (response?.status === UNAUTHORIZED) return 'unauthorized'
+  return response?.status === 204 ? 'deleted' : 'failed'
+}
+
 export type ThreadPageResult =
   | { readonly kind: 'ok'; readonly items: readonly Conversation[]; readonly nextCursor: string | null }
   | { readonly kind: 'failed' }

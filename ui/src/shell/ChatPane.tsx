@@ -153,6 +153,7 @@ export interface ChatPaneProps {
   uploadAttachment?: UploadAttachmentFn
   getAttachments?: GetAttachmentsFn
   onComposerDialogChange?: (open: boolean) => void
+  onChatInFlightChange?: (inFlight: boolean) => void
 }
 
 /** Which side of the GM boundary a pane is on: the GM channel reads the typed
@@ -164,7 +165,7 @@ export function ChatPane(props: ChatPaneProps): React.JSX.Element {
   return <ChatPaneScoped key={account ?? 'guest'} {...props} account={account} />
 }
 
-function ChatPaneScoped({ account, ...props }: ChatPaneProps & { account: string | undefined }): React.JSX.Element {
+function ChatPaneScoped({ account, onChatInFlightChange, ...props }: ChatPaneProps & { account: string | undefined }): React.JSX.Element {
   // 1kg.3.4: the GM channel and the others read history from different
   // sources, so crossing between them remounts the pane. Turns one source
   // already holds are then never drawn again beside the other's copy of them,
@@ -183,7 +184,10 @@ function ChatPaneScoped({ account, ...props }: ChatPaneProps & { account: string
   const [held, setHeld] = React.useState<ChatMode | null>(null)
   const paneMode = held !== null && (held === 'gm') !== (mode === 'gm') ? held : mode
   const side: Side = paneMode === 'gm' ? 'gm' : 'chat'
-  const holdWhilePending = React.useCallback((pending: boolean) => setHeld(pending ? paneMode : null), [paneMode])
+  const holdWhilePending = React.useCallback((pending: boolean) => {
+    setHeld(pending ? paneMode : null)
+    onChatInFlightChange?.(pending)
+  }, [paneMode, onChatInFlightChange])
   // 1kg.2.5 PR-2 (review pr212 H-2): on the GM side with a campaign in any
   // state, the pane belongs to that campaign's scope alone. A switch, a clear
   // or a pick remounts it, so nothing of the scope it left -- a failed first
