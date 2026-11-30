@@ -609,9 +609,11 @@ def test_signed_group_routes_keep_foreign_campaigns_groups_and_seats_indistingui
 
         for caller, other in zip(owners, reversed(owners), strict=True):
             compare(caller, "GET", bases[other], absent_base)
-            compare(caller, "POST", bases[other], absent_base, {
-                **action, "name": group_names[other], "command_id": _key(),
-            })
+            duplicate = {**action, "name": group_names[other], "command_id": _key()}
+            conflict = send(other, "POST", bases[other], duplicate)
+            assert conflict.status_code == 409
+            assert conflict.json()["detail"]["code"] == "group_name_taken"
+            compare(caller, "POST", bases[other], absent_base, duplicate)
             for method, suffix, body in (
                 ("PATCH", "", {**action, "name": "Unexpected rename"}),
                 ("POST", "/remove", action),
