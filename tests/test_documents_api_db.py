@@ -1324,3 +1324,120 @@ def test_signed_document_history_and_lifecycle_keep_foreign_and_missing_targets_
             observed = tuple(send(account, "GET", path + suffix).content for suffix in ("", "/versions/1", "/versions"))
             assert observed == receipts[account]
         assert state() == before
+
+
+def test_signed_document_library_search_and_create_stay_inside_the_campaign(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 across mounted document collection searches, continuation and Create."""
+    from service import documents_api, ratelimit
+    from service.document_wire import encode_library_cursor
+
+    other = _stranger(dsn, owner)
+    campaigns = {owner: CAMPAIGN, other: THEIRS}
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = ANY(%s)", (list(campaigns),))
+
+    origin, secret = "https://testserver", "local-signed-document-library-test-only"
+    absent_campaign = ident.new_id(ident.CAMPAIGN)
+    absent_cursor = encode_library_cursor(ident.new_id(ident.DOCUMENT))
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.setattr(ratelimit, "workbench_write_limiter", ratelimit.SlidingWindowLimiter(
+        config.WORKBENCH_WRITE_RATE_LIMIT_PER_ACCOUNT, config.WORKBENCH_WRITE_RATE_LIMIT_WINDOW_S,
+    ))
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+
+    def state() -> dict[str, list[tuple[str]]]:
+        with connect(dsn) as conn:
+            return {
+                table: conn.execute(f"SELECT to_jsonb(r)::text AS payload FROM {table} r ORDER BY payload").fetchall()
+                for table in (
+                    "campaign.documents", "campaign.document_versions", "campaign.authz_state",
+                    "audit.events", "app.jobs",
+                )
+            }
+
+    def same_response(foreign: httpx.Response, absent: httpx.Response) -> None:
+        assert (foreign.status_code, foreign.content) == (absent.status_code, absent.content)
+        assert sorted(foreign.headers.multi_items()) == sorted(absent.headers.multi_items())
+        assert foreign.headers["cache-control"] == "no-store"
+
+    def query(campaign: str, **fields: Any) -> dict[str, Any]:
+        return {
+            "schema_version": 1, "campaign_id": campaign, "category": "npcs", "archived": False,
+            "sort": "name", "search": "Sentinel", "limit": 1,
+        } | fields
+
+    with closing(_database(dsn)) as db, closing(TestClient(appmod.app, base_url=origin)) as client:
+        for dependency, substitute in {
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+            appmod.get_timeline_database: lambda: db,
+            documents_api.get_clock: lambda: NOW,
+        }.items():
+            monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+        def send(account: int, campaign: str, route: str, body: dict[str, Any]) -> httpx.Response:
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return client.post(f"/campaigns/{campaign}/{route}", json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        created, creates, cursors = {}, {}, {}
+        for account, campaign in campaigns.items():
+            created[account] = []
+            for index in range(2):
+                body = {
+                    "schema_version": 1, "campaign_id": campaign, "type": "npc", "type_version": 1,
+                    "command_id": f"cmd-library-create-{index:04d}",
+                    "data": {"name": f"Sentinel {account}-{index}", "voice": f"Private voice {account}"},
+                }
+                result = send(account, campaign, "documents", body)
+                assert result.status_code == 201
+                made = Document.model_validate_json(result.content)
+                assert made.campaign_id == campaign and made.data == body["data"]
+                created[account].append(result.json())
+                creates[account] = body
+
+            first = send(account, campaign, "library", query(campaign))
+            assert first.status_code == 200
+            first_page = first.json()
+            assert [item["document_id"] for item in first_page["items"]] == [created[account][0]["document_id"]]
+            cursors[account] = first_page["next_cursor"]
+            assert cursors[account] == encode_library_cursor(created[account][0]["document_id"])
+            continuation = send(account, campaign, "library", query(campaign, cursor=cursors[account]))
+            assert continuation.status_code == 200
+            assert [item["title"] for item in continuation.json()["items"]] == [f"Sentinel {account}-1"]
+            last_cursor = continuation.json()["next_cursor"]
+            assert last_cursor == encode_library_cursor(created[account][1]["document_id"])
+            tail = send(account, campaign, "library", query(campaign, cursor=last_cursor))
+            assert tail.status_code == 200 and tail.json()["items"] == [] and tail.json()["next_cursor"] is None
+
+        before = state()
+        assert len(before["campaign.documents"]) == len(before["campaign.document_versions"]) == 4
+        monkeypatch.setattr(config, "WORKBENCH_DOCUMENT_BYTES_PER_ACCOUNT_MAX", 0)
+        for caller, target in ((owner, other), (other, owner)):
+            own, foreign = campaigns[caller], campaigns[target]
+            search = {"search": f"Sentinel {target}", "cursor": cursors[target]}
+            nonexistent = send(caller, absent_campaign, "library", query(absent_campaign, **search))
+            assert (nonexistent.status_code, nonexistent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            same_response(send(caller, foreign, "library", query(foreign, **search)), nonexistent)
+            out_of_scope = send(caller, own, "library", query(own, cursor=absent_cursor))
+            assert out_of_scope.status_code == 422 and out_of_scope.json()["detail"]["field"] == "cursor"
+            same_response(send(caller, own, "library", query(own, cursor=cursors[target])), out_of_scope)
+            matching_peer = send(caller, own, "library", query(own, search=f"Sentinel {target}"))
+            no_match = send(caller, own, "library", query(own, search="An uncatalogued sentinel"))
+            assert no_match.status_code == 200 and no_match.json()["items"] == []
+            same_response(matching_peer, no_match)
+
+            known = creates[target]
+            absent_create = send(caller, absent_campaign, "documents", {**known, "campaign_id": absent_campaign})
+            assert (absent_create.status_code, absent_create.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            same_response(send(caller, foreign, "documents", known), absent_create)
+            replay = send(caller, own, "documents", creates[caller])
+            assert replay.status_code == 201 and replay.json() == created[caller][1]
+            new = send(caller, own, "documents", {
+                **creates[caller], "command_id": "cmd-library-create-quota", "data": {"name": "Fresh document"},
+            })
+            assert new.status_code == 409 and new.json()["detail"]["code"] == "account_limit_reached"
+
+        assert state() == before
