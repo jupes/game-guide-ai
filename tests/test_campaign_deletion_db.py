@@ -344,3 +344,149 @@ def test_selective_restore_detects_a_personal_chat_linked_and_deleted_after_the_
         restored_messages = PostgresMessageStore(recovery_dsn)
         with pytest.raises(ConversationUnavailable):
             restored_messages.claim_conversation(retired, w.owner)
+
+
+def test_signed_campaign_index_and_lifecycle_hide_foreign_campaigns_and_deletion_receipts(
+    work, dsn: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 against mounted routes, live tables and the owner-scoped deletion receipt."""
+    from contextlib import closing
+    from typing import Any
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import config
+    import service.app as appmod
+    from service import campaigns_api, ratelimit
+    from service.auth_store import PostgresAuthStore
+    from service.hashing import hash_password
+    from service.session import SessionData, encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL, REAUTH_FAILED_DETAIL
+    from service.workbench_contracts import Campaign, CampaignPage
+
+    world = work.w
+    owners = (world.owner, world.other_owner)
+    passwords = {owner: f"campaign-test-password-{owner}" for owner in owners}
+    titles = {owner: f"Private campaign title {owner}" for owner in owners}
+    separate = {owner: f"Private second campaign {owner}" for owner in owners}
+    with connect(dsn) as conn:
+        for owner in owners:
+            conn.execute("UPDATE auth.users SET role = 'dm', password_hash = %s WHERE id = %s",
+                         (hash_password(passwords[owner]), owner))
+    for limiter, maximum in (
+        ("account_limiter", config.AUTH_RATE_LIMIT_PER_ACCOUNT),
+        ("source_limiter", config.AUTH_RATE_LIMIT_PER_SOURCE),
+    ):
+        fresh = ratelimit.SlidingWindowLimiter(maximum, config.AUTH_RATE_LIMIT_WINDOW_S)
+        monkeypatch.setattr(ratelimit, limiter, fresh)
+
+    now = datetime.now(UTC)
+    origin, secret = "https://testserver", "local-signed-campaign-lifecycle-test-only"
+    absent_path = f"/campaigns/{campaign_identity.new_id(campaign_identity.CAMPAIGN)}"
+    schema = {"schema_version": 1}
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    for dependency, substitute in {
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=world.db),
+        appmod.get_timeline_database: lambda: world.db,
+        appmod.get_table_sessions: lambda: work.lifecycle,
+        appmod._job_queue: lambda: work.jobs,
+        campaigns_api.get_clock: lambda: now,
+    }.items():
+        monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+    def state() -> tuple[Any, ...]:
+        with connect(dsn) as conn:
+            return (
+                conn.execute("SELECT to_jsonb(c)::text FROM campaign.campaigns c ORDER BY c.id").fetchall(),
+                conn.execute("SELECT to_jsonb(s)::text FROM campaign.table_sessions s ORDER BY s.id").fetchall(),
+                conn.execute(
+                    "SELECT to_jsonb(a)::text FROM campaign.authz_state a ORDER BY a.campaign_id",
+                ).fetchall(),
+                conn.execute("SELECT to_jsonb(j)::text FROM app.jobs j ORDER BY j.id").fetchall(),
+                conn.execute("SELECT to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall(),
+            )
+
+    with closing(TestClient(appmod.app, base_url=origin)) as client:
+        def send(
+            owner: int, method: str, path: str, body: dict[str, Any] | None = None,
+            params: dict[str, Any] | None = None,
+        ) -> httpx.Response:
+            signed = encode_session(SessionData(owner, "dm"), secret)
+            return client.request(method, path, json=body, params=params, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        def compare(denied: httpx.Response, absent: httpx.Response, *, confirmed: bool = True) -> None:
+            status, detail = (404, NOT_FOUND_DETAIL) if confirmed else (403, REAUTH_FAILED_DETAIL)
+            assert (absent.status_code, absent.json()) == (status, {"detail": dict(detail)})
+            assert (denied.status_code, denied.content) == (absent.status_code, absent.content)
+            assert sorted(denied.headers.multi_items()) == sorted(absent.headers.multi_items())
+            assert denied.headers["Cache-Control"] == "no-store"
+
+        campaigns: dict[int, str] = {}
+        second: dict[int, str] = {}
+        receipts: dict[int, bytes] = {}
+        cursors: dict[int, str] = {}
+        for owner in owners:
+            for name, index in ((titles[owner], campaigns), (separate[owner], second)):
+                created = send(owner, "POST", "/campaigns", {**schema, "name": name})
+                assert created.status_code == 201
+                campaign = Campaign.model_validate_json(created.content)
+                assert campaign.name == name
+                index[owner] = campaign.campaign_id
+            work.lifecycle.start(owner, campaigns[owner], command_id=_command(), now=now)
+            first = send(owner, "GET", "/campaigns", params={"limit": 1})
+            assert first.status_code == 200
+            page = CampaignPage.model_validate_json(first.content)
+            assert page.next_cursor
+            cursors[owner] = page.next_cursor
+            following = send(owner, "GET", "/campaigns", params={"limit": 1, "cursor": page.next_cursor})
+            assert following.status_code == 200
+            last = CampaignPage.model_validate_json(following.content)
+            assert last.next_cursor is None
+            assert {item.name for item in (*page.items, *last.items)} == {titles[owner], separate[owner]}
+            own = send(owner, "GET", f"/campaigns/{campaigns[owner]}")
+            assert own.status_code == 200 and own.json()["name"] == titles[owner]
+            receipts[owner] = own.content
+        before = state()
+        assert before[1] and before[3] and before[4], "the starting tables wrote real sessions, jobs and audit"
+
+        for caller, target in zip(owners, reversed(owners), strict=True):
+            continued = send(caller, "GET", "/campaigns", params={"cursor": cursors[target]})
+            assert continued.status_code == 200
+            page = CampaignPage.model_validate_json(continued.content)
+            assert {item.campaign_id for item in page.items} <= {campaigns[caller], second[caller]}
+            foreign = f"/campaigns/{campaigns[target]}"
+            for method, suffix, body in (
+                ("GET", "", None), ("PATCH", "", {**schema, "name": "Unexpected rename"}),
+                ("PATCH", "", {**schema, "archived": True}), ("PATCH", "", {**schema, "archived": False}),
+                ("POST", "/conclude", schema), ("POST", "/reopen", schema),
+                ("POST", "/delete", {**schema, "password": passwords[caller]}),
+            ):
+                compare(send(caller, method, foreign + suffix, body), send(caller, method, absent_path + suffix, body))
+            wrong = {**schema, "password": "incorrect-fixture-password"}
+            compare(send(caller, "POST", foreign + "/delete", wrong),
+                    send(caller, "POST", absent_path + "/delete", wrong), confirmed=False)
+
+        assert state() == before
+        retiring = f"/campaigns/{second[world.owner]}/delete"
+        owner_body = {**schema, "password": passwords[world.owner]}
+        other_body = {**schema, "password": passwords[world.other_owner]}
+        other_missing = send(world.other_owner, "POST", absent_path + "/delete", other_body)
+        compare(send(world.other_owner, "POST", retiring, other_body), other_missing)
+        erased = send(world.owner, "POST", retiring, owner_body)
+        assert (erased.status_code, erased.content, erased.headers["Cache-Control"]) == (204, b"", "no-store")
+        after_delete = state()
+        replayed = send(world.owner, "POST", retiring, owner_body)
+        assert (replayed.status_code, replayed.content, replayed.headers) == (204, b"", erased.headers)
+        compare(send(world.other_owner, "POST", retiring, other_body), other_missing)
+        assert state() == after_delete
+        for owner, campaign in campaigns.items():
+            assert send(owner, "GET", f"/campaigns/{campaign}").content == receipts[owner]
+
+    with connect(dsn) as conn:
+        assert conn.execute(
+            "SELECT actor_ref, object_ref FROM audit.events WHERE action = 'campaign.deleted'",
+        ).fetchall() == [(str(world.owner), second[world.owner])]
