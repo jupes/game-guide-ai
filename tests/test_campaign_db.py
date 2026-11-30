@@ -4920,3 +4920,123 @@ def test_a_strangers_start_never_asks_for_another_gms_campaign_lock(dsn: str, ow
     assert isinstance(owners[0], BackendUnavailable), owners
     assert _scalar(dsn, "SELECT count(*) FROM campaign.table_sessions") == 0
     assert _scalar(dsn, "SELECT count(*) FROM app.jobs") == 0
+
+
+@needs_db
+def test_signed_table_controls_keep_foreign_campaign_sessions_and_screens_indistinguishable(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 on the mounted GM controls for two live PostgreSQL tables."""
+    from contextlib import closing
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import config
+    import service.app as appmod
+    from service import table_session_api
+    from service.auth_store import PostgresAuthStore
+    from service.session import SessionData, encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+    from service.workbench_contracts import TableSessionAnswer
+
+    other = _a_stranger(dsn)
+    owners = (owner, other)
+    now = datetime.now(UTC)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = ANY(%s)", (list(owners),))
+
+    ident = campaign_identity
+    absent_campaign = ident.new_id(ident.CAMPAIGN)
+    absent_session = ident.new_id(ident.TABLE_SESSION)
+    absent_screen = ident.new_id(ident.TABLE_CREDENTIAL)
+    schema = {"schema_version": 1}
+    origin, secret = "https://testserver", "local-signed-table-controls-test-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+
+    def path(campaign: str) -> str:
+        return f"/campaigns/{campaign}/table-session"
+
+    def state() -> tuple[Any, ...]:
+        with connect(dsn) as conn:
+            return (
+                conn.execute("SELECT to_jsonb(s)::text FROM campaign.table_sessions s ORDER BY s.id").fetchall(),
+                conn.execute("SELECT to_jsonb(c)::text FROM campaign.table_credentials c ORDER BY c.id").fetchall(),
+                conn.execute("SELECT to_jsonb(a)::text FROM campaign.authz_state a ORDER BY a.campaign_id").fetchall(),
+                conn.execute("SELECT to_jsonb(j)::text FROM app.jobs j ORDER BY j.id").fetchall(),
+                conn.execute("SELECT to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall(),
+            )
+
+    with closing(_database(dsn)) as db, closing(TestClient(appmod.app, base_url=origin)) as client:
+        runtime: dict[str, Any] = {}
+        service_runtime._build_stores(db, appmod.app.state, runtime)
+        lifecycle = runtime["table_sessions"]
+        for dependency, substitute in {
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+            appmod.get_table_sessions: lambda: lifecycle,
+            table_session_api.get_clock: lambda: now,
+        }.items():
+            monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+        campaigns_store = PostgresCampaignStore()
+        with db.transaction() as unit:
+            campaigns = {owner: CAMPAIGN, other: campaigns_store.create(unit, owner_id=other, name="Harbour").id}
+            alternatives = {
+                account: campaigns_store.create(unit, owner_id=account, name="Other table").id for account in owners
+            }
+
+        def send(account: int, method: str, address: str, body: dict[str, Any] | None = None) -> httpx.Response:
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return client.request(method, address, json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        def compare(denied: httpx.Response, absent: httpx.Response) -> None:
+            assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            assert (denied.status_code, denied.content) == (absent.status_code, absent.content)
+            assert sorted(denied.headers.multi_items()) == sorted(absent.headers.multi_items())
+            assert denied.headers["Cache-Control"] == "no-store"
+
+        session_ids: dict[int, str] = {}
+        screens: dict[int, str] = {}
+        receipts: dict[int, bytes] = {}
+        for account, campaign in campaigns.items():
+            address = path(campaign)
+            started = send(account, "POST", address, {**schema, "action": "start", "command_id": _command()})
+            assert started.status_code == 200
+            session = TableSessionAnswer.model_validate_json(started.content).session
+            assert session is not None and session.state == "live"
+            session_ids[account] = session.session_id
+            screen = lifecycle.mint_screen(account, campaign, now=now)
+            screens[account] = screen.grant.id
+            status = send(account, "GET", address)
+            assert status.status_code == 200
+            live = TableSessionAnswer.model_validate_json(status.content).session
+            assert live is not None and live.session_id == session.session_id
+            assert [item.screen_id for item in live.screens] == [screens[account]]
+            assert screen.secret not in status.text
+            receipts[account] = status.content
+        before = state()
+        assert before[3] and before[4], "Start and mint produced real jobs and audit rows"
+
+        missing_path = path(absent_campaign)
+        for caller, target in zip(owners, reversed(owners), strict=True):
+            foreign_path, own_path = path(campaigns[target]), path(campaigns[caller])
+            compare(send(caller, "GET", foreign_path), send(caller, "GET", missing_path))
+            start = {**schema, "action": "start", "command_id": _command()}
+            blocked = send(caller, "POST", path(alternatives[caller]), start)
+            assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "live_elsewhere"
+            compare(send(caller, "POST", foreign_path, start), send(caller, "POST", missing_path, start))
+            for action in ("end", "rotate"):
+                command = {**schema, "action": action, "command_id": _command(), "session_id": session_ids[target]}
+                compare(send(caller, "POST", foreign_path, command), send(caller, "POST", missing_path, command))
+                compare(send(caller, "POST", own_path, command),
+                        send(caller, "POST", own_path, {**command, "session_id": absent_session}))
+            screen = f"/screens/{screens[target]}"
+            compare(send(caller, "DELETE", foreign_path + screen), send(caller, "DELETE", missing_path + screen))
+            compare(send(caller, "DELETE", own_path + screen),
+                    send(caller, "DELETE", f"{own_path}/screens/{absent_screen}"))
+
+        assert state() == before
+        for account, campaign in campaigns.items():
+            assert send(account, "GET", path(campaign)).content == receipts[account]
