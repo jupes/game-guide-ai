@@ -542,3 +542,106 @@ def test_the_ledger_row_in_postgresql_carries_ids_only(dsn: str) -> None:
     assert set(detail.keys()) == {"participant_id", "document_id"}
     assert reason_code is None
     assert "Zx9Canary" not in str(detail)
+
+
+@needs_db
+def test_signed_character_sheet_links_hide_foreign_sheets_and_seats(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    """T-2 across the mounted character-sheet Read, Link and Unlink routes."""
+    from contextlib import closing
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    import config
+    import service.app as appmod
+    from service import campaign_identity, document_lifecycle_api
+    from service.auth_store import PostgresAuthStore
+    from service.session import SessionData, encode_session
+    from service.workbench_api import NOT_FOUND_DETAIL
+
+    world = _pg_world(dsn)
+    request.addfinalizer(world.db.close)
+    owners = (world.owner, world.stranger)
+    with connect(dsn) as conn:
+        conn.execute("UPDATE auth.users SET role = 'dm' WHERE id = ANY(%s)", (list(owners),))
+    campaigns = {owner: _campaign(world, owner) for owner in owners}
+    sheets = {owner: _document(world, campaigns[owner], "character-sheet") for owner in owners}
+    spare = {owner: _document(world, campaigns[owner], "character-sheet") for owner in owners}
+    seats = {owner: _seat(world, campaigns[owner], f"Private seat alias {owner}") for owner in owners}
+    missing_campaign = campaign_identity.new_id(campaign_identity.CAMPAIGN)
+    now = datetime.now(UTC)
+    with world.db.transaction() as unit:
+        for owner, campaign in campaigns.items():
+            world.stores.sessions.start(
+                unit, campaign, owner_id=owner, expires_at=now + timedelta(hours=11),
+                command_id=f"cmd-linked-table-{owner:012d}", now=now,
+            )
+
+    origin, secret = "https://testserver", "local-signed-character-sheet-test-only"
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+    for dependency, substitute in {
+        appmod.get_auth_store: lambda: PostgresAuthStore(db=world.db),
+        appmod.get_timeline_database: lambda: world.db,
+        document_lifecycle_api.get_clock: lambda: now,
+    }.items():
+        monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+
+    def base(campaign: str, sheet: str) -> str:
+        return f"/campaigns/{campaign}/documents/{sheet}"
+
+    def state() -> tuple[Any, ...]:
+        with connect(dsn) as conn:
+            return (
+                conn.execute("SELECT to_jsonb(d)::text FROM campaign.documents d ORDER BY d.id").fetchall(),
+                conn.execute("SELECT to_jsonb(s)::text FROM campaign.table_sessions s ORDER BY s.id").fetchall(),
+                conn.execute(
+                    "SELECT to_jsonb(a)::text FROM campaign.authz_state a ORDER BY a.campaign_id",
+                ).fetchall(),
+                conn.execute("SELECT to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall(),
+            )
+
+    with closing(TestClient(appmod.app, base_url=origin)) as client:
+        def send(owner: int, method: str, path: str) -> httpx.Response:
+            signed = encode_session(SessionData(owner, "dm"), secret)
+            return client.request(method, path, json={"schema_version": 1} if method == "POST" else None, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        def compare(denied: httpx.Response, absent: httpx.Response) -> None:
+            assert (absent.status_code, absent.json()) == (404, {"detail": dict(NOT_FOUND_DETAIL)})
+            assert (denied.status_code, denied.content) == (absent.status_code, absent.content)
+            assert sorted(denied.headers.multi_items()) == sorted(absent.headers.multi_items())
+            assert denied.headers["Cache-Control"] == "no-store"
+
+        receipts: dict[int, bytes] = {}
+        for owner, campaign in campaigns.items():
+            active = base(campaign, sheets[owner])
+            assert send(owner, "POST", f"{active}/link/{seats[owner]}").status_code == 204
+            found = send(owner, "GET", active + "/link")
+            assert found.status_code == 200
+            link = CharacterSheetLink.model_validate_json(found.content)
+            assert (link.document_id, link.participant_id, link.seat_active) == (sheets[owner], seats[owner], True)
+            receipts[owner] = found.content
+        before = state()
+        assert before[1] and before[-1], "the fixture has live tables and real link audits"
+
+        for caller, target in zip(owners, reversed(owners), strict=True):
+            link_taken = send(caller, "POST", f"{base(campaigns[caller], spare[caller])}/link/{seats[caller]}")
+            assert link_taken.status_code == 409 and link_taken.json()["detail"]["code"] == "link_taken"
+            for method, suffix in (
+                ("GET", "/link"), ("POST", "/unlink"), ("POST", f"/link/{seats[caller]}"),
+            ):
+                compare(send(caller, method, base(campaigns[target], sheets[target]) + suffix),
+                        send(caller, method, base(missing_campaign, sheets[target]) + suffix))
+                compare(send(caller, method, base(campaigns[caller], sheets[target]) + suffix),
+                        send(caller, method, base(campaigns[caller], MISSING_DOC) + suffix))
+            own = base(campaigns[caller], sheets[caller])
+            compare(send(caller, "POST", f"{own}/link/{seats[target]}"),
+                    send(caller, "POST", f"{own}/link/{MISSING_PARTICIPANT}"))
+
+        assert state() == before
+        for owner, campaign in campaigns.items():
+            assert send(owner, "GET", base(campaign, sheets[owner]) + "/link").content == receipts[owner]
