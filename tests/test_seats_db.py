@@ -721,3 +721,141 @@ def test_own_slot_is_true_for_a_confirmed_seat_alone(dsn: str, owner: int) -> No
     assert [row[2] for row in _principal(dsn, people["awaiting"])] == [False], "the table slot only"
     for name in ("invited", "removed", "elsewhere"):
         assert _principal(dsn, people[name]) == [], name
+
+
+def test_signed_gm_seat_management_hides_foreign_campaigns_and_participants(
+    dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-2 through mounted GM seat routes with signed owners and live PostgreSQL tables."""
+    from service import ratelimit
+    from service.hashing import hash_password
+    from service.workbench_api import NOT_FOUND_DETAIL, REAUTH_FAILED_DETAIL
+    from service.workbench_contracts import Seat, SeatPage
+
+    other = _account(dsn, "second-gm@example.com")
+    _campaign(dsn, other, OTHER_CAMPAIGN)
+    owners = (owner, other)
+    passwords = {account: f"fixture-seat-password-{account}" for account in owners}
+    aliases = {account: f"Private seat alias {account}" for account in owners}
+    campaigns = {owner: CAMPAIGN, other: OTHER_CAMPAIGN}
+    with connect(dsn) as conn:
+        for account in owners:
+            conn.execute("UPDATE auth.users SET role = 'dm', password_hash = %s WHERE id = %s",
+                         (hash_password(passwords[account]), account))
+    for limiter, maximum in (
+        ("account_limiter", config.AUTH_RATE_LIMIT_PER_ACCOUNT),
+        ("source_limiter", config.AUTH_RATE_LIMIT_PER_SOURCE),
+    ):
+        fresh = ratelimit.SlidingWindowLimiter(maximum, config.AUTH_RATE_LIMIT_WINDOW_S)
+        monkeypatch.setattr(ratelimit, limiter, fresh)
+
+    origin, secret = "https://testserver", "local-signed-seat-ownership-test"
+    absent_scope = f"/campaigns/{ident.new_id(ident.CAMPAIGN)}/participants"
+    absent_seat = ident.new_id(ident.PARTICIPANT)
+    paths = {account: f"/campaigns/{campaigns[account]}/participants" for account in owners}
+    schema = {"schema_version": 1}
+    monkeypatch.setattr(config, "SESSION_SECRET", secret)
+    monkeypatch.delitem(appmod.app.dependency_overrides, appmod.require_session, raising=False)
+
+    def state() -> tuple[Any, ...]:
+        with connect(dsn) as conn:
+            return (
+                conn.execute("SELECT to_jsonb(p)::text FROM campaign.participants p ORDER BY p.id").fetchall(),
+                conn.execute("SELECT to_jsonb(o)::text FROM campaign.seat_offers o ORDER BY o.id").fetchall(),
+                conn.execute("SELECT to_jsonb(s)::text FROM campaign.table_sessions s ORDER BY s.id").fetchall(),
+                conn.execute(
+                    "SELECT to_jsonb(a)::text FROM campaign.authz_state a ORDER BY a.campaign_id",
+                ).fetchall(),
+                conn.execute("SELECT to_jsonb(j)::text FROM app.jobs j ORDER BY j.id").fetchall(),
+                conn.execute("SELECT to_jsonb(e)::text FROM audit.events e ORDER BY e.id").fetchall(),
+            )
+
+    with closing(_database(dsn)) as db, closing(TestClient(appmod.app, base_url=origin)) as client:
+        for dependency, substitute in {
+            appmod.get_auth_store: lambda: PostgresAuthStore(db=db),
+            appmod.get_timeline_database: lambda: db,
+            appmod._job_queue: lambda: PostgresJobQueue(db),
+            campaigns_api.get_clock: lambda: NOW,
+        }.items():
+            monkeypatch.setitem(appmod.app.dependency_overrides, dependency, substitute)
+        sessions = PostgresTableSessionStore(slot_clear=no_slots)
+        with db.transaction() as unit:
+            for account, campaign in campaigns.items():
+                sessions.start(
+                    unit, campaign, owner_id=account, expires_at=NOW + timedelta(hours=12),
+                    command_id=f"cmd-seats-live-{account:012d}", now=NOW,
+                )
+
+        def send(account: int, method: str, path: str, body: dict[str, Any] | None = None) -> httpx.Response:
+            signed = encode_session(SessionData(account, "dm"), secret)
+            return client.request(method, path, json=body, headers={
+                "Cookie": f"{config.SESSION_COOKIE_NAME}={signed}", "Origin": origin,
+            })
+
+        def compare(denied: httpx.Response, absent: httpx.Response, *, confirmed: bool = True) -> None:
+            status, detail = (404, NOT_FOUND_DETAIL) if confirmed else (403, REAUTH_FAILED_DETAIL)
+            assert (absent.status_code, absent.json()) == (status, {"detail": dict(detail)})
+            assert (denied.status_code, denied.content) == (absent.status_code, absent.content)
+            assert sorted(denied.headers.multi_items()) == sorted(absent.headers.multi_items())
+            assert denied.headers["Cache-Control"] == "no-store"
+
+        seats: dict[int, str] = {}
+        receipts: dict[int, bytes] = {}
+        for account, path in paths.items():
+            result = send(account, "POST", path, {**schema, "alias": aliases[account]})
+            assert result.status_code == 201
+            seats[account] = Seat.model_validate_json(result.content).participant_id
+            listed = send(account, "GET", path)
+            assert listed.status_code == 200
+            [seat] = SeatPage.model_validate_json(listed.content).items
+            assert (seat.participant_id, seat.alias) == (seats[account], aliases[account])
+            receipts[account] = listed.content
+        before = state()
+        assert before[0] and before[2] and before[-1], "the fixture has real seats, live tables and audits"
+
+        for caller, target in zip(owners, reversed(owners), strict=True):
+            target_scope, caller_scope = paths[target], paths[caller]
+            compare(send(caller, "GET", target_scope), send(caller, "GET", absent_scope))
+            duplicate = {**schema, "alias": aliases[target]}
+            conflict = send(target, "POST", target_scope, duplicate)
+            assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "alias_taken"
+            compare(send(caller, "POST", target_scope, duplicate), send(caller, "POST", absent_scope, duplicate))
+            target_path = f"{target_scope}/{seats[target]}"
+            open_seat = send(target, "POST", target_path + "/confirm", schema)
+            assert open_seat.status_code == 409 and open_seat.json()["detail"]["code"] == "seat_not_accepted"
+
+            for method, suffix, body in (
+                ("PATCH", "", {**schema, "alias": "Unexpected rename"}),
+                ("POST", "/offer", {**schema, "email": "unmatched@example.com"}),
+                ("POST", "/confirm", schema),
+                ("POST", "/remove", {**schema, "password": passwords[caller]}),
+            ):
+                compare(send(caller, method, target_path + suffix, body),
+                        send(caller, method, f"{absent_scope}/{seats[target]}{suffix}", body))
+                compare(send(caller, method, f"{caller_scope}/{seats[target]}{suffix}", body),
+                        send(caller, method, f"{caller_scope}/{absent_seat}{suffix}", body))
+            wrong = {**schema, "password": "incorrect-fixture-password"}
+            rejected = send(caller, "POST", f"{caller_scope}/{absent_seat}/remove", wrong)
+            compare(send(caller, "POST", target_path + "/remove", wrong), rejected, confirmed=False)
+            compare(send(caller, "POST", f"{caller_scope}/{seats[caller]}/remove", wrong), rejected, confirmed=False)
+
+        assert state() == before
+        for account, path in paths.items():
+            assert send(account, "GET", path).content == receipts[account]
+
+        # A valid confirmation does allow the owner to remove their own seat.
+        removal_path = f"{paths[owner]}/{seats[owner]}/remove"
+        confirmed = {**schema, "password": passwords[owner]}
+        removed = send(owner, "POST", removal_path, confirmed)
+        assert (removed.status_code, removed.content, removed.headers["Cache-Control"]) == (204, b"", "no-store")
+        after_remove = state()
+        replay = send(owner, "POST", removal_path, confirmed)
+        assert (replay.status_code, replay.content, replay.headers) == (204, b"", removed.headers)
+        assert state() == after_remove
+        assert send(other, "GET", paths[other]).content == receipts[other]
+        with connect(dsn) as conn:
+            removed_seats = conn.execute("SELECT id FROM campaign.participants WHERE removed_at IS NOT NULL")
+            assert removed_seats.fetchall() == [(seats[owner],)]
+            removal_audit = conn.execute("SELECT actor_ref, object_ref FROM audit.events WHERE action = %s",
+                                         (AuditAction.PARTICIPANT_REMOVED.value,))
+            assert removal_audit.fetchall() == [(str(owner), seats[owner])]
