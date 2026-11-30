@@ -28,6 +28,7 @@ import pytest
 from service.security_headers import (
     CONTENT_SECURITY_POLICY,
     CROSS_ORIGIN_OPENER_POLICY,
+    CROSS_ORIGIN_RESOURCE_POLICY,
     PERMISSIONS_POLICY,
     REFERRER_POLICY,
     STRICT_TRANSPORT_SECURITY,
@@ -48,6 +49,7 @@ _NEW_HEADERS = {
     "X-Content-Type-Options": X_CONTENT_TYPE_OPTIONS,
     "Referrer-Policy": REFERRER_POLICY,
     "Cross-Origin-Opener-Policy": CROSS_ORIGIN_OPENER_POLICY,
+    "Cross-Origin-Resource-Policy": CROSS_ORIGIN_RESOURCE_POLICY,
     "Permissions-Policy": PERMISSIONS_POLICY,
     "Strict-Transport-Security": STRICT_TRANSPORT_SECURITY,
 }
@@ -158,13 +160,19 @@ def declarations_of(nginx_conf: str, header_name: str) -> list[HeaderDeclaration
 
 
 def header_value(nginx: str, declaration: HeaderDeclaration, key: str = "default") -> str | None:
-    """Resolve the server header's request-URI map, if it uses one."""
+    """Resolve a request-URI policy or an upstream-header fallback."""
     value = declaration.value
     if value is None or not value.startswith("$"):
         return value
-    maps = re.findall(rf"^map \$request_uri {re.escape(value)} \{{\n([^}}]+)\}}", nginx, re.MULTILINE)
+    maps = re.findall(rf"^map \$(\w+) {re.escape(value)} \{{\n([^}}]+)\}}", nginx, re.MULTILINE)
     assert len(maps) == 1
-    entries = re.findall(r'^\s*(\S+) "([^"]*)";\s*$', maps[0], re.MULTILINE)
+    source, body = maps[0]
+    entries = re.findall(r'^\s*(\S+) "([^"]*)";\s*$', body, re.MULTILINE)
+    if source == "upstream_http_cross_origin_resource_policy":
+        assert [selector for selector, _ in entries] == ["default", "~.+"]
+        assert dict(entries)["~.+"] == "", "an upstream CORP must suppress nginx's duplicate"
+        return dict(entries)["default"]
+    assert source == "request_uri"
     assert [selector for selector, _ in entries] == ["default", "~^/table([?]|$)"]
     return dict(entries)[key]
 
@@ -182,7 +190,7 @@ def test_nginx_matches_the_separate_table_page_policy(header: str, expected: str
     (declaration,) = declarations_of(nginx, header)
     assert declaration.always
     assert header_value(nginx, declaration, "~^/table([?]|$)") == expected
-    if header in {"Cache-Control", "Cross-Origin-Resource-Policy"}:
+    if header == "Cache-Control":
         assert header_value(nginx, declaration) == ""
 
 

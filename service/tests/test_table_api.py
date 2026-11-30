@@ -647,12 +647,12 @@ def test_every_table_answer_carries_no_store_and_corp_once_and_each_app_header_o
             assert answer.headers.get_list(header) == [value], (name, header)
 
 
-def test_a_gm_route_answer_carries_no_table_header(world: _World) -> None:
-    """The route class adds them, so they stay on table routes: CORP for the
-    non-table pages is undecided (`ifq`)."""
+def test_a_gm_route_uses_the_shared_resource_policy_and_its_own_referrer_policy(world: _World) -> None:
+    """The table's stricter referrer policy still applies only on table routes."""
     answer = TestClient(app).get("/campaigns")
     assert answer.status_code == 401
-    assert "cross-origin-resource-policy" not in answer.headers
+    assert answer.headers.get_list("cross-origin-resource-policy") == ["same-origin"]
+    assert answer.headers["referrer-policy"] == "strict-origin-when-cross-origin"
 
 
 # ── The grant reaches no GM or account route (SEC-44(4)) ─────────────────────
