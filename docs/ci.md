@@ -140,6 +140,23 @@ otherwise pin it to a single worker with
 `@pytest.mark.xdist_group(name="<reason>")` and a one-line reason for the pin.
 Never weaken or delete an assertion to make a test pass under parallel workers.
 
+### Reproducing local jsdom timeouts
+
+The jsdom coverage gate runs at the configured timeouts. When a timeout only
+appears under local CPU contention, compare the jsdom project with the same
+worker count in a constrained Linux environment. CPU affinity makes the
+constraint repeatable and leaves the other CPUs free. Choose an allowed CPU
+from `taskset -pc $$`, then run the jsdom project from `ui/`.
+
+```bash
+vitest_cpu=2
+taskset -c "$vitest_cpu" bunx vitest run --project=jsdom --maxWorkers=4
+```
+
+Record the CPU allocation, worker count, wall time, and any timed-out tests.
+Run the Storybook hang check separately so a jsdom timeout can be traced to
+the affected test. Keep the regular suite as the release gate.
+
 ## Browser release tracer and UI performance gate
 
 `ui-e2e` uses Playwright against the same production Nginx UI image used for
