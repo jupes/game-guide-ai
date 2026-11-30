@@ -1244,3 +1244,114 @@ def test_last_table_disconnect_lets_a_running_postgres_read_finish_cancelling(
 
     asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
     assert not any("error ignored in rollback" in record.getMessage() for record in caplog.records)
+
+
+@needs_db
+def test_admitted_streams_hide_additional_recipients_and_clear_a_disclosure_atomically(
+    dsn: str, request: pytest.FixtureRequest,
+) -> None:
+    """ED-15 and REVEAL-24 across PostgreSQL stream admission, projection and Stop."""
+    world = _pg_world(dsn, fill=True)
+    request.addfinalizer(world.db.close)
+    owners = [world.owner, world.other_owner]
+    first, second = world.players[:2]
+    campaigns = [_campaign(world, owner=owner) for owner in owners]
+    sessions = [_session(world, campaign, owner=owner).id for campaign, owner in zip(campaigns, owners, strict=True)]
+    seats = [(_seat(world, campaign, "confirmed", first), _seat(world, campaign, "confirmed", second))
+             for campaign in campaigns]
+    private_name = "Private harbour chart"
+    private_docs = [_document(world, campaign, name=private_name) for campaign in campaigns]
+    public_docs = [_document(world, campaign, name="Public harbour chart") for campaign in campaigns]
+    for campaign, session, document in zip(campaigns, sessions, public_docs, strict=True):
+        _write(world, campaign, session, document, TableTarget())
+
+    viewers = {
+        "single recipient": (0, first), "single peer": (0, second),
+        "multiple first": (1, first), "multiple second": (1, second),
+    }
+    recipients = ("single recipient", "multiple first", "multiple second")
+    transcripts: dict[str, list[bytes]] = {label: [] for label in viewers}
+
+    async def scenario() -> None:
+        async with AsyncExitStack() as cleanup:
+            readers, hubs = [], []
+            for _ in campaigns:
+                db = Database(dsn, PoolSettings(sync_max=0, async_max=2))
+                cleanup.push_async_callback(db.aclose)
+                reader = TableStreamReads(db)
+                fanout = TableFanout(reader, partial(listen_table_wakeups, dsn), poll_s=0.2, heartbeat_s=0.1)
+                hub = TableStreams(TableAdmission(db), fanout)
+                cleanup.push_async_callback(hub.close)
+                readers.append(reader)
+                hubs.append(hub)
+
+            streams, watches = {}, {}
+            for label, (index, account) in viewers.items():
+                hub = hubs[index]
+                lease = await hub.admission.open(campaigns[index], account_id=account, grant_id=None,
+                                                 now=datetime.now(UTC))
+                assert lease is not None
+                streams[label] = await cleanup.enter_async_context(aclosing(hub.bytes(lease)))
+                watches[label] = lease.watch
+
+            async def data_frame(label: str) -> bytes:
+                async with asyncio.timeout(6):
+                    while True:
+                        frame = await anext(streams[label])
+                        if not frame.startswith(b":"):
+                            transcripts[label].append(frame)
+                            return frame
+
+            async def ready(label: str) -> None:
+                while not (await data_frame(label)).startswith(b"event: ready\n"):
+                    pass
+                assert b"Public harbour chart" in b"".join(transcripts[label])
+                assert private_name.encode() not in b"".join(transcripts[label])
+
+            await asyncio.gather(*(ready(label) for label in viewers))
+            for index, targets in enumerate((seats[0][:1], seats[1])):
+                _write(world, campaigns[index], sessions[index], private_docs[index], _parts(*targets))
+            shown = await asyncio.gather(*(data_frame(label) for label in recipients))
+            assert all(frame == shown[0] for frame in shown)
+            assert shown[0].startswith(b"event: slot\n") and b'"slot":"mine"' in shown[0]
+            assert private_name.encode() in shown[0]
+
+            multi_watches = [watches[label] for label in recipients[1:]]
+            with world.db.transaction() as unit:
+                stopped = world.reveals.clear(
+                    unit, sessions[1], DocumentCopies(private_docs[1], EndReason.GM_STOP), now=datetime.now(UTC),
+                )
+                assert len(stopped) == 1 and stopped[0].ended
+                assert set(stopped[0].participant_ids) == set(seats[1])
+                # The other database pool still sees both copies while Stop is uncommitted.
+                async with asyncio.timeout(6):
+                    before_commit = await readers[0].snapshots(multi_watches, now=datetime.now(UTC))
+                assert all(_slots(picture)["mine"].content is not None for picture in before_commit)
+            after_commit = await readers[0].snapshots(multi_watches, now=datetime.now(UTC))
+            assert all(_slots(picture)["mine"].content is None for picture in after_commit)
+            assert _clear(world, sessions[0], DocumentCopies(private_docs[0], EndReason.GM_STOP))
+
+            clears = await asyncio.gather(*(data_frame(label) for label in recipients))
+            assert all(frame == clears[0] for frame in clears)
+            assert clears[0].startswith(b"event: slot\n") and b'"slot":"mine"' in clears[0]
+            assert b'"content":null' in clears[0]
+
+            for session, document, campaign, owner in zip(sessions, public_docs, campaigns, owners, strict=True):
+                assert _clear(world, session, DocumentCopies(document, EndReason.GM_STOP))
+                labels = [label for label, (index, _) in viewers.items() if campaigns[index] == campaign]
+                public_clears = await asyncio.gather(*(data_frame(label) for label in labels))
+                assert all(frame.startswith(b"event: slot\n") and b'"slot":"table"' in frame for frame in public_clears)
+                with world.db.transaction() as unit:
+                    assert world.sessions.end(unit, campaign, session, owner_id=owner)
+            terminals = await asyncio.gather(*(data_frame(label) for label in viewers))
+            assert all(frame.startswith(b"event: inactive\n") for frame in terminals)
+            for label in viewers:
+                with pytest.raises(StopAsyncIteration):
+                    await data_frame(label)
+
+    asyncio.run(scenario(), loop_factory=asyncio.SelectorEventLoop)
+    assert transcripts[recipients[0]] == transcripts[recipients[1]] == transcripts[recipients[2]]
+    assert transcripts["single peer"] == [
+        frame for frame in transcripts["single recipient"]
+        if not (frame.startswith(b"event: slot\n") and b'"slot":"mine"' in frame)
+    ]
