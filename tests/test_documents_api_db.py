@@ -1170,6 +1170,8 @@ def test_signed_document_history_and_lifecycle_keep_foreign_and_missing_targets_
     dsn: str, owner: int, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """T-2 and SEC-40 on mounted routes with existing drafts and snapshots."""
+    from unittest.mock import Mock
+
     from service import document_lifecycle_api, documents_api, ratelimit
     from service.document_wire import encode_history_cursor
     from service.hashing import hash_password
@@ -1307,9 +1309,13 @@ def test_signed_document_history_and_lifecycle_keep_foreign_and_missing_targets_
 
             wrong_confirmation = {**schema, "password": wrong}
             missing_delete = root(campaigns[caller], absent_document) + "/delete"
-            missing_wrong = send(caller, "POST", missing_delete, wrong_confirmation)
-            for path in (paths[caller], paths[target]):
-                compare(send(caller, "POST", path + "/delete", wrong_confirmation), missing_wrong, confirmed=False)
+            document_transaction = Mock(wraps=db.transaction)
+            with monkeypatch.context() as probe:
+                probe.setattr(db, "transaction", document_transaction)
+                missing_wrong = send(caller, "POST", missing_delete, wrong_confirmation)
+                for path in (paths[caller], paths[target]):
+                    compare(send(caller, "POST", path + "/delete", wrong_confirmation), missing_wrong, confirmed=False)
+            document_transaction.assert_not_called()
 
         active = send(owner, "POST", paths[owner] + "/delete", {**schema, "password": passwords[owner]})
         assert active.status_code == 409
