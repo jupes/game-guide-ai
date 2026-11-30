@@ -645,3 +645,20 @@ def test_signed_character_sheet_links_hide_foreign_sheets_and_seats(
         assert state() == before
         for owner, campaign in campaigns.items():
             assert send(owner, "GET", base(campaign, sheets[owner]) + "/link").content == receipts[owner]
+
+        owner, other = owners
+        addressed = base(campaigns[owner], sheets[owner])
+        detached = send(owner, "POST", addressed + "/unlink")
+        assert (detached.status_code, detached.content, detached.headers["Cache-Control"]) == (204, b"", "no-store")
+        after_unlink = state()
+        replay = send(owner, "POST", addressed + "/unlink")
+        assert (replay.status_code, replay.content, replay.headers) == (204, b"", detached.headers)
+        assert state() == after_unlink
+        link = CharacterSheetLink.model_validate_json(send(owner, "GET", addressed + "/link").content)
+        assert link.participant_id is None and not link.seat_active
+        assert send(other, "GET", base(campaigns[other], sheets[other]) + "/link").content == receipts[other]
+        with connect(dsn) as conn:
+            unlinked = conn.execute(
+                "SELECT actor_ref, object_ref FROM audit.events WHERE action = 'participant.unlinked'",
+            ).fetchall()
+            assert unlinked == [(str(owner), seats[owner])]
