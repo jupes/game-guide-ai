@@ -1586,16 +1586,20 @@ def test_signed_conversation_metadata_and_timeline_refuse_foreign_and_missing_al
                 assert second.json()["next_cursor"] is None
                 receipts[owner] = metadata.content, first.content, second.content
 
-            for owner, intruder in zip(owners, reversed(owners), strict=True):
+            for owner, caller in zip(owners, reversed(owners), strict=True):
                 _, own_path = headers_and_paths[owner]
-                other_headers, other_path = headers_and_paths[intruder]
-                patch = {"schema_version": 1, "campaign_id": alternatives[intruder]}
+                other_headers, other_path = headers_and_paths[caller]
+                patch = {"schema_version": 1, "campaign_id": alternatives[caller]}
                 conflict = client.patch(other_path, headers=other_headers, json=patch)
                 assert conflict.status_code == 409
                 assert conflict.json()["detail"]["code"] == "already_linked"
+                rebind = {"schema_version": 1, "started_mode": "sage"}
+                invalid = client.patch(other_path, headers=other_headers, json=rebind)
+                assert invalid.status_code == 422
+                assert invalid.json()["detail"]["field"] == "started_mode"
                 expect_same_refusal(client.get(own_path, headers=other_headers),
                                     client.get(absent_path, headers=other_headers))
-                for mutation in (patch, {"schema_version": 1, "title": "Should never be written"}):
+                for mutation in (patch, rebind, {"schema_version": 1, "title": "Should never be written"}):
                     expect_same_refusal(client.patch(own_path, headers=other_headers, json=mutation),
                                         client.patch(absent_path, headers=other_headers, json=mutation))
                 for params in ({"limit": 1}, {"limit": 1, "cursor": cursors[owner]}):
