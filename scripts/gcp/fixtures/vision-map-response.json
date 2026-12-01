@@ -1,0 +1,19 @@
+{
+  "responses": [
+    {
+      "labelAnnotations": [
+        {"description": "Map", "score": 0.98},
+        {"description": "Skiing", "score": 0.12}
+      ],
+      "textAnnotations": [
+        {"description": "Ash Gate\nNorth Watch\nOld Well\n"},
+        {"description": "Ash", "boundingPoly": {"vertices": [{"x": 24, "y": 29}, {"x": 70, "y": 29}, {"x": 70, "y": 54}, {"x": 24, "y": 54}]}},
+        {"description": "Gate", "boundingPoly": {"vertices": [{"x": 78, "y": 29}, {"x": 136, "y": 29}, {"x": 136, "y": 54}, {"x": 78, "y": 54}]}},
+        {"description": "North", "boundingPoly": {"vertices": [{"x": 324, "y": 82}, {"x": 394, "y": 82}, {"x": 394, "y": 107}, {"x": 324, "y": 107}]}},
+        {"description": "Watch", "boundingPoly": {"vertices": [{"x": 403, "y": 82}, {"x": 479, "y": 82}, {"x": 479, "y": 107}, {"x": 403, "y": 107}]}},
+        {"description": "Old", "boundingPoly": {"vertices": [{"x": 160, "y": 263}, {"x": 204, "y": 263}, {"x": 204, "y": 287}, {"x": 160, "y": 287}]}},
+        {"description": "Well", "boundingPoly": {"vertices": [{"x": 211, "y": 263}, {"x": 263, "y": 263}, {"x": 263, "y": 287}, {"x": 211, "y": 287}]}}
+      ]
+    }
+  ]
+}
