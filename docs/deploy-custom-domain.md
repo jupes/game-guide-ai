@@ -61,8 +61,8 @@ bash scripts/gcp/domain/provision.sh apply "$monthly_usd"
 
 The command inspects the existing budget, Pub/Sub trigger and deployment target
 before allocating resources. If the amount is out of date, edit the existing
-project budget and rerun. It enables Compute Engine and IAP APIs if needed,
-then shows the Terraform plan. A fresh setup creates ten resources. Review the
+project budget and rerun. If Compute Engine or IAP needs enabling, it shows
+the API command and asks before enabling it. A fresh Terraform plan creates ten resources. Review the
 project, names and costs, then type `yes` at the prompt. Use `plan` in place of
 `apply` for a read-only cloud preview when the APIs are already enabled.
 

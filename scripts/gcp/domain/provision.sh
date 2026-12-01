@@ -39,10 +39,12 @@ for api in compute.googleapis.com iap.googleapis.com; do
   if ! grep -Fxq "$api" <<<"$enabled"; then missing+=("$api"); fi
 done
 if (( ${#missing[@]} )); then
+  printf 'Required project setup: gcloud services enable %s --project=%s\n' "${missing[*]}" "$project"
   if [[ $1 == plan ]]; then
-    printf 'Enable the following APIs to plan this frontend: %s\n' "${missing[*]}" >&2
     exit 1
   fi
+  read -rp 'Enable these APIs to prepare the plan? Type yes: ' enable_apis
+  if [[ $enable_apis != yes ]]; then echo 'Provisioning cancelled.'; exit 1; fi
   gcloud services enable "${missing[@]}" --project="$project"
 fi
 
