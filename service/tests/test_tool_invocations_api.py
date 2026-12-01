@@ -1677,7 +1677,7 @@ class _ChatService:
                attachment_context: Any = None, attachment_label: Any = None) -> ChatResponse:
         # agent-forge-harness-u2uj: the pilot day now counts from the ledger, so
         # a chat turn must record at least one attempt to be seen by it -- as a
-        # real turn does when it sends an embedding request).
+        # real turn does when it sends an embedding request.
         operation = usage_capture.current_operation()
         if operation is not None:
             usage_capture.AttemptRecorder(

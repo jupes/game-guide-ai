@@ -1556,9 +1556,11 @@ and edit attempts since UTC midnight against `CHAT_DAILY_CAP`. A provider retry
 within one admission uses the same slot. The per-account cap on Workbench
 admissions remains a follow-up (agent-forge-harness-u2uj). Concurrent requests
 can still overshoot the pilot limit because admissions across accounts do not
-reserve a global slot. E-8 requires the owner to choose limits before enabling
-tools. Each provider attempt is recorded in the cost ledger under the
-operation `tool_invocation`, with the attempt row's `operation_id`.
+reserve a global slot. Deleting a conversation also removes its Workbench
+attempt rows and can reduce the pilot's count for that day. The cost ledger
+retains the provider spend. E-8 requires the owner to choose limits before
+enabling tools. Each tool provider attempt is recorded under the operation
+`tool_invocation`, with the attempt row's `operation_id`.
 
 **The cap and the day are shared with AI edits** (bead `1kg.5.5`, I-3, I-4).
 Both counts are read through one reader, `service/workbench_load.py`'s
