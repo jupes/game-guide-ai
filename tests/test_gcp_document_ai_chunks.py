@@ -46,6 +46,19 @@ def test_replay_keeps_parser_text_and_exact_citations_through_qa(tmp_path):
     )
 
 
+def test_unicode_line_separators_survive_ingestion_qa(tmp_path):
+    passage = "Open the east gate.\u2028The ferryman waits here.\u2029One lantern is lit."
+    raw = response({"chunkId": "c0", "content": passage, "pageSpan": {"pageStart": 1, "pageEnd": 1}})
+    saved = tmp_path / "response.json"
+    saved.write_text(json.dumps(raw), encoding="utf-8")
+    output = tmp_path / "chunks.jsonl"
+    main([str(saved), str(output), "--book-slug", "marsh", "--edition", "first",
+          "--source-file", "ferry.pdf", "--printed-pages", "7"])
+    clean = tmp_path / "clean.jsonl"
+    assert run_qa(output, clean, tmp_path / "quarantine.jsonl")["clean"] == 1
+    assert json.loads(clean.read_text(encoding="utf-8"))["text"] == passage
+
+
 def test_ids_follow_passages_across_reordering_and_renumbering():
     first, second, third = json.loads(RESPONSE.read_text(encoding="utf-8"))["document"]["chunkedDocument"]["chunks"]
     original = adapt_chunks(response(first, second, third, {**third, "chunkId": "c3"}), **METADATA)
