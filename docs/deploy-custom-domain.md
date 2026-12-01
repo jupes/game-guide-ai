@@ -44,11 +44,72 @@ project=game-guide-ai-cloud
 billing_account=$(gcloud billing projects describe "$project" --format='value(billingAccountName)')
 gcloud billing budgets list --billing-account="${billing_account#billingAccounts/}" \
   --format='yaml(displayName,amount,budgetFilter,thresholdRules,notificationsRule.pubsubTopic)'
-gcloud functions describe billing-killswitch --gen2 --region=us-central1 \
+gcloud functions describe billing-killswitch --v2 --region=us-central1 \
   --project="$project" --format='yaml(state,eventTrigger.pubsubTopic)'
 ```
 
-## Configure the front end after the budget check
+## Provision from Cloud Shell
+
+Open the project's [regular Cloud Shell](https://console.cloud.google.com/home/dashboard?cloudshell=true&project=game-guide-ai-cloud)
+as the operator of `game-guide-ai-cloud`. From the root of a reviewed checkout
+of this repository, enter the approved monthly amount in whole US dollars.
+
+```bash
+read -rp 'Approved monthly hosting budget (USD): ' monthly_usd
+bash scripts/gcp/domain/provision.sh apply "$monthly_usd"
+```
+
+The command inspects the existing budget, Pub/Sub trigger and deployment target
+before allocating resources. If the amount is out of date, edit the existing
+project budget and rerun. If Compute Engine or IAP needs enabling, it shows
+the API command and asks before enabling it. A fresh Terraform plan creates ten resources. Review the
+project, names and costs, then type `yes` at the prompt. Use `plan` in place of
+`apply` for a read-only cloud preview when the APIs are already enabled.
+
+Use the same Cloud Shell account for subsequent runs. The Terraform state lives
+under `~/.local/state/game-guide-ai-cloud/realmtavern-domain/`. Preserve a private
+backup of `terraform.tfstate` after an apply. If a run is interrupted, rerun
+the same command with the saved state. If the state is missing but resources
+already exist, restore the backup or import the existing resources before
+continuing. Inspect any partial apply promptly because forwarding rules and
+unattached reserved addresses can incur charges.
+
+After apply, copy the printed IPv4 address into Cloudflare as the **DNS only**
+apex A record described below. Use the following command to see the address
+again and check issuance. Wait for `ACTIVE` for both the certificate and apex.
+
+```bash
+bash scripts/gcp/domain/provision.sh status
+```
+
+The Terraform backend service requires IAP. It grants no new browser access.
+Check the backend's effective IAP grants, including inherited grants. In a
+standalone project or for an external tester, configure the backend's custom
+OAuth client in the IAP console. Keep the client secret in Google Cloud. For
+an eligible organizational account, the Google-managed client suffices.
+[IAP OAuth configuration](https://docs.cloud.google.com/iap/docs/custom-oauth-configuration)
+
+To admit the owner as the first tester, confirm the signed-in account is the
+intended person. These grants let the IAP service agent invoke this one Cloud
+Run service and the named tester reach this one IAP backend.
+
+```bash
+project=game-guide-ai-cloud
+gcloud auth list --filter=status:ACTIVE --format='value(account)'
+read -rp 'Google email to admit to the pilot: ' tester_email
+number=$(gcloud projects describe "$project" --format='value(projectNumber)')
+gcloud beta services identity create --service=iap.googleapis.com --project="$project" &&
+  gcloud run services add-iam-policy-binding game-guide-ai --region=us-central1 \
+    --project="$project" --role=roles/run.invoker \
+    --member="serviceAccount:service-${number}@gcp-sa-iap.iam.gserviceaccount.com" &&
+  gcloud iap web add-iam-policy-binding --project="$project" --resource-type=backend-services \
+    --service=realmtavern-backend --role=roles/iap.httpsResourceAccessor --member="user:$tester_email"
+```
+
+Check HTTPS and sign in through IAP and the app before distributing links.
+The CI readiness path, Scheduler checks and final ingress cutover are below.
+
+## Frontend configuration and final cutover
 
 1. In `game-guide-ai-cloud`, inventory the current forwarding rules, Cloud Run
    ingress, IAM, traffic, CI readiness probe and Scheduler callers. Save the
@@ -105,3 +166,20 @@ Restore the previous proxy settings, CI probe and affected callbacks, and
 verify the private service. Restore only the apex records changed for the
 cutover. Once DNS caches expire, remove any unused forwarding rules and
 release the dedicated IP so a rolled-back frontend stops accruing charges.
+
+For the frontend created by the provisioner, restore from the same checkout
+and Cloud Shell account. After traffic has drained and any other apps sharing
+the frontend have been accounted for, review the removal plan below. It covers
+the resources managed by this module. Review the separately granted IAP access
+as part of rollback.
+
+```bash
+state_dir="$HOME/.local/state/game-guide-ai-cloud/realmtavern-domain"
+export TF_DATA_DIR="$state_dir/providers"
+terraform -chdir=scripts/gcp/domain init -input=false -lockfile=readonly -reconfigure \
+  -backend-config="path=$state_dir/terraform.tfstate" &&
+  terraform -chdir=scripts/gcp/domain plan -destroy
+```
+
+Once you have verified the resources scheduled for removal, `terraform
+-chdir=scripts/gcp/domain destroy` displays the plan and asks for confirmation.
