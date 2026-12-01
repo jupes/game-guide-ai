@@ -85,9 +85,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         with args.output.open("x", encoding="utf-8", newline="\n") as output:
             for row in rows:
-                # The QA reader uses splitlines(), which also splits literal
-                # Unicode line and paragraph separators inside JSON strings.
-                output.write(json.dumps(row) + "\n")
+                output.write(json.dumps(row, ensure_ascii=False) + "\n")
     except (ValueError, OSError) as exc:
         parser.exit(1, f"Document AI replay: {exc}\n")
     print(f"Wrote {len(rows)} chunks to {args.output}")

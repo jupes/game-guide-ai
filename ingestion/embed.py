@@ -166,7 +166,8 @@ def embed_and_upsert(
     ollama_url: str,
     replace_book: bool = False,
 ) -> None:
-    chunks = [json.loads(line) for line in chunks_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    with chunks_path.open(encoding="utf-8") as lines:
+        chunks = [json.loads(line) for line in lines if line.strip()]
     total = len(chunks)
     print(f"Chunks to embed: {total}  (backend: {backend}, model: {model})")
 

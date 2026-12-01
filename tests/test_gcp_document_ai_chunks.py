@@ -1,10 +1,13 @@
 """Offline contract between saved Layout Parser output and the ingestion QA gate."""
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from ingestion import embed
 from ingestion.qa_chunks import run_qa
 from scripts.gcp.document_ai_chunks import adapt_chunks, main
 
@@ -46,7 +49,7 @@ def test_replay_keeps_parser_text_and_exact_citations_through_qa(tmp_path):
     )
 
 
-def test_unicode_line_separators_survive_ingestion_qa(tmp_path):
+def test_unicode_line_separators_survive_qa_and_embedding_input(tmp_path, monkeypatch):
     passage = "Open the east gate.\u2028The ferryman waits here.\u2029One lantern is lit."
     raw = response({"chunkId": "c0", "content": passage, "pageSpan": {"pageStart": 1, "pageEnd": 1}})
     saved = tmp_path / "response.json"
@@ -57,6 +60,12 @@ def test_unicode_line_separators_survive_ingestion_qa(tmp_path):
     clean = tmp_path / "clean.jsonl"
     assert run_qa(output, clean, tmp_path / "quarantine.jsonl")["clean"] == 1
     assert json.loads(clean.read_text(encoding="utf-8"))["text"] == passage
+    embedding = Mock(return_value=[[0.5]])
+    monkeypatch.setattr(embed.psycopg, "connect", lambda dsn: nullcontext(Mock()))
+    monkeypatch.setattr(embed, "_embed_openai", embedding)
+    monkeypatch.setattr(embed, "_upsert_batch", Mock())
+    embed.embed_and_upsert(clean, "", "openai", "fixture", "")
+    embedding.assert_called_once_with([passage], "fixture")
 
 
 def test_ids_follow_passages_across_reordering_and_renumbering():

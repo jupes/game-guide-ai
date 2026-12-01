@@ -221,7 +221,8 @@ def run_qa(
     Split a chunks JSONL into clean + quarantine files and return a report dict
     (counts, per-reason tallies, sample offenders).
     """
-    chunks = [json.loads(line) for line in in_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    with in_path.open(encoding="utf-8") as lines:
+        chunks = [json.loads(line) for line in lines if line.strip()]
     clean: list[dict] = []
     quarantined: list[dict] = []
     reason_tally: dict[str, int] = {}
@@ -305,8 +306,8 @@ def main() -> None:
             if not args.chunks or not Path(args.chunks).exists():
                 print("ERROR: provide a chunks JSONL or --from-db", file=sys.stderr)
                 sys.exit(2)
-            lines = Path(args.chunks).read_text(encoding="utf-8").splitlines()
-            chunks = [json.loads(line) for line in lines if line.strip()]
+            with Path(args.chunks).open(encoding="utf-8") as lines:
+                chunks = [json.loads(line) for line in lines if line.strip()]
         sys.exit(_run_collapse_check(chunks))
 
     in_path = Path(args.chunks) if args.chunks else None
