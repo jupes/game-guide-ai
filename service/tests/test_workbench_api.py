@@ -964,7 +964,7 @@ def test_the_spa_parity_walk_sees_a_router_mounted_route() -> None:
 def test_the_spa_parity_walk_still_reserves_every_prefix_it_reserved_before() -> None:
     """Moving the walk onto `api_routes()` dropped nothing: FastAPI's own
     documentation routes stay reserved though they are not API routes."""
-    assert _live_api_prefixes() == {"/openapi.json", "/docs", "/redoc", "/healthz", "/models", "/chat",
+    assert _live_api_prefixes() == {"/openapi.json", "/docs", "/redoc", "/healthz", "/health", "/models", "/chat",
                                     "/metrics", "/conversations", "/auth", "/internal",
                                     "/campaigns", "/seats",
                                     # 1kg.2.3 PR-B: /table/screen and /table/leave.
@@ -978,6 +978,7 @@ def test_the_spa_parity_walk_still_reserves_every_prefix_it_reserved_before() ->
 #: either posture, fails the census until its author says which it is.
 EXPECTED_LEGACY_ROUTES = {
     ("GET", "/healthz"), ("GET", "/models"), ("POST", "/chat"), ("POST", "/metrics/ui"),
+    ("GET", "/health/ready"),
     ("DELETE", "/conversations/{conversation_id}"),
     ("GET", "/conversations/{conversation_id}/messages"),
     ("GET", "/conversations/{conversation_id}/attachments"),

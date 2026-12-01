@@ -283,9 +283,9 @@ bash scripts/deploy.sh game-guide-ai "$(git rev-parse --short HEAD)"
 ```bash
 SVC_URL=$(gcloud run services describe game-guide-ai --region="$REGION" --format='value(status.url)')
 
-# Lock check: an anonymous request must NOT get 200. A private Cloud Run service
-# returns Google's 403/404 to unauthenticated callers — either proves it's locked:
-curl -s -o /dev/null -w '%{http_code}\n' "$SVC_URL/healthz"       # → 403 or 404 (locked ✓)
+# Compare the anonymous response with the authenticated success below.
+# A 404 is inconclusive. Check the route, default URL and ingress settings.
+curl -s -o /dev/null -w '%{http_code}\n' "$SVC_URL/health/ready"       # expected: 403
 ```
 
 > **Human operators: verify via the proxy, not a raw identity-token curl.**
@@ -297,21 +297,21 @@ curl -s -o /dev/null -w '%{http_code}\n' "$SVC_URL/healthz"       # → 403 or 4
 ```bash
 # Full chat round-trip through the authenticated proxy:
 gcloud run services proxy game-guide-ai --region="$REGION"   # → http://127.0.0.1:8080
-# In Cloud Shell: Web Preview → port 8080. Append /healthz for {"status":"ok","ready":true}.
+# In Cloud Shell: Web Preview → port 8080. Append /health/ready for {"ready":true,"migrations":"current"}.
 ```
 
 Ask a Sage-channel question in the proxied browser — a grounded answer with
 citations from Cloud SQL confirms Checkpoint D. Cold start builds the corpus
-vocabulary first, so the first `/healthz` may read `ready:false` for ~20-30s.
+vocabulary first, so the first `/health/ready` may read `ready:false` for ~20-30s.
 
-**Optional — explicit `/healthz` startup probe.** Cloud Run's default startup probe
+**Optional — explicit `/health/ready` startup probe.** Cloud Run's default startup probe
 (TCP on `--port`) is sufficient for the pilot. For an HTTP readiness probe, export
 the service, add the probe, and re-apply:
 
 ```yaml
 # in `gcloud run services describe game-guide-ai --format=export > svc.yaml`, under the container:
 startupProbe:
-  httpGet: { path: /healthz, port: 8000 }
+  httpGet: { path: /health/ready, port: 8000 }
   periodSeconds: 5
   failureThreshold: 48   # 240 s: a start may apply migrations, or wait up to 150 s for another instance's run
 # then: gcloud run services replace svc.yaml
@@ -429,10 +429,14 @@ with no credentials that fails at `docker push`.
 Merge to `master` → the `deploy` job authenticates via WIF and runs `deploy.sh`,
 then `scripts/verify_deploy.py` confirms that the image serves 100% of traffic.
 CI mints a fresh deployer ID token with the service's canonical URL as its audience.
-It calls `/healthz` at that URL and allows up to 90 seconds for HTTP 200 with
+It calls `/health/ready` at that URL and allows up to 90 seconds for HTTP 200 with
 `ready: true` and `migrations: "current"`. A 401 or 403 fails immediately. Check
 the audience and the deployer's `run.routes.invoke` permission if that happens.
-`/healthz` reports the instance's current migration state. After a startup
+Cloud Run reserves some paths ending in `z`. In the first deployed probe,
+the authenticated request returned 404 for `/healthz` throughout the 90-second window.
+Use `/health/ready` for external requests. Container-local probes can still
+use `/healthz`. [Cloud Run reserved paths](https://docs.cloud.google.com/run/docs/known-issues#reserved-url-paths)
+`/health/ready` reports the instance's current migration state. After a startup
 database outage, a store-dependent request triggers recovery. An idle revision
 that stays degraded throughout the probe fails verification.
 Until `DEPLOY_TARGET` exists the job is **skipped**,
@@ -477,7 +481,7 @@ two terminals:**
 gcloud run services proxy game-guide-ai --project="$PROJECT" --region="$REGION"
 
 # Terminal 2
-curl --fail --silent http://127.0.0.1:8080/healthz | jq -e '.ready == true and .migrations == "current"'
+curl --fail --silent http://127.0.0.1:8080/health/ready | jq -e '.ready == true and .migrations == "current"'
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/auth/me   # 401 = auth build
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/openapi.json   # 404 = API docs hidden
 ```
@@ -860,7 +864,7 @@ means, from the route's side:
 | Status | What it means | What to do |
 |---|---|---|
 | `200` | The route ran. The body is `{"ran": n, "failed": m, "remaining": true/false}`, counts only. `ran: 0, remaining: true` is also what an instance answers at once when it is already running job work, or has no free database connection | Nothing. A batch that stopped with work `remaining` goes on at the next tick, and the request hook runs jobs between ticks |
-| `503` | `{"detail": "jobs unavailable"}`: this instance cannot run jobs now. It has no database yet (it started during an outage; the call itself looks again, rationed like every getter), its schema is one this build refuses, the database went away during the call (a WARNING line below), or something failed around a job (an ERROR line below) | `/healthz` (through the §7 proxy before §9) shows `migrations`; the service's log shows the line; then §3's instance |
+| `503` | `{"detail": "jobs unavailable"}`: this instance cannot run jobs now. It has no database yet (it started during an outage; the call itself looks again, rationed like every getter), its schema is one this build refuses, the database went away during the call (a WARNING line below), or something failed around a job (an ERROR line below) | `/health/ready` (through the §7 proxy before §9) shows `migrations`; the service's log shows the line; then §3's instance |
 | `404` | The service answers the same way as a missing path with or without the UI installed. The scheduler secret is unset, shorter than 32 characters, or differs from the job's header | Compare the job's header with the secret version the revision reads. Follow "Rotating the secret" above |
 | `403` | Google's front end refused the OIDC token before the service saw it: the `job-scheduler` account lacks `roles/run.invoker` on the service, or the audience is not the service URL | Step 3; step 4's `--oidc-token-audience` |
 | deadline exceeded | The call outlived `--attempt-deadline`, usually on a cold instance whose start waited for another instance's migrations (§7) | Nothing unless it repeats. Jobs are at-least-once with a lease, so whatever ran is recorded or runs again |

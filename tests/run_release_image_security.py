@@ -135,7 +135,11 @@ def wait_for_image(client: httpx.Client) -> None:
             time.sleep(0.2)
             continue
         reply.raise_for_status()
-        assert reply.json()["migrations"] == "current", "release image did not verify the disposable schema"
+        local = reply.json()
+        assert local["migrations"] == "current", "release image did not verify the disposable schema"
+        external = client.get("/health/ready", timeout=1)
+        external.raise_for_status()
+        assert external.json() == {"ready": local["ready"], "migrations": "current"}
         return
     raise AssertionError("the local release image did not answer /healthz")
 

@@ -114,7 +114,7 @@ def _probe(driver: Callable[[], JobDriver | None]) -> FastAPI:
     def anonymous() -> dict[str, bool]:
         return {"ok": True}
 
-    for path in ("/things", "/healthz", "/internal/probe", "/table/assets/x", "/tables"):
+    for path in ("/things", "/healthz", "/health/ready", "/internal/probe", "/table/assets/x", "/tables"):
         probe.add_api_route(path, signed_in, methods=["GET"])
     probe.add_api_route("/open", anonymous, methods=["GET"])
     return probe
@@ -186,7 +186,7 @@ def test_the_hook_runs_one_due_job_after_a_signed_in_request_and_then_waits_its_
     assert ran == [first, second]
 
 
-@pytest.mark.parametrize("path", ["/healthz", "/internal/probe", "/table/assets/x", "/open"])
+@pytest.mark.parametrize("path", ["/healthz", "/health/ready", "/internal/probe", "/table/assets/x", "/open"])
 def test_the_hook_never_runs_for_probes_the_scheduler_route_table_routes_or_anonymous_callers(path):
     queue = _CountingQueue()
     driver = _driver(queue)
