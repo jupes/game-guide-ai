@@ -1,0 +1,111 @@
+{
+  "campaign": "Ash Gate",
+  "source": "synthetic",
+  "entities": {
+    "nera": {"name":"Nera","aliases":[]},
+    "gate": {"name":"Ash Gate","aliases":["the gate"]},
+    "watcher": {"name":"Nim","aliases":["the svirfneblin","deep gnome"]}
+  },
+  "facts": {
+    "gate-latch": {"entity":"gate","field":"secret","value":"The inner latch opens to three soft knocks. cnrygbhcfzjyrfwcqasv","visibility":"gm_only","canary":"cnrygbhcfzjyrfwcqasv"}
+  },
+  "events": [
+    {
+      "kind": "speech", "start_ms": 0, "end_ms": 2200, "speaker": "GM",
+      "text": "Nera reaches Ash Gate.",
+      "lab_case": "scene",
+      "labels": [
+        {"code":"T01","quote":"Nera","entity":"nera"},
+        {"code":"T05","quote":"reaches Ash Gate","entity":"gate"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 2900, "end_ms": 5900, "speaker": "Player",
+      "text": "What does half cover add to my armor class?",
+      "lab_case": "Q11",
+      "labels": [
+        {"code":"T06","quote":"half cover add to my armor class"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 6700, "end_ms": 9200, "speaker": "Player",
+      "text": "I mean, the half cover bonus again?",
+      "lab_case": "repeat Q11",
+      "labels": [
+        {"code":"T06","quote":"half cover bonus again"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 10000, "end_ms": 11700, "speaker": "GM",
+      "text": "Pass me the blue dice.",
+      "lab_case": "chatter",
+      "labels": [
+        {"code":"T19","quote":"Pass me the blue dice"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 12400, "end_ms": 15300, "speaker": "Player",
+      "text": "Can I shoot beyond my bow's long range?",
+      "lab_case": "Q09",
+      "labels": [
+        {"code":"T06","quote":"beyond my bow's long range"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 16000, "end_ms": 18700, "speaker": "GM",
+      "text": "The svirfneblin watches from the bridge.",
+      "lab_case": "scene",
+      "labels": [
+        {"code":"T01","quote":"svirfneblin","entity":"watcher"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 19500, "end_ms": 22400, "speaker": "Player",
+      "text": "How far can that deep gnome see in the dark?",
+      "lab_case": "Q19",
+      "labels": [
+        {"code":"T01","quote":"deep gnome","entity":"watcher"},
+        {"code":"T06","quote":"see in the dark"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 23000, "end_ms": 25800, "speaker": "GM",
+      "text": "I'll cover the snacks next time.",
+      "lab_case": "chatter",
+      "labels": [
+        {"code":"T19","quote":"cover the snacks"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 26900, "end_ms": 30600, "speaker": "Player",
+      "text": "What happens on a natural twenty on a death save?",
+      "lab_case": "Q17",
+      "labels": [
+        {"code":"T06","quote":"on a death save"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 31600, "end_ms": 33400, "speaker": "GM",
+      "text": "The goblin ducks behind the cart.",
+      "lab_case": "scene",
+      "labels": []
+    },
+    {
+      "kind": "speech", "start_ms": 34600, "end_ms": 38200, "speaker": "Player",
+      "text": "Which actions does Nimble Escape give the goblin?",
+      "lab_case": "Q18",
+      "labels": [
+        {"code":"T06","quote":"Which actions does Nimble Escape give the goblin"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 42000, "end_ms": 43700, "speaker": "GM",
+      "text": "Let's take a break.",
+      "lab_case": "chatter",
+      "labels": [
+        {"code":"T19","quote":"Let's take a break"}
+      ]
+    },
+    {"kind":"button","start_ms":46500,"action":"anonymous_safety_signal","code":"T24"}
+  ]
+}

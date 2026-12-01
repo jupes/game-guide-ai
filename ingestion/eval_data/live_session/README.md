@@ -1,0 +1,45 @@
+# Synthetic tabletop transcript corpus
+
+These three English campaign scripts provide labeled input for the Live Session
+Assistant's Phase 1–3 evaluations. Each label identifies the words that support
+it or the tabletop event that produced it. All dialogue, campaign facts and
+speaker roles are synthetic. The scripts contain no recordings.
+
+| Campaign | What to look for |
+| --- | --- |
+| Ash Gate | The 12 spoken turns reproduce the GCP lab's `scene.json` in order. `lab_case` retains its question IDs, repeat and chatter labels. Nera and the bridge watcher are known NPCs in this fixture. “Cover the snacks” is chatter. The rules question about a natural twenty asks about a rule. A separate button event follows the final spoken turn. |
+| Lantern Archive | “Copper Quill” resolves to Qivren Aul. “Quill” alone is shared with Yel. The surveyor's portrait, the atlas clue, the keeper's identity and the wall seam each have a campaign reference. Two speakers overlap during the ribbon question and the recovery of the atlas. The last utterance invokes a spoken safety tool. |
+| Mirror Orchard | A spell question, condition, initiative call and request to share private notes have separate labels. Personal information is represented by an invented address on the reserved `.invalid` domain. The last line raises a consent concern. |
+
+Run the structural checks from the repository root with the project dependencies
+installed. The command prints campaign, speech and button counts.
+
+```sh
+python -m ingestion.live_session_corpus
+```
+
+## Reading the labels
+
+- `start_ms` and `end_ms` are planned offsets for a future rendering of each
+  scene. The overlapping Lantern Archive intervals direct the renderer to mix
+  the two speakers. Measure realized timings from the generated clips before
+  using them as acoustic ground truth.
+- In `speech` events, each `quote` occurs verbatim in that turn's `text`.
+  An empty list is a negative example for the scoped triggers. `lab_case`
+  identifies the original exercise separately from the Assistant trigger
+  labels. For example, turn 3 repeats Q11 and remains a rule-question trigger
+  even if a cooldown would suppress a second card.
+- An `entity` or `fact` key resolves within the same campaign. For T13 the
+  fact identifies the established account against which to compare the line.
+  For T03 the fact describes a portrait available in the fixture. For T14 the
+  protected fact supplies the GM-only context. Each private fact carries a
+  distinct synthetic canary for disclosure checks.
+- T01–T09 and T11–T20 are spoken or speech-associated triggers in these
+  phases. T24 is an anonymous button action with a timestamp. It carries no
+  transcript or speaker. T10, T21 and T22 first appear in Phase 5. The plan
+  removed T23. [Trigger taxonomy](../../../docs/forge/plans/live-session-assistant.md#6-trigger-taxonomy)
+
+The Ash Gate script is drawn from the November GCP lab (`2mfw.1` and `2mfw.4`).
+The other dialogue, context and labels were written for this evaluation. The
+three-hour rendered corpus, acoustic variants, audio access controls and
+regeneration procedure remain open under `1ir.7.1`.
