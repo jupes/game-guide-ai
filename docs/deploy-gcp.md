@@ -304,14 +304,16 @@ Ask a Sage-channel question in the proxied browser — a grounded answer with
 citations from Cloud SQL confirms Checkpoint D. Cold start builds the corpus
 vocabulary first, so the first `/health/ready` may read `ready:false` for ~20-30s.
 
-**Optional — explicit `/health/ready` startup probe.** Cloud Run's default startup probe
-(TCP on `--port`) is sufficient for the pilot. For an HTTP readiness probe, export
-the service, add the probe, and re-apply:
+**Optional HTTP startup probe.** The pilot uses Cloud Run's default TCP startup
+probe on `--port`. A container-local HTTP probe can also check that FastAPI is
+responding. It uses the HTTP status only, so a degraded instance can pass.
+The deployment verifier reads the JSON body to check application readiness.
+To configure the startup probe, add the following to the service definition.
 
 ```yaml
 # in `gcloud run services describe game-guide-ai --format=export > svc.yaml`, under the container:
 startupProbe:
-  httpGet: { path: /health/ready, port: 8000 }
+  httpGet: { path: /healthz, port: 8000 }
   periodSeconds: 5
   failureThreshold: 48   # 240 s: a start may apply migrations, or wait up to 150 s for another instance's run
 # then: gcloud run services replace svc.yaml
