@@ -42,7 +42,8 @@ account-wide budgets that also cover the project.
 ```bash
 project=game-guide-ai-cloud
 billing_account=$(gcloud billing projects describe "$project" --format='value(billingAccountName)')
-gcloud billing budgets list --billing-account="${billing_account#billingAccounts/}"
+gcloud billing budgets list --billing-account="${billing_account#billingAccounts/}" \
+  --format='yaml(displayName,amount,budgetFilter,thresholdRules,notificationsRule.pubsubTopic)'
 gcloud functions describe billing-killswitch --gen2 --region=us-central1 \
   --project="$project" --format='yaml(state,eventTrigger.pubsubTopic)'
 ```
@@ -82,10 +83,12 @@ gcloud functions describe billing-killswitch --gen2 --region=us-central1 \
    `scripts/verify_deploy.py --health` currently accepts a `run.app` URL and
    the workflow mints an ID token for that audience. Supply an authenticated
    probe through the new frontend or an approved internal path and prove it
-   works from the actual runner. If using IAP, use its audience and grant the
-   probe identity access on the backend. Keep the existing revision/digest
+   works from the actual runner. For IAP, grant the probe service account
+   access on this backend and configure a supported programmatic credential,
+   such as a service-account signed JWT scoped to the endpoint. Keep the existing revision/digest
    check. Verify the apex redirects internal paths even for an admitted tester.
    If Scheduler is active, verify its OIDC call to the service URL still works.
+   [Programmatic IAP access](https://docs.cloud.google.com/iap/docs/authentication-howto)
 6. Restrict Cloud Run ingress to **internal and Cloud Load Balancing**. Set the
    app's trusted proxy count for the verified route through the normal deploy
    workflow, which currently writes `AUTH_TRUSTED_PROXY_HOPS=1`. Verify the
