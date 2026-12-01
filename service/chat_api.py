@@ -302,10 +302,10 @@ def _enforce_daily_caps(day: UsageDayReader | None, account_id: int) -> None:
     """Refuse once this account, or the pilot, has spent its question budget for
     the day.
 
-    Counted from `metering.provider_attempts` rather than `chat.messages`: a
-    turn that reached a provider and then failed still spent it, and the count
-    is exact across instances and survives the scale-to-zero that would reset
-    an in-process one. It never names a model, an alias or a provider (D-9).
+    A chat turn that reached a provider counts once, including failures. The
+    pilot total also includes every admitted Workbench tool or AI edit attempt.
+    Read both counts from durable records before starting provider work.
+    A refusal never names a model, alias or provider (D-9).
 
     **Fails closed**, in the style of `_conversation_lookup`: a count that
     cannot be read becomes a 503, never an allowed request. The alternative —
@@ -334,9 +334,9 @@ def _enforce_daily_caps(day: UsageDayReader | None, account_id: int) -> None:
         raise HTTPException(
             status_code=429, detail=ACCOUNT_CAP_DETAIL, headers={CHAT_THROTTLE_HEADER: "account"},
         )
-    if count.pilot_chat_turns < config.CHAT_DAILY_CAP:
+    if count.pilot_operations < config.CHAT_DAILY_CAP:
         return
-    log.warning("daily chat cap reached (%s/%s)", count.pilot_chat_turns, config.CHAT_DAILY_CAP)
+    log.warning("daily chat cap reached (%s/%s)", count.pilot_operations, config.CHAT_DAILY_CAP)
     raise HTTPException(
         status_code=429,
         detail="The tavern is closed for today — the daily question limit is spent.",

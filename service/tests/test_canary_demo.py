@@ -56,6 +56,7 @@ from service.tests.canary_demo_flow import run_demo
 from service.tests.test_usage_ledger_chat import _Ledger, _Writer
 from service.timeline_store import InMemoryTimelineStore
 from service.usage_ledger import UsageDay
+from service.workbench_load import InMemoryWorkbenchLoad
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -228,7 +229,8 @@ def campaign_chat(monkeypatch: pytest.MonkeyPatch) -> _CampaignChat:
     timeline = InMemoryTimelineStore(db, messages=messages)
     ledger = _Ledger()
     monkeypatch.setitem(app_module._state, "ledger", _Writer(ledger))
-    monkeypatch.setitem(app_module._state, "usage_day", UsageDay(ledger.store, ledger))
+    day = UsageDay(ledger.store, ledger, InMemoryWorkbenchLoad(ledger.inner))
+    monkeypatch.setitem(app_module._state, "usage_day", day)
     monkeypatch.setitem(app.dependency_overrides, app_module.get_auth_store, lambda: auth)
     monkeypatch.setitem(app.dependency_overrides, get_message_store, lambda: messages)
     monkeypatch.setitem(app.dependency_overrides, app_module.get_timeline_store, lambda: timeline)

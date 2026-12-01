@@ -143,13 +143,12 @@ def _build_stores(db: Database, app_state: State, state: dict[str, Any]) -> None
     # The provider-attempt cost ledger (yje.5.1.2). A store like the others, so
     # it lives and dies with this registry; `usage_capture` finds it through the
     # provider registered below `state`, because `chat()` does not change.
-    # The daily caps' reader shares the same store:
-    # one table, read by the caps and written by the turns that spend it.
     from .usage_ledger import LedgerWriter, PostgresUsageLedgerStore, UsageDay
+    from .workbench_load import PostgresWorkbenchLoad
 
     ledger_store = PostgresUsageLedgerStore()
     state["ledger"] = LedgerWriter(ledger_store, db)
-    state["usage_day"] = UsageDay(ledger_store, db)
+    state["usage_day"] = UsageDay(ledger_store, db, PostgresWorkbenchLoad())
     # The job outbox's drivers (1kg.2.7), and the kinds this build registers,
     # each retried until it succeeds (registering one turns the request hook on
     # for every signed-in request): `campaign.reconcile`, which every revocation
