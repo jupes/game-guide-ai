@@ -157,6 +157,13 @@ test('nginx sends one same-origin resource policy on static pages, assets, proxi
   }
 })
 
+test('nginx forwards the deployment readiness probe to the service', async ({ request }) => {
+  const response = await request.get('/health/ready')
+  expect(response.status()).toBe(200)
+  expect(response.headers()['cache-control']).toBe('no-store')
+  expect(await response.json()).toEqual({ ready: expect.any(Boolean), migrations: expect.any(String) })
+})
+
 test('the same-origin app icon loads and a cross-origin image request is blocked by its policy', async ({ page }) => {
   const { createServer } = await import('node:http')
   const icon = `${APP_ORIGIN}/app-icon-192.png`

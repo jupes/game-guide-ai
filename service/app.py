@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, Response, status
 
 import config
 
@@ -140,6 +140,12 @@ app.add_middleware(SecurityHeadersMiddleware)
 @app.get("/healthz")
 def healthz() -> dict[str, object]:
     return platform_api.health_payload(_state)
+
+
+@app.get("/health/ready")
+def readiness(response: Response) -> dict[str, object]:
+    response.headers["Cache-Control"] = "no-store"
+    return platform_api.readiness_payload(_state)
 
 
 app.get("/models")(platform_api.get_models)

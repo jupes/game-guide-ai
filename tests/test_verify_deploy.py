@@ -229,7 +229,7 @@ def test_ci_passes_the_verified_origin_to_the_token_step(monkeypatch, tmp_path) 
 ])
 def test_health_requires_both_fields_and_http_success(monkeypatch, code, body, healthy) -> None:
     def curl(args, *, input, **kwargs):
-        assert args[-1] == URL + "/healthz"
+        assert args[-1] == URL + "/health/ready"
         assert input == b"Authorization: Bearer fixture-token\n"
         assert all("fixture-token" not in arg for arg in args)
         data = body if isinstance(body, bytes) else json.dumps(body).encode()

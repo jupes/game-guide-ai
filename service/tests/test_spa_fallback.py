@@ -154,6 +154,7 @@ def test_non_read_static_route_requires_an_existing_file(routed_client: TestClie
 
 @pytest.mark.parametrize(("method", "path", "allow"), [
     ("DELETE", "/healthz", "GET"),
+    ("DELETE", "/health/ready", "GET"),
     ("PATCH", "/auth/login", "POST"),
     ("PUT", "/chat", "POST"),
     ("OPTIONS", "/campaigns", "GET"),
@@ -264,8 +265,9 @@ def test_chat_is_404_not_405_when_the_spa_is_mounted(routed_client: TestClient) 
     assert response.headers["content-type"] == "application/json"
 
 
-def test_healthz_is_unaffected(routed_client: TestClient) -> None:
-    response = routed_client.get("/healthz")
+@pytest.mark.parametrize("path", ["/healthz", "/health/ready"])
+def test_health_routes_are_unaffected(routed_client: TestClient, path: str) -> None:
+    response = routed_client.get(path)
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/json"
 

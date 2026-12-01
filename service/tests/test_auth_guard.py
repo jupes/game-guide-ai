@@ -300,6 +300,7 @@ if config.TABLE_STREAMS_ENABLED:
 #: (a 401 there takes the service down), /metrics/ui is the pre-auth beacon.
 OPEN_ROUTES: list[tuple[str, str, dict[str, object] | None]] = [
     ("GET", "/healthz", None),
+    ("GET", "/health/ready", None),
     ("POST", "/metrics/ui", {"points": []}),
     # Leave (SEC-49): a browser stops being a table screen. It never reads the
     # account session and never signs an account out, so it is never a 401 —

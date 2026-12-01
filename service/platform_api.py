@@ -22,14 +22,15 @@ from .metrics import (
 from .model_catalog import AUTO_PUBLIC_ENTRY, enabled_profiles, public_model_entry
 
 
-def health_payload(state: Mapping[str, Any]) -> dict[str, object]:
-    # Compose probes status and readiness. The migration field reports a
-    # state such as current, ahead, unavailable, failed, or unchecked.
-    status: dict[str, object] = {
-        "status": "ok",
+def readiness_payload(state: Mapping[str, Any]) -> dict[str, object]:
+    return {
         "ready": "rag" in state,
         "migrations": str(state.get("migrations", "unchecked")),
     }
+
+
+def health_payload(state: Mapping[str, Any]) -> dict[str, object]:
+    status = {"status": "ok", **readiness_payload(state)}
     streams = state.get("table_streams")
     if streams is not None:
         gm = state.get("gm_streams")

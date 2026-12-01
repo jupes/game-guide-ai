@@ -51,7 +51,7 @@ def _probe_health(url: str, token: str, timeout: float) -> tuple[bool, str]:
     try:
         response = subprocess.run(
             ["curl", "--disable", "--silent", "--max-time", str(timeout),
-             "--max-filesize", "16384", "--header", "@-", "--write-out", "\\n%{http_code}", f"{url}/healthz"],
+             "--max-filesize", "16384", "--header", "@-", "--write-out", "\\n%{http_code}", f"{url}/health/ready"],
             input=f"Authorization: Bearer {token}\n".encode(), capture_output=True, timeout=timeout, check=True,
         ).stdout
     except (subprocess.SubprocessError, OSError):
@@ -82,7 +82,7 @@ def verify_health(url: str) -> int:
     while (remaining := deadline - time.monotonic()) > 0:
         healthy, detail = _probe_health(url, token, min(10, remaining))
         if healthy:
-            print("OK — /healthz reports ready=true and migrations=current")
+            print("OK — /health/ready reports ready=true and migrations=current")
             return 0
         if detail in ("HTTP 401", "HTTP 403"):
             break

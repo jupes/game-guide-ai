@@ -88,7 +88,7 @@ SCHEDULER_PATH = "/internal/jobs"
 #: Paths the hook never runs for: the platform's probe, the scheduler's own
 #: route, and table (player) traffic, which may never pay for job work (SEC-35).
 #: Whole path segments: `/tables` is not `/table`.
-HOOK_EXCLUDED_PREFIXES = ("/healthz", "/internal", "/table")
+HOOK_EXCLUDED_PREFIXES = ("/healthz", "/health/ready", "/internal", "/table")
 
 #: What an attempt that found job work already in flight — or no free
 #: connection — reports: nothing ran, and something may well be due.

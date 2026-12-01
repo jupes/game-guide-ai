@@ -74,8 +74,8 @@ def _route_prefixes() -> set[str]:
 
 
 def test_every_api_prefix_is_proxied_by_nginx_and_vite() -> None:
-    # The table also owns an HTML entry at /table. Test its exact API paths below.
-    prefixes = _route_prefixes() - {"table"}
+    # The table and readiness endpoints use exact route rules checked below.
+    prefixes = _route_prefixes() - {"table", "health"}
     nginx = NGINX_CONF.read_text(encoding="utf-8")
     vite = VITE_CONFIG.read_text(encoding="utf-8")
 
@@ -90,6 +90,13 @@ def test_every_api_prefix_is_proxied_by_nginx_and_vite() -> None:
         f"ui/vite.config.ts server.proxy does not proxy: {missing_vite}. The dev server would "
         "serve the SPA for these instead of forwarding them to the service."
     )
+
+
+def test_the_readiness_endpoint_is_proxied_by_both_front_ends() -> None:
+    routes = {path for path, _ in api_routes(service_app.app) if path == "/health" or path.startswith("/health/")}
+    assert routes == {"/health/ready"}
+    assert "location = /health/ready {" in NGINX_CONF.read_text(encoding="utf-8")
+    assert r"'^/health/ready(?:\\?|$)': 'http://localhost:8000'" in VITE_CONFIG.read_text(encoding="utf-8")
 
 
 def test_the_table_document_reserves_its_own_path_on_both_front_ends() -> None:
