@@ -667,6 +667,7 @@ def test_gcs_is_chosen_with_the_bucket_its_variable_names() -> None:
         enabled=False, store="gcs", media_dir=None, bucket="my-project-workbench-media"
     )
     assert mo.MediaSettings.from_env({**env, "WORKBENCH_MEDIA_DIR": "relative/is/ignored"}).media_dir is None
+    assert mo.MediaSettings.from_env({**env, "WORKBENCH_MEDIA_ENABLED": "true"}).enabled
 
 
 @pytest.mark.parametrize(

@@ -20,20 +20,75 @@ documents the same trap for a different field.
 
 Usage:
     python scripts/verify_deploy.py <service> <region> <project> <expected-image> [<expected-digest>]
+    python scripts/verify_deploy.py --health <service-url>
 
-Exit 0 = the expected image is serving all traffic. Exit 1 = anything else, with
-every failed condition listed rather than just the first.
+CI runs both commands. The first exports the verified service's URL in GitHub
+Actions. The second reads CLOUD_RUN_ID_TOKEN and waits for application readiness.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 #: Cloud Run splits traffic in whole percent, so this is exact, not a tolerance.
 ALL_TRAFFIC = 100
+HEALTH_WAIT_SECONDS = 90
+
+
+def _service_url(value: Any) -> bool:
+    # Only send the deploy identity to a canonical Cloud Run HTTPS origin.
+    return isinstance(value, str) and re.fullmatch(r"https://[a-z0-9.-]+\.run\.app", value) is not None
+
+
+def _probe_health(url: str, token: str, timeout: float) -> tuple[bool, str]:
+    # Read the header from stdin. Keep it out of argv, logs and redirect requests.
+    try:
+        response = subprocess.run(
+            ["curl", "--disable", "--silent", "--max-time", str(timeout),
+             "--max-filesize", "16384", "--header", "@-", "--write-out", "\\n%{http_code}", f"{url}/healthz"],
+            input=f"Authorization: Bearer {token}\n".encode(), capture_output=True, timeout=timeout, check=True,
+        ).stdout
+    except (subprocess.SubprocessError, OSError):
+        return False, "health request failed"
+    body, _, status = response.rpartition(b"\n")
+    if status != b"200":
+        return False, f"HTTP {int(status)}" if len(status) == 3 and status.isdigit() else "invalid HTTP response"
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return False, "invalid health JSON"
+    if not isinstance(payload, dict):
+        return False, "invalid health payload"
+    ready = payload.get("ready") is True
+    migrations = payload.get("migrations")
+    if migrations not in ("current", "unavailable", "unchecked", "failed", "ahead"):
+        migrations = "unknown"
+    return ready and migrations == "current", f"ready={ready}, migrations={migrations}"
+
+
+def verify_health(url: str) -> int:
+    token = os.environ.get("CLOUD_RUN_ID_TOKEN", "")
+    if not _service_url(url) or not token or any(ch.isspace() for ch in token):
+        print("A canonical Cloud Run service URL and an identity token are required.", file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + HEALTH_WAIT_SECONDS
+    detail = "no response"
+    while (remaining := deadline - time.monotonic()) > 0:
+        healthy, detail = _probe_health(url, token, min(10, remaining))
+        if healthy:
+            print("OK — /healthz reports ready=true and migrations=current")
+            return 0
+        if detail in ("HTTP 401", "HTTP 403"):
+            break
+        time.sleep(max(0, min(5, deadline - time.monotonic())))
+    print(f"Application readiness verification failed ({detail}).", file=sys.stderr)
+    return 1
 
 
 def _dig(payload: Any, *path: str) -> Any:
@@ -171,6 +226,8 @@ def _gcloud_json(*args: str) -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "--health":
+        return verify_health(argv[2])
     if len(argv) not in (5, 6):
         print(__doc__)
         return 2
@@ -201,6 +258,14 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
+    output = os.getenv("GITHUB_OUTPUT")
+    if output:
+        url = _dig(service, "status", "url")
+        if not _service_url(url):
+            print("Cannot determine the Cloud Run service URL for the health check.", file=sys.stderr)
+            return 1
+        with open(output, "a", encoding="utf-8") as stream:
+            print(f"service_url={url}", file=stream)
     print(f"OK — {serving} is serving 100% of traffic and runs {expected_image}")
     return 0
 

@@ -12,8 +12,8 @@ this module imports no cloud library. `build_gcs_store` imports
 `google.cloud.storage` inside itself, so a deployment with no media store, or
 with the filesystem store, never loads the client, never authenticates and never
 reaches a bucket. A build without the library answers `MediaStoreNotBuilt` by
-name. Credentials are never in code or configuration: the client finds the
-runtime service account through Application Default Credentials.
+name. The first object operation resolves Application Default Credentials.
+A credential outage can therefore be retried independently of database recovery.
 
 **How each method maps onto the bucket.**
 
@@ -60,6 +60,7 @@ import os
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from threading import Lock
 from typing import Protocol
 
 from .media_objects import (
@@ -242,14 +243,14 @@ class _Found:
 class CloudStorageObjectStore:
     """One bucket. See the module docstring for how each method maps onto it.
 
-    `bucket` is a `google.cloud.storage.Bucket`, or anything with the calls
-    `GcsBucket` names. `retry` is handed to every call that retries; `None`
-    turns retrying off.
+    Pass a bucket name to resolve the runtime credentials on first use, or an
+    existing bucket implementing `GcsBucket`. `retry` is handed to every
+    call that retries; `None` turns retrying off.
     """
 
     def __init__(
         self,
-        bucket: GcsBucket,
+        bucket: GcsBucket | str,
         *,
         timeout: Timeout = REQUEST_TIMEOUT,
         retry: object = None,
@@ -261,10 +262,22 @@ class CloudStorageObjectStore:
             or upload_chunk_bytes % _UPLOAD_CHUNK_MULTIPLE
         ):
             raise ValueError("an upload chunk is a positive multiple of 256 KiB")
-        self._bucket = bucket
+        self._bucket_or_name = bucket
+        self._client_lock = Lock()
         self._timeout = timeout
         self._retry = retry
         self._upload_chunk = upload_chunk_bytes
+
+    @property
+    def _bucket(self) -> GcsBucket:
+        # The same store serves concurrent requests and jobs. Cache only a
+        # successful lookup so the next operation can retry missing credentials.
+        with self._client_lock:
+            if isinstance(self._bucket_or_name, str):
+                storage = importlib.import_module(_CLIENT_MODULE)
+                bucket: GcsBucket = storage.Client().bucket(self._bucket_or_name)
+                self._bucket_or_name = bucket
+            return self._bucket_or_name
 
     def put_stream(self, key: str, chunks: Iterable[bytes], *, max_bytes: int) -> int:
         checked = check_key(key)
@@ -431,21 +444,20 @@ def check_client_installed() -> None:
 
 
 def build_gcs_store(bucket_name: str) -> CloudStorageObjectStore:
-    """The store on `bucket_name`, with the runtime's own credentials. Imports
-    the client here and nowhere else; a build without it is refused by name."""
+    """Check the optional client is installed and configure the named store.
+    Credential discovery waits until the store's first object operation."""
     missing = False
     try:
         # By module name, so that what `sys.modules` says is what happens.
-        storage = importlib.import_module(_CLIENT_MODULE)
+        importlib.import_module(_CLIENT_MODULE)
         retries = importlib.import_module(f"{_CLIENT_MODULE}.retry")
     except ImportError:
         missing = True
     if missing:
         raise MediaStoreNotBuilt(_NOT_BUILT)
     os.environ.setdefault(NO_BUCKET_METADATA_READ, "true")
-    client = storage.Client()
     return CloudStorageObjectStore(
-        client.bucket(bucket_name),
+        bucket_name,
         timeout=REQUEST_TIMEOUT,
         retry=retries.DEFAULT_RETRY.with_timeout(RETRY_DEADLINE_S),
     )
