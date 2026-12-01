@@ -71,7 +71,7 @@ def annotate(client: httpx.Client, image: Image.Image, headers: dict[str, str]) 
     return payload
 
 
-def pixel_box(annotation: dict[str, Any]) -> Box | None:
+def pixel_box(annotation: dict[str, Any], size: tuple[int, int] = SIZE) -> Box | None:
     polygon = annotation.get("boundingPoly")
     vertices = polygon.get("vertices") if isinstance(polygon, dict) else None
     if not isinstance(vertices, list) or len(vertices) != 4:
@@ -82,7 +82,7 @@ def pixel_box(annotation: dict[str, Any]) -> Box | None:
             return None
         # Protobuf JSON omits a coordinate when its value is zero.
         x, y = vertex.get("x", 0), vertex.get("y", 0)
-        if type(x) is not int or type(y) is not int or not (0 <= x <= SIZE[0] and 0 <= y <= SIZE[1]):
+        if type(x) is not int or type(y) is not int or not (0 <= x <= size[0] and 0 <= y <= size[1]):
             return None
         points.append((x, y))
     xs, ys = zip(*points, strict=True)

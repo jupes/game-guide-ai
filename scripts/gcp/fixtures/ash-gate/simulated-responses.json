@@ -1,0 +1,98 @@
+{
+  "clear": {
+    "vision": {
+      "responses": [
+        {
+          "textAnnotations": [
+            {
+              "description": "Ash Gate\n"
+            },
+            {
+              "description": "Ash",
+              "boundingPoly": {
+                "vertices": [
+                  {
+                    "x": 74,
+                    "y": 49
+                  },
+                  {
+                    "x": 126,
+                    "y": 49
+                  },
+                  {
+                    "x": 126,
+                    "y": 71
+                  },
+                  {
+                    "x": 74,
+                    "y": 71
+                  }
+                ]
+              }
+            },
+            {
+              "description": "Gate",
+              "boundingPoly": {
+                "vertices": [
+                  {
+                    "x": 135,
+                    "y": 49
+                  },
+                  {
+                    "x": 200,
+                    "y": 49
+                  },
+                  {
+                    "x": 200,
+                    "y": 71
+                  },
+                  {
+                    "x": 135,
+                    "y": 71
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "gemini": {
+      "candidates": [
+        {
+          "finishReason": "STOP",
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "{\"text\":\"Ash Gate\",\"box_2d\":[153,123,222,333]}"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "faint": {
+    "vision": {
+      "responses": [
+        {}
+      ]
+    },
+    "gemini": {
+      "candidates": [
+        {
+          "finishReason": "STOP",
+          "content": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "{\"text\":\"Ash Gale\",\"box_2d\":[160,120,230,345]}"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
