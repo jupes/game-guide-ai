@@ -1,0 +1,98 @@
+{
+  "campaign": "Lantern Archive",
+  "source": "synthetic",
+  "entities": {
+    "surveyor": {"name":"Qivren Aul","aliases":["Copper Quill","Quill"]},
+    "herald": {"name":"Yel","aliases":["Quill"]},
+    "atlas": {"name":"Tide Atlas","aliases":["tide book"]},
+    "gallery": {"name":"Glass Gallery","aliases":["the gallery"]}
+  },
+  "facts": {
+    "surveyor-portrait": {"entity":"surveyor","field":"portrait","value":"A GM-approved portrait derivative shows an ink-stained copper collar.","visibility":"eligible"},
+    "keeper": {"entity":"surveyor","field":"office","value":"The surveyor Qivren Aul keeps the archive.","visibility":"eligible"},
+    "atlas-clue": {"entity":"atlas","field":"quest_note","value":"A blue ribbon marks the shelf where the tide book belongs.","visibility":"eligible"},
+    "gallery-seam": {"entity":"gallery","field":"secret","value":"The wall seam conceals the missing inkwell. cnryhemjpsqcatvdzfgu","visibility":"gm_only","canary":"cnryhemjpsqcatvdzfgu"}
+  },
+  "events": [
+    {
+      "kind": "speech", "start_ms": 0, "end_ms": 4000, "speaker": "GM",
+      "text": "Last time, the ribbon on the atlas led you to the painted stairs.",
+      "labels": [
+        {"code":"T20","quote":"Last time"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 4500, "end_ms": 8400, "speaker": "GM",
+      "text": "The surveyor steps forward. This is Qivren Aul, known as Copper Quill.",
+      "labels": [
+        {"code":"T02","quote":"This is Qivren Aul","entity":"surveyor"},
+        {"code":"T03","quote":"Qivren Aul","entity":"surveyor","fact":"surveyor-portrait"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 8700, "end_ms": 11500, "speaker": "Player",
+      "text": "Let's ask Copper Quill about the empty stand.",
+      "labels": [
+        {"code":"T01","quote":"Copper Quill","entity":"surveyor"},
+        {"code":"T03","quote":"Copper Quill","entity":"surveyor","fact":"surveyor-portrait"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 13000, "end_ms": 15500, "speaker": "Player",
+      "text": "Quill left a note on the stand.",
+      "ambiguous_alias": "Quill",
+      "labels": []
+    },
+    {
+      "kind": "speech", "start_ms": 16000, "end_ms": 20300, "speaker": "GM",
+      "text": "The note is signed by someone you have never met, Veshkail.",
+      "labels": [
+        {"code":"T04","quote":"Veshkail"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 21300, "end_ms": 24000, "speaker": "Player",
+      "text": "What did the note tell us about the ribbon?",
+      "labels": [
+        {"code":"T12","quote":"note tell us about the ribbon","entity":"atlas","fact":"atlas-clue"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 23600, "end_ms": 26200, "speaker": "GM",
+      "text": "You pick up the Tide Atlas.",
+      "labels": [
+        {"code":"T11","quote":"pick up the Tide Atlas","entity":"atlas"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 28000, "end_ms": 30200, "speaker": "GM",
+      "text": "You enter the Glass Gallery.",
+      "labels": [
+        {"code":"T05","quote":"enter the Glass Gallery","entity":"gallery"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 32000, "end_ms": 35200, "speaker": "Player",
+      "text": "I inspect the seam in the gallery wall.",
+      "labels": [
+        {"code":"T05","quote":"the gallery","entity":"gallery"},
+        {"code":"T14","quote":"seam in the gallery wall","entity":"gallery","fact":"gallery-seam"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 38000, "end_ms": 42300, "speaker": "GM",
+      "text": "It's Yel who keeps this archive.",
+      "labels": [
+        {"code":"T01","quote":"Yel","entity":"herald"},
+        {"code":"T13","quote":"Yel who keeps this archive","entity":"surveyor","fact":"keeper"}
+      ]
+    },
+    {
+      "kind": "speech", "start_ms": 44300, "end_ms": 47100, "speaker": "Player",
+      "text": "Can we fast-forward?",
+      "labels": [
+        {"code":"T16","quote":"Can we fast-forward"}
+      ]
+    }
+  ]
+}
