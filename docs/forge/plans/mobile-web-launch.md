@@ -16,32 +16,16 @@ Audio capture, paid signup, and an app-store release each have their own gates.
 | Run the mobile pilot | An actual iPhone and Android phone complete the table acceptance checks over Wi-Fi and cellular. | `dleq` |
 | Expand the audience | Owner reviews pilot defects, costs, capacity, privacy, support, and commercial scope. Run and record the rollback drill first. | `1kg.9.5`, `1kg.9.6`, `yje.6.6` |
 
-## Register and prepare the domain
+## Prepare the purchased domain
 
-1. Shortlist names and confirm ordinary renewal and transfer pricing, DNS hosting
-   options, and any naming rights before purchase. Register under the owner or
-   company account. Enable multifactor authentication, registrar lock and
-   auto-renew. Record access recovery contacts, renewal date, DNS operator,
-   and ownership in the team's credential manager. Apply the registrar's
-   DNSSEC and transfer procedures to the chosen arrangement. [ICANN registrant
-   resources](https://www.icann.org/registrants)
-2. Use `app.<owned-domain>` as the default candidate for the one canonical
-   application origin. Reserve the apex for the landing page or a redirect.
-   Use a separate test hostname and identity configuration for staging. Publish
-   public URLs only after DNS, certificates, and authentication are ready.
-3. Keep the UI, auth routes, table streams, and API on that same origin. For a
-   durable Cloud Run deployment, price the global external Application Load
-   Balancer with a regional serverless NEG and managed TLS. Direct Cloud Run
-   domain mapping is Preview and has limitations. Google lists $0.025 per hour
-   for the first five applicable forwarding rules, about $18.25 for a 730-hour
-   month at that rate. Allow for additional routing charges, traffic, billing
-   controls, and backend capacity. The pilot runbook records a $10 budget with
-   an automatic billing detach. Verify its effective configuration and obtain
-   budget approval before provisioning. A DNS record alone will leave the
-   current Cloud Run IAM access requirements in place. [Cloud Run domain
-   options](https://docs.cloud.google.com/run/docs/mapping-custom-domains) ·
-   [Google Cloud pricing](https://cloud.google.com/vpc/network-pricing#lb) ·
-   [Pilot infrastructure runbook](../../deploy-gcp.md)
+The owner registered `realmtavern.com` through Cloudflare and chose the apex
+for Game Guide AI. Confirm registrar MFA, renewal and recovery in the owner
+account. Use named subdomains as future apps are added and keep staging on a
+separate origin with its own identity configuration.
+
+The [production domain runbook](../../deploy-custom-domain.md) records the
+load balancer, cost estimate against the owner's monthly hosting ceiling,
+Cloudflare DNS entry, access controls and conditions for cutover.
 
 ## Rehearse cutover and rollback
 
@@ -64,7 +48,7 @@ Audio capture, paid signup, and an app-store release each have their own gates.
    server guide](https://developers.google.com/identity/protocols/oauth2/web-server) ·
    [Google OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies)
 4. From outside the hosting network, verify certificate and redirect behavior
-   and require `/healthz` to report ready with current migrations. Confirm a
+   and require `/health/ready` to report ready with current migrations. Confirm a
    normal authenticated request and the player join journey. Check that direct
    origin traffic cannot bypass the selected front door. Enable table SSE only
    after verifying the database budget covers the listener and async pool for
@@ -79,8 +63,7 @@ Audio capture, paid signup, and an app-store release each have their own gates.
    DNS rollback expectation that accounts for cache lifetimes. Verify the
    restored route from a fresh device before sending a new link.
 
-The existing provider-specific cutover draft and verification contract are tracked
-on `na7`. That bead owns execution of the DNS, TLS, and infrastructure changes.
+Track DNS, TLS, access checks and rollback evidence on `na7`.
 
 ## Distribute the mobile web app
 
