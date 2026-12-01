@@ -1,0 +1,23 @@
+{
+  "document": {
+    "chunkedDocument": {
+      "chunks": [
+        {
+          "chunkId": "c0",
+          "content": "# Signal tower\n\nA lantern signals the ferry only while the shutters are open.",
+          "pageSpan": {"pageStart": 1, "pageEnd": 1}
+        },
+        {
+          "chunkId": "c1",
+          "content": "# Ferry schedule\n\n| Boat | First stop | Last stop |\n| --- | --- | --- |\n| Willow | Moss Bank | East Landing |",
+          "pageSpan": {"pageStart": 2, "pageEnd": 3}
+        },
+        {
+          "chunkId": "c2",
+          "content": "# Marsh courier\n\n## Reed step\nThe courier crosses a flooded tile without losing its footing.",
+          "pageSpan": {"pageStart": 3, "pageEnd": 3}
+        }
+      ]
+    }
+  }
+}
