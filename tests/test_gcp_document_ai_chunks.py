@@ -1,0 +1,79 @@
+"""Offline contract between saved Layout Parser output and the ingestion QA gate."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ingestion.qa_chunks import run_qa
+from scripts.gcp.document_ai_chunks import adapt_chunks, main
+
+RESPONSE = Path(__file__).resolve().parents[1] / "scripts/gcp/fixtures/document-ai-layout-response.json"
+METADATA = {
+    "book_slug": "marsh-almanac", "edition": "first", "source_file": "excerpt.pdf",
+    "printed_pages": [7, 8, 21], "license_name": "test fixture",
+}
+
+
+def response(*chunks):
+    return {"document": {"chunkedDocument": {"chunks": list(chunks)}}}
+
+
+def test_replay_keeps_parser_text_and_exact_citations_through_qa(tmp_path):
+    output = tmp_path / "layout.jsonl"
+    argv = [str(RESPONSE), str(output), "--book-slug", "marsh-almanac", "--source-file", "excerpt.pdf",
+            "--edition", "first", "--printed-pages", "7,8,21", "--license", "test fixture"]
+    main(argv)
+    stored = output.read_bytes()
+    main([str(RESPONSE), str(tmp_path / "second.jsonl"), *argv[2:]])
+    assert stored == (tmp_path / "second.jsonl").read_bytes()
+    # Accidentally reusing an input or an existing result path preserves its contents.
+    with pytest.raises(SystemExit):
+        main(argv)
+    assert output.read_bytes() == stored
+
+    clean = tmp_path / "clean.jsonl"
+    report = run_qa(output, clean, tmp_path / "quarantine.jsonl")
+    assert (report["total"], report["clean"], report["quarantined"]) == (3, 3, 0)
+    rows = [json.loads(line) for line in clean.read_text(encoding="utf-8").splitlines()]
+    raw = json.loads(RESPONSE.read_text(encoding="utf-8"))["document"]["chunkedDocument"]["chunks"]
+    assert [r["text"] for r in rows] == [c["content"] for c in raw]
+    assert [r["document_ai_chunk_id"] for r in rows] == ["c0", "c1", "c2"]
+    table = rows[1]
+    assert (table["page_start"], table["page_end"], table["printed_pages"]) == (2, 3, [8, 21])
+    assert (table["book_slug"], table["edition"], table["source_file"], table["source_type"], table["license"]) == (
+        "marsh-almanac", "first", "excerpt.pdf", "pdf", "test fixture",
+    )
+
+
+def test_ids_follow_passages_across_reordering_and_renumbering():
+    first, second, third = json.loads(RESPONSE.read_text(encoding="utf-8"))["document"]["chunkedDocument"]["chunks"]
+    original = adapt_chunks(response(first, second, third, {**third, "chunkId": "c3"}), **METADATA)
+    reordered = adapt_chunks(response({**third, "chunkId": "new"}, first, second), **METADATA)
+    assert [r["chunk_id"] for r in reordered] == [original[i]["chunk_id"] for i in (2, 0, 1)]
+    assert len({r["chunk_id"] for r in original}) == 4
+    for field in ("edition", "source_file", "book_slug"):
+        assert adapt_chunks(response(first), **{**METADATA, field: "other"})[0]["chunk_id"] != original[0]["chunk_id"]
+
+
+@pytest.mark.parametrize("span", [
+    {}, {"pageStart": 0, "pageEnd": 1}, {"pageStart": 2, "pageEnd": 1},
+    {"pageStart": 1, "pageEnd": 4}, {"pageStart": True, "pageEnd": 1}, {"pageStart": 1, "pageEnd": "1"},
+])
+def test_invalid_late_span_fails_without_leaving_a_partial_result(span, tmp_path):
+    raw = json.loads(RESPONSE.read_text(encoding="utf-8"))
+    raw["document"]["chunkedDocument"]["chunks"][-1]["pageSpan"] = span
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    output = tmp_path / "bad.jsonl"
+    with pytest.raises(SystemExit) as error:
+        main([str(path), str(output), "--book-slug", "b", "--edition", "1", "--source-file", "p.pdf",
+              "--printed-pages", "7,8,21"])
+    assert error.value.code == 1 and not output.exists()
+
+
+def test_failed_or_ambiguous_responses_are_rejected():
+    first = json.loads(RESPONSE.read_text(encoding="utf-8"))["document"]["chunkedDocument"]["chunks"][0]
+    for payload in ({"error": {"code": 429}}, response(), response(first, first), response({**first, "content": ""})):
+        with pytest.raises(ValueError):
+            adapt_chunks(payload, **METADATA)
