@@ -85,6 +85,11 @@ def pixel_box(annotation: dict[str, Any], size: tuple[int, int] = SIZE) -> Box |
         if type(x) is not int or type(y) is not int or not (0 <= x <= size[0] and 0 <= y <= size[1]):
             return None
         points.append((x, y))
+    # A collapsed polygon can have a large enclosing rectangle. Require four
+    # distinct corners and nonzero signed area before scoring its bounds.
+    edges = zip(points, points[1:] + points[:1], strict=True)
+    if len(set(points)) != 4 or sum(x * y2 - x2 * y for (x, y), (x2, y2) in edges) == 0:
+        return None
     xs, ys = zip(*points, strict=True)
     left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
     return Box(left, top, right, bottom) if left < right and top < bottom else None

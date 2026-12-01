@@ -58,6 +58,16 @@ def test_vision_respects_the_original_map_boundary():
         trial._vision({"responses": [{"textAnnotations": [{"description": "word"}, word]}]}, (600, 320))
 
 
+@pytest.mark.parametrize("points", [
+    [(0, 0), (10, 5), (20, 10), (30, 15)],
+    [(0, 0), (10, 0), (10, 5), (10, 5)],
+])
+def test_collapsed_word_polygon_cannot_score_a_localization_hit(points):
+    word = {"description": "word", "boundingPoly": {"vertices": [{"x": x, "y": y} for x, y in points]}}
+    with pytest.raises(ValueError, match="polygon"):
+        trial._vision({"responses": [{"textAnnotations": [{"description": "word"}, word]}]}, (600, 320))
+
+
 @pytest.mark.parametrize("payload", [
     {"candidates": []},
     {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "{}"}]}}]},
