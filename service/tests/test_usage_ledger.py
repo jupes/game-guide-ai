@@ -54,6 +54,7 @@ from service.usage_ledger import (
     UsageLedgerStore,
     utc_midnight,
 )
+from service.workbench_load import InMemoryWorkbenchLoad
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "sql" / "migrations"
 [LEDGER_SQL_PATH] = sorted(MIGRATIONS.glob("*_usage_ledger.sql"))
@@ -527,12 +528,12 @@ def test_for_account_reads_both_counts_in_one_transaction() -> None:
             _row(0, operation_id="2" * 32, operation="chat_turn", billed_account_id=2),
         ])
     counting = _CountingTxDatabase(inner)
-    day = UsageDay(store, counting)
+    day = UsageDay(store, counting, InMemoryWorkbenchLoad(inner))
 
     result = day.for_account(1, now=now)
 
     assert counting.opened == 1, "for_account must read both counts in one transaction"
-    assert result == DayCount(pilot_chat_turns=2, account_operations=2)
+    assert result == DayCount(pilot_operations=2, account_operations=2)
 
 
 def test_chat_turns_reads_the_pilot_half_alone() -> None:
@@ -544,6 +545,6 @@ def test_chat_turns_reads_the_pilot_half_alone() -> None:
             _row(0, operation_id="0" * 32, operation="chat_turn", billed_account_id=1),
             _row(0, operation_id="1" * 32, operation="tool_invocation", billed_account_id=1),
         ])
-    day = UsageDay(store, inner)
+    day = UsageDay(store, inner, InMemoryWorkbenchLoad(inner))
 
     assert day.chat_turns(now=now) == 1

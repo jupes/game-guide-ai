@@ -453,7 +453,7 @@ class ProbedDay:
 
     def for_account(self, billed_account_id: int, *, now: object) -> DayCount:
         self._enter("for_account")
-        return DayCount(pilot_chat_turns=self.pilot, account_operations=self.account)
+        return DayCount(pilot_operations=self.pilot, account_operations=self.account)
 
 
 # ── Harness ───────────────────────────────────────────────────────────────────

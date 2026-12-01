@@ -1550,15 +1550,14 @@ midnight.
 every campaign and instance, counted in PostgreSQL under the advisory lock;
 `/chat` turns are not counted. The hourly window is `/chat`'s own per-user
 window, so a GM who spends it on tools is throttled on `/chat` too. `/chat`
-checks the per-account day, then the pilot day, both from
-`metering.provider_attempts`; the pilot day counts today's chat turns plus
-every GM's tool attempts against `CHAT_DAILY_CAP`. The tool route does not
-check the per-account cap at all -- a deliberate follow-up, not an oversight
-(agent-forge-harness-u2uj). Two residuals follow, acceptable only because E-8
-forbids enabling any tool before the owner chooses the limits: once a tool is
-enabled, the pilot's daily total can reach twice `CHAT_DAILY_CAP`; and admissions from
-different GMs at the edge can overshoot, because the day check is serialised
-per GM only. Each provider attempt is recorded in the cost ledger under the
+checks the per-account ledger count, then the pilot day. Chat, tools and AI edits
+all count distinct chat turns in `metering.provider_attempts` plus durable tool
+and edit attempts since UTC midnight against `CHAT_DAILY_CAP`. A provider retry
+within one admission uses the same slot. The per-account cap on Workbench
+admissions remains a follow-up (agent-forge-harness-u2uj). Concurrent requests
+can still overshoot the pilot limit because admissions across accounts do not
+reserve a global slot. E-8 requires the owner to choose limits before enabling
+tools. Each provider attempt is recorded in the cost ledger under the
 operation `tool_invocation`, with the attempt row's `operation_id`.
 
 **The cap and the day are shared with AI edits** (bead `1kg.5.5`, I-3, I-4).

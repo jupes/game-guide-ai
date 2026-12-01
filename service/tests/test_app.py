@@ -562,7 +562,7 @@ class _RecordingDay:
 
     def for_account(self, billed_account_id: int, *, now: object) -> DayCount:
         self.calls.append("for_account")
-        return DayCount(pilot_chat_turns=0, account_operations=0)
+        return DayCount(pilot_operations=0, account_operations=0)
 
 
 def test_chat_prompt_over_limit_touches_no_store_write_and_opens_no_usage_operation(

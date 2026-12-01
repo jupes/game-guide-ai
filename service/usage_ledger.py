@@ -57,6 +57,7 @@ from .usage_capture import (
     STATUS_OK,
     AttemptRow,
 )
+from .workbench_load import WorkbenchLoad
 
 # ── The vocabularies ─────────────────────────────────────────────────────────
 #
@@ -678,7 +679,7 @@ class LedgerWriter:
 class DayCount(NamedTuple):
     """Both daily caps' counts for one account, read together (u2uj)."""
 
-    pilot_chat_turns: int
+    pilot_operations: int
     account_operations: int
 
 
@@ -692,7 +693,7 @@ def utc_midnight(now: datetime) -> datetime:
 
 
 class UsageDayReader(Protocol):
-    """Both daily caps' counts, read from the ledger."""
+    """The pilot day across chat and Workbench, and the account's ledger operations."""
 
     def chat_turns(self, *, now: datetime) -> int:
         """The pilot day's chat half: `chat_turn` operations since `now`'s UTC
@@ -705,17 +706,17 @@ class UsageDayReader(Protocol):
 
 
 class UsageDay:
-    """Both daily caps' counts (agent-forge-harness-u2uj), read from the rows
-    the ledger already holds -- no count of its own to drift out of step with
-    what was actually attempted. Built beside the `LedgerWriter` by
-    `service.service_runtime._build_stores`, with the opposite posture: the writer's
-    failure is swallowed (a lost write is an uncounted turn, a follow-up's
-    concern), a read failure raises, and the caller (`/chat`, the tool route)
-    answers it 503 rather than let the turn through uncounted."""
+    """The pilot day counts distinct chat turns in the ledger plus durable tool
+    and edit admissions. Provider retries within a single operation spend no
+    extra slot. The per-account cap still counts ledger operations.
 
-    def __init__(self, store: UsageLedgerStore, db: TransactionalDatabase) -> None:
+    Reads raise on failure so admission can return 503. The ledger writer is
+    best effort, so a lost chat write can still leave a turn uncounted."""
+
+    def __init__(self, store: UsageLedgerStore, db: TransactionalDatabase, workbench: WorkbenchLoad) -> None:
         self._store = store
         self._db = db
+        self._workbench = workbench
 
     def chat_turns(self, *, now: datetime) -> int:
         midnight = utc_midnight(now)
@@ -725,6 +726,7 @@ class UsageDay:
     def for_account(self, billed_account_id: int, *, now: datetime) -> DayCount:
         midnight = utc_midnight(now)
         with self._db.transaction() as unit:
-            pilot = self._store.chat_turns_since(unit, since=midnight)
+            chats = self._store.chat_turns_since(unit, since=midnight)
+            workbench = self._workbench.attempts_since(unit, midnight)
             account = self._store.operations_since(unit, billed_account_id, since=midnight)
-        return DayCount(pilot_chat_turns=pilot, account_operations=account)
+        return DayCount(pilot_operations=chats + workbench, account_operations=account)

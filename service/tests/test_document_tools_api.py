@@ -210,7 +210,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     ledger_store = InMemoryUsageLedgerStore(ledger_db)
     made = World(
         db, messages, stores, tools, dict(document_executors(tools)), llm, factory, Sink(ledger_store, ledger_db),
-        UsageDay(ledger_store, ledger_db), outcomes,
+        UsageDay(ledger_store, ledger_db, stores.load), outcomes,
     )
     overrides: dict[Callable[..., Any], Callable[..., Any]] = {
         tool_invocations_api.get_invocation_stores: lambda: made.stores,

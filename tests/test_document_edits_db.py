@@ -121,6 +121,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             db.close()
 
 
+def test_chat_pilot_day_counts_pending_tool_and_edit_admissions_once(world: World) -> None:
+    day = UsageDay(PostgresUsageLedgerStore(), world.db, world.stores.load)
+    key = "inv_db_pilot_day_00001"
+    assert isinstance(world.submit_tool(key), tool_invocations.Admission)
+    assert isinstance(world.submit(), document_edits.EditAdmission)
+    assert isinstance(world.submit_tool(key), tool_invocations.Replay)
+    assert isinstance(world.submit(), EditInvocation)
+
+    counts = day.for_account(world.user.user_id, now=NOW)
+    assert counts.pilot_operations == 2
+    assert counts.account_operations == 0  # Neither admission has reached a provider.
+    assert day.for_account(world.user.user_id, now=NOW + timedelta(days=1)).pilot_operations == 0
+
+
 def test_parallel_submissions_share_one_attempt_and_its_working_status(world: World) -> None:
     ready = Barrier(2, timeout=10)
 
@@ -684,7 +698,7 @@ def test_signed_tool_and_edit_attempts_hide_foreign_receipts(
     overrides = {
         appmod.get_auth_store: lambda: PostgresAuthStore(db=world.db),
         appmod.get_timeline_database: lambda: world.db,
-        appmod.get_usage_day: lambda: UsageDay(PostgresUsageLedgerStore(), world.db),
+        appmod.get_usage_day: lambda: UsageDay(PostgresUsageLedgerStore(), world.db, world.stores.load),
         tool_invocations_api.get_tool_settings: lambda: settings,
         tool_invocations_api.get_clock: lambda: clock,
         document_edits_api.get_edit_settings: lambda: True,

@@ -191,7 +191,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     factory = ProviderClientFactory(client_builders={DEFAULT_ALIAS: llm})
     outcomes: list[str] = []
     executors = {**document_tools.document_executors(doc_tools), **ce.card_executors()}
-    usage_day = UsageDay(InMemoryUsageLedgerStore(db), db)
+    usage_day = UsageDay(InMemoryUsageLedgerStore(db), db, stores.load)
     made = World(db, messages, stores, executors, llm, factory, None, Sink(), outcomes, usage_day)
     overrides: dict[Callable[..., Any], Callable[..., Any]] = {
         tool_invocations_api.get_invocation_stores: lambda: made.stores,

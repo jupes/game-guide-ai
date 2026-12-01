@@ -182,7 +182,7 @@ class _FixedDay:
         return self.pilot
 
     def for_account(self, billed_account_id: int, *, now: datetime) -> DayCount:
-        return DayCount(pilot_chat_turns=self.pilot, account_operations=self.account)
+        return DayCount(pilot_operations=self.pilot, account_operations=self.account)
 
 
 class _BrokenDay:

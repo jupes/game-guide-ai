@@ -105,7 +105,7 @@ def test_a_refused_prompt_never_reaches_the_throttle_or_the_daily_cap(env, monke
 
         def for_account(self, billed_account_id: int, *, now: object) -> DayCount:
             calls.append("daily_cap")
-            return DayCount(pilot_chat_turns=0, account_operations=0)
+            return DayCount(pilot_operations=0, account_operations=0)
 
     monkeypatch.setattr(chat_api, "check_chat_request", lambda user_id: calls.append("throttle"))
     monkeypatch.setitem(app.dependency_overrides, get_usage_day, lambda: _RecordingDay())

@@ -207,7 +207,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     ledger_store = InMemoryUsageLedgerStore(db)
     made = World(
         db, messages, stores, {tool: Recording(tool) for tool in ToolId}, FakeLLM(), Sink(ledger_store, db),
-        UsageDay(ledger_store, db),
+        UsageDay(ledger_store, db, stores.load),
     )
     factory = ProviderClientFactory(client_builders={DEFAULT_ALIAS: made.llm})
     overrides: dict[Callable[..., Any], Callable[..., Any]] = {
@@ -1179,12 +1179,16 @@ def test_f4_the_pilot_day_counts_chat_turns_and_every_gms_tool_attempts(world: W
     app.dependency_overrides[get_service] = lambda: _ChatService()
     monkeypatch.setattr(config, "CHAT_DAILY_CAP", 3)
     mine, theirs = world.table(), world.table(GM_B)
-    world.now[0] = datetime.now(UTC)
+    monkeypatch.setattr(usage_capture, "ledger_clock", world.clock)
+    world.executors[ToolId.NPC].behaviour = _one_provider_call
     _as(GM_B)
-    assert post(client, theirs, invocation_id=INV).status_code == 200
-    assert post(client, theirs, invocation_id=INV2).status_code == 200
+    assert post(client, theirs, invocation_id=INV).json()["status"] == "done"
+    assert post(client, theirs, invocation_id=INV2).json()["status"] == "done"
+    assert len(world.sink.rows) == 2
     _as(GM_A)
-    assert client.post("/chat", json={"prompt": "a question"}).status_code == 200, "tools alone never close chat"
+    assert client.post("/chat", json={"prompt": "a question"}).status_code == 200
+    chat = client.post("/chat", json={"prompt": "one more"})
+    assert chat.status_code == 429 and chat.headers["x-chat-throttled"] == "daily"
     refused = post(client, mine, invocation_id=INV3)
     assert refused.status_code == 429
     assert _error(refused) == {"code": "throttled_daily", "retryable": False,
@@ -1673,9 +1677,7 @@ class _ChatService:
                attachment_context: Any = None, attachment_label: Any = None) -> ChatResponse:
         # agent-forge-harness-u2uj: the pilot day now counts from the ledger, so
         # a chat turn must record at least one attempt to be seen by it -- as a
-        # real turn always does (the embedding call alone spends it). Without
-        # this, f4's "tools alone never close chat" control would write zero
-        # ledger rows and prove nothing about the pilot day counting chat too.
+        # real turn does when it sends an embedding request).
         operation = usage_capture.current_operation()
         if operation is not None:
             usage_capture.AttemptRecorder(

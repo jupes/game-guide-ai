@@ -65,6 +65,7 @@ from service.usage_ledger import (
     StoredAttempt,
     UsageDay,
 )
+from service.workbench_load import InMemoryWorkbenchLoad
 
 _REQUEST = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
 #: After the seed's effective_from, so a generation row is priced by it.
@@ -156,7 +157,7 @@ def usage_day(ledger: _Ledger, monkeypatch: pytest.MonkeyPatch) -> UsageDay:
     """The daily caps' reader (agent-forge-harness-u2uj), over the SAME twin
     `ledger` writes into -- a turn that spends the ledger is a turn the caps
     see, with no gap between the write and the read."""
-    day = UsageDay(ledger.store, ledger)
+    day = UsageDay(ledger.store, ledger, InMemoryWorkbenchLoad(ledger.inner))
     monkeypatch.setitem(appmod._state, "usage_day", day)
     return day
 
@@ -323,7 +324,8 @@ def test_a_turn_that_fails_after_a_provider_attempt_spends_the_pilot_day(
     # from an EMPTY twin -- without it, a bug that always refuses could not
     # be told apart from this test correctly proving the ledger is read.
     empty = _Ledger()
-    monkeypatch.setitem(appmod._state, "usage_day", UsageDay(empty.store, empty))
+    empty_day = UsageDay(empty.store, empty, InMemoryWorkbenchLoad(empty.inner))
+    monkeypatch.setitem(appmod._state, "usage_day", empty_day)
     control_first = _post(_client(_service(_ScriptedLLM([_timed_out()]))), mode="sage", conversation_id="c-3")
     assert control_first.status_code == 502
     control_second = _post(_client(_service(_ScriptedLLM([_timed_out()]))), mode="sage", conversation_id="c-4")
