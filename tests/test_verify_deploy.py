@@ -17,8 +17,12 @@ Run from repo root:
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts" / "verify_deploy.py"
 
@@ -196,3 +200,79 @@ def test_an_unresolved_digest_falls_back_to_the_tag() -> None:
     rather than start passing everything."""
     assert V.evaluate(service(), revision(IMAGE), IMAGE, "") == []
     assert V.evaluate(service(), revision(DIGEST), IMAGE, "") != []
+
+
+URL = "https://game-guide-ai-abc-uc.a.run.app"
+
+
+def test_ci_passes_the_verified_origin_to_the_token_step(monkeypatch, tmp_path) -> None:
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    description = service()
+    description["status"]["url"] = URL
+    monkeypatch.setattr(V, "_gcloud_json", lambda *args: description if "services" in args else revision())
+    assert V.main(["verify", "svc", "region", "project", IMAGE]) == 0
+    assert output.read_text().strip() == f"service_url={URL}"
+
+
+@pytest.mark.parametrize(("code", "body", "healthy"), [
+    (200, {"ready": True, "migrations": "current"}, True),
+    (200, {"ready": True, "migrations": "failed"}, False),
+    (200, {"ready": True, "migrations": "unavailable"}, False),
+    (200, {"ready": False, "migrations": "current"}, False),
+    (200, {"ready": 1, "migrations": "current"}, False),
+    (200, {}, False),
+    (200, [], False),
+    (200, b"invalid", False),
+    (302, {"ready": True, "migrations": "current"}, False),
+    (503, {"ready": True, "migrations": "current"}, False),
+])
+def test_health_requires_both_fields_and_http_success(monkeypatch, code, body, healthy) -> None:
+    def curl(args, *, input, **kwargs):
+        assert args[-1] == URL + "/healthz"
+        assert input == b"Authorization: Bearer fixture-token\n"
+        assert all("fixture-token" not in arg for arg in args)
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        return subprocess.CompletedProcess(args, 0, data + f"\n{code}".encode())
+
+    monkeypatch.setattr(V.subprocess, "run", curl)
+    assert V._probe_health(URL, "fixture-token", 10)[0] is healthy
+
+
+@pytest.mark.parametrize(("replies", "expected", "elapsed"), [
+    ([(False, "ready=False"), (True, "ready=True")], 0, 5),
+    ([(False, "migrations=unavailable"), (False, "migrations=failed")], 1, 8),
+    ([(False, "HTTP 403")], 1, 0),
+])
+def test_health_cli_waits_within_the_cold_start_budget(monkeypatch, replies, expected, elapsed) -> None:
+    now = 0.0
+    results = iter(replies)
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def probe(url, token, timeout):
+        assert (url, token) == (URL, "fixture")
+        assert 0 < timeout <= 8 - now
+        return next(results)
+
+    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", "fixture")
+    monkeypatch.setattr(V, "HEALTH_WAIT_SECONDS", 8)
+    monkeypatch.setattr(V.time, "monotonic", lambda: now)
+    monkeypatch.setattr(V.time, "sleep", sleep)
+    monkeypatch.setattr(V, "_probe_health", probe)
+    assert V.main(["verify", "--health", URL]) == expected
+    assert now == elapsed
+
+
+@pytest.mark.parametrize(("url", "token"), [
+    ("https://example.org", "fixture"),
+    ("https://svc.run.app@example.org", "fixture"),
+    ("http://svc.run.app", "fixture"),
+    (URL, ""),
+])
+def test_invalid_probe_configuration_stops_before_http(monkeypatch, url, token) -> None:
+    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", token)
+    monkeypatch.setattr(V, "_probe_health", lambda *args: pytest.fail("unexpected request"))
+    assert V.main(["verify", "--health", url]) == 1

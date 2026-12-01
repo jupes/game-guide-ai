@@ -427,8 +427,15 @@ and the `secrets` context cannot gate a job — so `DEPLOY_TARGET` alone starts 
 with no credentials that fails at `docker push`.
 
 Merge to `master` → the `deploy` job authenticates via WIF and runs `deploy.sh`,
-then `scripts/verify_deploy.py` asks Cloud Run whether the image it just pushed is
-really serving 100% of traffic. Until `DEPLOY_TARGET` exists the job is **skipped**,
+then `scripts/verify_deploy.py` confirms that the image serves 100% of traffic.
+CI mints a fresh deployer ID token with the service's canonical URL as its audience.
+It calls `/healthz` at that URL and allows up to 90 seconds for HTTP 200 with
+`ready: true` and `migrations: "current"`. A 401 or 403 fails immediately. Check
+the audience and the deployer's `run.routes.invoke` permission if that happens.
+`/healthz` reports the instance's current migration state. After a startup
+database outage, a store-dependent request triggers recovery. An idle revision
+that stays degraded throughout the probe fails verification.
+Until `DEPLOY_TARGET` exists the job is **skipped**,
 not green (`x5bz.1.7` — a green deploy job used to mean nothing at all).
 Watch: `gh run watch` and `gcloud run revisions list --service game-guide-ai --region "$REGION"`.
 
@@ -470,6 +477,7 @@ two terminals:**
 gcloud run services proxy game-guide-ai --project="$PROJECT" --region="$REGION"
 
 # Terminal 2
+curl --fail --silent http://127.0.0.1:8080/healthz | jq -e '.ready == true and .migrations == "current"'
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/auth/me   # 401 = auth build
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/openapi.json   # 404 = API docs hidden
 ```
@@ -913,11 +921,11 @@ class. A lease lasts 300 s: the job of an instance that stopped mid-run shows as
 ## 13. The media bucket (DEFERRED — `1kg.9.5`)
 
 **Documentation only. UNVERIFIED: none of these commands has been run.**
-Nothing reads a bucket yet: the Cloud Storage object store exists
-(`service/media_gcs.py`, `1kg.8.1.4`), but nothing in the running service builds
-it until slice b (`1kg.8.1.2`) wires the media settings into startup, and the
-media capability ships off (Q-5). `1kg.9.5` runs these steps, and checks each
-flag against the current `gcloud storage` reference.
+The service reads the media settings at startup. Configuring a store registers
+the media jobs, including cleanup after the upload routes are switched off.
+The upload routes require `WORKBENCH_MEDIA_ENABLED=true` and ship off by
+default (Q-5). Provisioning the bucket and verifying the deployment are tracked
+in `1kg.9.5`.
 
 What the bucket must be (media ADR MS-1): **private**, **regional** (the
 service's region), **uniform bucket-level access**, **public access
@@ -963,8 +971,10 @@ without it refuses to start (`MediaStoreNotBuilt`, at startup, whether or not
 the database is reachable). The object-store
 role is enough: the store creates, reads, lists and deletes objects and never
 reads the bucket itself (it switches off the client's own background read of
-bucket metadata, `DISABLE_GCS_PYTHON_CLIENT_OTEL_BUCKET_METADATA`). No key and
-no credentials file: the client uses the runtime service account.
+bucket metadata, `DISABLE_GCS_PYTHON_CLIENT_OTEL_BUCKET_METADATA`). The first
+object operation uses the runtime service account. If credentials are
+unavailable, uploads return a retryable 503. A later object operation retries
+credential lookup while the database and job driver remain available.
 
 ```bash
 # UNVERIFIED — not run, and only when the owner switches media on (Q-5).
@@ -975,7 +985,9 @@ gcloud run services update game-guide-ai --region="$REGION"   --update-env-vars=
 ```
 
 For Compose or a local run against `fake-gcs-server`, the client honours
-`STORAGE_EMULATOR_HOST` by itself and then uses no credentials at all.
+`STORAGE_EMULATOR_HOST` and uses anonymous credentials. Keep both
+`STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE` unset on Cloud Run so
+the client sends bucket traffic to the standard Cloud Storage endpoint.
 
 ## 14. Sign in with Google (owner steps)
 

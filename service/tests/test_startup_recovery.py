@@ -11,13 +11,16 @@ Nothing here dials a database. `migrate` is a stub, as in
 from __future__ import annotations
 
 import logging
+from unittest.mock import Mock
 
 import psycopg
 import pytest
 from fastapi import HTTPException
+from google.auth.exceptions import DefaultCredentialsError
+from google.cloud import storage
 
 from service import app as appmod
-from service import auth_store, history, service_runtime
+from service import auth_store, history, media_objects, service_runtime
 from service.db import Database
 from service.migrations import MigrationDriftError, Mode, Report
 
@@ -81,6 +84,34 @@ def test_the_schema_is_checked_in_the_mode_the_deployment_runs_in(degraded, monk
     calls = _migrate(monkeypatch, CURRENT)
     appmod.recover_database()
     assert calls[0]["mode"] is Mode.VERIFY
+
+
+def test_database_recovery_serves_requests_while_media_credentials_are_unavailable(degraded, monkeypatch):
+    _migrate(monkeypatch, CURRENT)
+    appmod._state["media_settings"] = media_objects.MediaSettings(enabled=True, store="gcs", bucket="test-media")
+    client = Mock(side_effect=DefaultCredentialsError("private credential path"))
+    monkeypatch.setattr(storage, "Client", client)
+
+    assert isinstance(appmod.get_auth_store(), auth_store.PostgresAuthStore)
+    assert appmod.healthz()["migrations"] == "current"
+    assert appmod._job_driver() is not None
+    media = appmod._media()
+    assert media is not None
+    client.assert_not_called()
+
+    key = "tmp/" + "a" * 32
+    with pytest.raises(media_objects.ObjectStoreUnavailable) as caught:
+        media.objects.stat_object(key)
+    assert caught.value.__context__ is None and "private" not in str(caught.value)
+    client.assert_called_once_with()
+
+    client.side_effect = None
+    bucket = client.return_value.bucket.return_value
+    bucket.get_blob.return_value = None
+    assert media.objects.stat_object(key) is None
+    assert media.objects.stat_object(key) is None
+    assert client.call_count == 2 and bucket.get_blob.call_count == 2
+    client.return_value.bucket.assert_called_once_with("test-media")
 
 
 def test_a_database_that_is_still_away_costs_one_short_look_every_fifteen_seconds(degraded, monkeypatch, caplog):
