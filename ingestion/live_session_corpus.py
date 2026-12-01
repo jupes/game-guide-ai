@@ -110,10 +110,11 @@ def validate_scene(scene: Scene) -> set[str]:
                 raise ValueError(f"{location}: missing entity reference")
             if label.code in {"T12", "T13"} and evidence is None:
                 raise ValueError(f"{location}: missing supporting campaign fact")
-            if label.code == "T03" and (
-                evidence is None or evidence.field != "portrait" or evidence.visibility != "eligible"
-            ):
-                raise ValueError(f"{location}: portrait trigger needs an eligible portrait reference")
+            if label.code == "T03":
+                if evidence is None or evidence.field != "portrait" or evidence.visibility != "eligible":
+                    raise ValueError(f"{location}: portrait trigger needs an eligible portrait reference")
+                if not any(other.code in {"T01", "T02"} and other.entity == label.entity for other in event.labels):
+                    raise ValueError(f"{location}: portrait trigger needs a mention or introduction of the same NPC")
             if label.code == "T14" and (evidence is None or evidence.visibility != "gm_only"):
                 raise ValueError(f"{location}: secret trigger needs a GM-only fact reference")
             codes.add(label.code)

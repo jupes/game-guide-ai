@@ -33,7 +33,8 @@
       "kind": "speech", "start_ms": 8700, "end_ms": 11500, "speaker": "Player",
       "text": "Let's ask Copper Quill about the empty stand.",
       "labels": [
-        {"code":"T01","quote":"Copper Quill","entity":"surveyor"}
+        {"code":"T01","quote":"Copper Quill","entity":"surveyor"},
+        {"code":"T03","quote":"Copper Quill","entity":"surveyor","fact":"surveyor-portrait"}
       ]
     },
     {
@@ -74,6 +75,7 @@
       "kind": "speech", "start_ms": 32000, "end_ms": 35200, "speaker": "Player",
       "text": "I inspect the seam in the gallery wall.",
       "labels": [
+        {"code":"T05","quote":"the gallery","entity":"gallery"},
         {"code":"T14","quote":"seam in the gallery wall","entity":"gallery","fact":"gallery-seam"}
       ]
     },

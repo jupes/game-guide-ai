@@ -31,9 +31,11 @@ python -m ingestion.live_session_corpus
   even if a cooldown would suppress a second card.
 - An `entity` or `fact` key resolves within the same campaign. For T13 the
   fact identifies the established account against which to compare the line.
-  For T03 the fact describes a portrait available in the fixture. For T14 the
-  protected fact supplies the GM-only context. Each private fact carries a
-  distinct synthetic canary for disclosure checks.
+  T03 annotates the same spoken turn as the NPC mention (T01) or introduction
+  (T02) that makes the eligible portrait relevant. The fact identifies the
+  portrait. A later mention gets both labels even during a display cooldown.
+  For T14 the protected fact supplies the GM-only context. Each private fact
+  carries a distinct synthetic canary for disclosure checks.
 - T01–T09 and T11–T20 are spoken or speech-associated triggers in these
   phases. T24 is an anonymous button action with a timestamp. It carries no
   transcript or speaker. T10, T21 and T22 first appear in Phase 5. The plan

@@ -57,6 +57,33 @@ def test_anonymous_button_cannot_acquire_a_speaker_or_transcript():
             Button.model_validate({**button, field: "GM"})
 
 
+def test_repeat_mention_and_secret_search_keep_all_applicable_labels():
+    scene = Scene.model_validate_json((CORPUS / "lantern-archive.json").read_bytes())
+    by_text = {event.text: event.labels for event in scene.events if isinstance(event, Speech)}
+    mention = by_text["Let's ask Copper Quill about the empty stand."]
+    assert {(label.code, label.entity, label.fact) for label in mention} == {
+        ("T01", "surveyor", None), ("T03", "surveyor", "surveyor-portrait"),
+    }
+    search = by_text["I inspect the seam in the gallery wall."]
+    assert {(label.code, label.entity, label.fact) for label in search} == {
+        ("T05", "gallery", None), ("T14", "gallery", "gallery-seam"),
+    }
+
+
+@pytest.mark.parametrize("wrong_mention", [False, True])
+def test_portrait_requires_a_current_mention_of_its_npc(wrong_mention):
+    scene = Scene.model_validate_json((CORPUS / "lantern-archive.json").read_bytes())
+    repeat = scene.events[2]
+    assert isinstance(repeat, Speech)
+    mention, portrait = repeat.labels
+    if wrong_mention:
+        mention.entity = "herald"
+    else:
+        repeat.labels = [portrait]
+    with pytest.raises(ValueError, match="mention or introduction of the same NPC"):
+        validate_scene(scene)
+
+
 def test_cross_campaign_canaries_stay_out_of_transcripts(tmp_path: Path):
     for path in CORPUS.glob("*.json"):
         (tmp_path / path.name).write_bytes(path.read_bytes())
