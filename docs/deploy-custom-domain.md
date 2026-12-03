@@ -48,6 +48,25 @@ gcloud functions describe billing-killswitch --v2 --region=us-central1 \
   --project="$project" --format='yaml(state,eventTrigger.pubsubTopic)'
 ```
 
+## Install Terraform in Cloud Shell
+
+Check `terraform version -json`. A working CLI prints a JSON object with a
+`terraform_version` field. Some Cloud Shell images ship a placeholder that prints
+installation instructions and exits successfully. For Linux x86_64, the block
+below installs the tested CLI under the operator's home directory and verifies
+the ZIP against the SHA-256 from HashiCorp's signed release manifest. Run it from
+the checkout; the subshell preserves the current directory. In later sessions
+the `export PATH` line selects the installed binary again.
+[HashiCorp release verification](https://developer.hashicorp.com/terraform/tutorials/cli/verify-archive)
+
+```bash
+tfdir="$HOME/.local/share/realmtavern/terraform-1.17.3"
+mkdir -p "$tfdir" &&
+curl -fsSL https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip -o "$tfdir/cli.zip" &&
+(cd "$tfdir" && echo 'c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510  cli.zip' | sha256sum -c - && python3 -m zipfile -e cli.zip . && chmod 755 terraform) &&
+export PATH="$HOME/.local/share/realmtavern/terraform-1.17.3:$PATH" && terraform version -json
+```
+
 ## Provision from Cloud Shell
 
 Open the project's [regular Cloud Shell](https://console.cloud.google.com/home/dashboard?cloudshell=true&project=game-guide-ai-cloud)
