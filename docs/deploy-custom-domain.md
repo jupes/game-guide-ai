@@ -42,7 +42,7 @@ account-wide budgets that also cover the project.
 ```bash
 project=game-guide-ai-cloud
 billing_account=$(gcloud billing projects describe "$project" --format='value(billingAccountName)')
-gcloud billing budgets list --billing-account="${billing_account#billingAccounts/}" \
+gcloud billing budgets list --billing-account="${billing_account#billingAccounts/}" --billing-project="$project" \
   --format='yaml(displayName,amount,budgetFilter,thresholdRules,notificationsRule.pubsubTopic)'
 gcloud functions describe billing-killswitch --v2 --region=us-central1 \
   --project="$project" --format='yaml(state,eventTrigger.pubsubTopic)'
@@ -60,7 +60,14 @@ bash scripts/gcp/domain/provision.sh apply "$monthly_usd"
 ```
 
 The command inspects the existing budget, Pub/Sub trigger and deployment target
-before allocating resources. If the amount is out of date, edit the existing
+before allocating resources. The Budgets API uses `game-guide-ai-cloud` for
+request quota. If Google reports `SERVICE_DISABLED`, enable the API with
+`gcloud services enable billingbudgets.googleapis.com --project=game-guide-ai-cloud`
+and retry. The operator needs `serviceusage.services.use` on the quota project
+and `billing.budgets.list` on the linked billing account.
+[Google Cloud quota projects](https://docs.cloud.google.com/docs/quotas/set-quota-project)
+
+If the amount is out of date, edit the existing
 project budget and rerun. If Compute Engine or IAP needs enabling, it shows
 the API command and asks before enabling it. A fresh Terraform plan creates ten resources. Review the
 project, names and costs, then type `yes` at the prompt. Use `plan` in place of
