@@ -22,8 +22,20 @@ def gcloud(*args: str) -> Any:
         )
         return json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        # gcloud can include request details in its diagnostics. Print only the read command.
-        command = " ".join(part for part in args if not part.startswith("--format"))
+        # Quota/API failures can be reported as permission errors. Keep account identifiers private.
+        command = " ".join(part for part in args if not part.startswith("--"))
+        if isinstance(exc, subprocess.CalledProcessError):
+            reason = re.search(r"(?m)^\s*reason:\s*([A-Z][A-Z0-9_]+)\s*$", exc.stderr or "")
+            if (reason and reason[1] == "SERVICE_DISABLED" and args[:3] == ("billing", "budgets", "list")
+                    and "billingbudgets.googleapis.com" in exc.stderr):
+                project = next((arg.split("=", 1)[1] for arg in args if arg.startswith("--billing-project=")), None)
+                if project:
+                    raise ValueError(
+                        "Google reported SERVICE_DISABLED. Enable the Budgets API and retry.\n"
+                        f"gcloud services enable billingbudgets.googleapis.com --project={project}"
+                    ) from exc
+            if reason:
+                raise ValueError(f"Could not run gcloud {command}. Google reported {reason[1]}.") from exc
         raise ValueError(f"Could not run gcloud {command}. Verify the resource and your read access.") from exc
 
 
@@ -111,7 +123,7 @@ def check_budget(
         if current < (monthly_usd, 0):
             raise ValueError(
                 f"{detail} To raise this existing budget, run this command.\n"
-                f"gcloud billing budgets update {name} --budget-amount={monthly_usd}USD"
+                f"gcloud billing budgets update {name} --budget-amount={monthly_usd}USD --billing-project={project}"
             )
         raise ValueError(f"{detail} Review current-month spend before lowering the cutoff.")
     return resource[2], credit_bases[credits]
@@ -134,7 +146,8 @@ def check(project: str, monthly_usd: int) -> str:
     function = obj(gcloud("functions", "describe", FUNCTION, "--v2", f"--project={project}", f"--region={REGION}",
                           f"--format=json({fields},serviceConfig.environmentVariables.GCP_PROJECT)"))
     topic_id = function_topic(function, project, number)
-    budgets = gcloud("billing", "budgets", "list", f"--billing-account={account.split('/')[1]}", "--format=json")
+    budgets = gcloud("billing", "budgets", "list", f"--billing-account={account.split('/')[1]}",
+                     f"--billing-project={project}", "--format=json")
     budget_id, basis = check_budget(budgets, project, number, topic_id, monthly_usd, account=account)
     return (f"Verified monthly USD budget {budget_id} ({basis}) for {project} ({number}). "
             f"Topic projects/{project}/topics/{topic_id} routes to {FUNCTION} in {REGION}.")

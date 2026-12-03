@@ -45,6 +45,7 @@ def test_inventory_reads_linked_account_and_normalizes_project_references(monkey
             assert "--v2" in args and f"--project={PROJECT}" in args and "--region=us-central1" in args
             return function()
         assert args[:3] == ("billing", "budgets", "list") and "--billing-account=example" in args
+        assert f"--billing-project={PROJECT}" in args
         return [expected, unrelated]
 
     monkeypatch.setattr(preflight, "gcloud", read)
@@ -92,7 +93,8 @@ def test_only_a_validated_existing_budget_below_the_ceiling_gets_an_update_comma
     message = str(error.value)
     assert "43.125 USD" in message and "47 USD" in message
     assert message.splitlines()[-1] == (
-        "gcloud billing budgets update billingAccounts/example/budgets/example --budget-amount=47USD"
+        "gcloud billing budgets update billingAccounts/example/budgets/example "
+        f"--budget-amount=47USD --billing-project={PROJECT}"
     )
     for invalid in ("billingAccounts/other/budgets/example", f"{ACCOUNT}/budgets/bad; command"):
         data["name"] = invalid
@@ -110,3 +112,20 @@ def test_active_named_function_alone_is_insufficient():
     data["serviceConfig"]["environmentVariables"]["GCP_PROJECT"] = "different-project"
     with pytest.raises(ValueError, match="target"):
         preflight.function_topic(data, PROJECT, NUMBER)
+
+
+def test_disabled_budgets_api_shows_project_fix_and_redacts_provider_diagnostics(monkeypatch):
+    def disabled(cmd, **kwargs):
+        raise preflight.subprocess.CalledProcessError(1, cmd, stderr=(
+            "user@example.com cannot access billingAccounts/private-account\n"
+            "    service: billingbudgets.googleapis.com\n  reason: SERVICE_DISABLED\n"
+        ))
+
+    monkeypatch.setattr(preflight.subprocess, "run", disabled)
+    with pytest.raises(ValueError) as error:
+        preflight.gcloud("billing", "budgets", "list", "--billing-account=private-account",
+                         f"--billing-project={PROJECT}", "--format=json")
+    message = str(error.value)
+    assert "SERVICE_DISABLED" in message
+    assert message.endswith(f"gcloud services enable billingbudgets.googleapis.com --project={PROJECT}")
+    assert "example.com" not in message and "private-account" not in message

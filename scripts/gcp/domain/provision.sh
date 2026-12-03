@@ -28,6 +28,15 @@ case ${1:-} in
     ;;
 esac
 
+# Some Cloud Shell images have a command named terraform that prints installation
+# help and exits successfully. Check for a real CLI before any cloud changes.
+if ! CHECKPOINT_DISABLE=1 terraform version -json 2>/dev/null | python3 -c \
+  'import json, sys; sys.exit(not json.load(sys.stdin).get("terraform_version"))' 2>/dev/null; then
+  echo 'Terraform CLI unavailable. Install it in your home directory and select it in PATH.' >&2
+  echo 'See docs/deploy-custom-domain.md#install-terraform-in-cloud-shell.' >&2
+  exit 1
+fi
+
 python3 "$module/check_budget.py" --project "$project" --monthly-usd "$2"
 gcloud run services describe game-guide-ai --region=us-central1 --project="$project" \
   --format='table(metadata.name,status.url)'
