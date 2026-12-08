@@ -20,8 +20,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from service.model_catalog import DEFAULT_ALIAS
+
 # --- Model registry (lazy factories; building a generator imports its SDK only
 #     when actually used, so importing this module / known_models() stays light) --
+
+def _baseline() -> object:
+    from service.providers import ProviderClientFactory
+
+    return ProviderClientFactory().client_for(DEFAULT_ALIAS)
+
 
 def _openai(model: str) -> Callable[[], object]:
     def build() -> object:
@@ -48,7 +56,7 @@ def _ollama(model: str) -> Callable[[], object]:
 
 # label -> factory building a LangChain chat model for the generate node.
 MODEL_REGISTRY: dict[str, Callable[[], object]] = {
-    "gpt-4o-mini": _openai("gpt-4o-mini"),
+    DEFAULT_ALIAS: _baseline,
     "gemma4:12b": _ollama("gemma4:12b"),
 }
 
@@ -120,10 +128,19 @@ def compare(services: dict, cases, *, evaluator, langfuse=None) -> dict:
 
 
 def build_services(labels) -> dict:
-    """label -> RagService(model=label, llm_client=<that generator>). `model=label` tags
-    the Langfuse traces with the real generator (the injected client is what actually runs)."""
+    """Keep the baseline on the service's production factory. Experimental labels
+    use their chosen generator without becoming enabled production models."""
+    from service.providers import ProviderClientFactory
     from service.rag import RagService
-    return {label: RagService(model=label, llm_client=build_generator(label)) for label in labels}
+
+    services = {}
+    for label in labels:
+        if label == DEFAULT_ALIAS:
+            services[label] = RagService(model=label)
+        else:
+            factory = ProviderClientFactory(client_builders={label: build_generator(label)})
+            services[label] = RagService(model=label, factory=factory)
+    return services
 
 
 def ensure_dataset(langfuse, name: str, cases) -> None:  # pragma: no cover - live-only
