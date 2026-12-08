@@ -19,6 +19,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import threading
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -276,3 +279,56 @@ def test_invalid_probe_configuration_stops_before_http(monkeypatch, url, token) 
     monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", token)
     monkeypatch.setattr(V, "_probe_health", lambda *args: pytest.fail("unexpected request"))
     assert V.main(["verify", "--health", url]) == 1
+    assert V.main(["verify", "--document-policy", url]) == 1
+
+
+@pytest.mark.parametrize(("code", "mime", "policies", "marker", "expected"), [
+    (200, "text/html; charset=utf-8", [V.DOCUMENT_POLICY], "player-table", 0),
+    (200, "text/html", [], "player-table", 1),
+    (200, "text/html", [V.DOCUMENT_POLICY, V.DOCUMENT_POLICY], "player-table", 1),
+    (200, "text/html", ["camera=(), microphone=(self), geolocation=(), payment=()"], "player-table", 1),
+    (200, "text/html", [V.DOCUMENT_POLICY], "root", 1),
+    (200, "application/json", [V.DOCUMENT_POLICY], "player-table", 1),
+    (302, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
+    (403, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
+])
+def test_deployed_document_policy(monkeypatch, capsys, code, mime, policies, marker, expected) -> None:
+    requests = []
+
+    class DocumentHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Authorization")))
+            table = self.path == "/table"
+            self.send_response(code if table else 200)
+            self.send_header("Content-Type", mime if table else "text/html")
+            if table and code == 302:
+                self.send_header("Location", "/unexpected")
+            for value in policies if table else [V.DOCUMENT_POLICY]:
+                self.send_header("Permissions-Policy", value)
+            self.end_headers()
+            element = marker if table else "root"
+            self.wfile.write(f'<main id="{element}"></main>'.encode())
+
+        def log_message(self, *_args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), DocumentHandler) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+
+        def connect(host, timeout):
+            assert host == URL.removeprefix("https://")
+            return HTTPConnection("127.0.0.1", server.server_port, timeout=timeout)
+
+        monkeypatch.setattr(V.http.client, "HTTPSConnection", connect)
+        monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", "private-fixture-token")
+        try:
+            assert V.main(["verify", "--document-policy", URL]) == expected
+        finally:
+            server.shutdown()
+            thread.join()
+    assert requests == [(path, "Bearer private-fixture-token") for path in ("/", "/workspace", "/table")]
+    output = capsys.readouterr()
+    assert "private-fixture-token" not in output.out + output.err
+    if expected:
+        assert "/table" in output.err
