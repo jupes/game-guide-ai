@@ -175,3 +175,104 @@ def test_layout_rule_reindex_repairs_file_page_and_returns_printed_citation(db, 
     assert answer.answerable
     source, = build_sources(answer)
     assert (source.book, source.page, source.snippet) == ("layout-rule-fixture", 96, text)
+
+
+def _replacement_input(path, slug, texts):
+    from ingestion import document_ai
+
+    source = {"document": {"chunkedDocument": {"chunks": [
+        {"chunkId": f"c{i}", "content": text, "pageSpan": {"pageStart": 1, "pageEnd": 1}}
+        for i, text in enumerate(texts)
+    ]}}}
+    rows = document_ai.adapt_chunks(
+        source, book_slug=slug, edition="fixture", source_file="rules.pdf", printed_pages=[96],
+    )
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return rows
+
+
+@needs_db
+@pytest.mark.parametrize(("replace", "fault"), [
+    (True, "provider"), (True, "sql"), (True, "short"), (False, "provider"),
+])
+def test_failed_late_embedding_batch_preserves_the_expected_book_rows(db, tmp_path, monkeypatch, replace, fault):
+    import psycopg
+
+    from ingestion import embed
+
+    slug = f"replacement-{uuid.uuid4().hex}"
+    previous = f"{slug}-prior"
+    _insert_minimal(db, previous, book_slug=slug)
+    path = tmp_path / "rules.jsonl"
+    rows = _replacement_input(path, slug, ["The silver lantern marks the entrance.", "The copper bell marks the exit."])
+    vector = [1.0] + [0.0] * 1535
+
+    def embed_fixture(texts, model):
+        if texts == [rows[0]["text"]]:
+            return [vector]
+        if fault == "provider":
+            raise RuntimeError("synthetic provider failure")
+        return [[0.5]] if fault == "sql" else []
+
+    monkeypatch.setattr(embed, "BATCH_SIZE", 1)
+    monkeypatch.setattr(embed, "_embed_openai", embed_fixture)
+    dsn = _target_dsn(DSN, db.info.dbname)
+    expected_error = {"provider": RuntimeError, "sql": psycopg.DataError, "short": ValueError}[fault]
+    with pytest.raises(expected_error):
+        embed.embed_and_upsert(path, dsn, "openai", "fixture", "", replace_book=replace)
+    ids = {r[0] for r in db.execute("SELECT chunk_id FROM dnd.chunks WHERE book_slug = %s", (slug,))}
+    assert ids == ({previous} if replace else {previous, rows[0]["chunk_id"]})
+
+    # Retry the failed replacement from scratch, deleting only the previous edition.
+    if replace:
+        monkeypatch.setattr(embed, "_embed_openai", lambda texts, model: [vector for _ in texts])
+        embed.embed_and_upsert(path, dsn, "openai", "fixture", "", replace_book=True)
+        ids = {r[0] for r in db.execute("SELECT chunk_id FROM dnd.chunks WHERE book_slug = %s", (slug,))}
+        assert ids == {row["chunk_id"] for row in rows}
+
+
+@needs_db
+def test_concurrent_book_replacements_leave_only_the_last_edition(db, tmp_path, monkeypatch):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from psycopg.conninfo import make_conninfo
+
+    from ingestion import embed
+
+    slug = f"concurrent-{uuid.uuid4().hex}"
+    first, second = tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    _replacement_input(first, slug, ["First edition."])
+    last, = _replacement_input(second, slug, ["Replacement edition."])
+    entered, release = Event(), Event()
+
+    def embed_fixture(texts, model):
+        if texts == ["First edition."]:
+            entered.set()
+            assert release.wait(15)
+        return [[1.0] + [0.0] * 1535]
+
+    monkeypatch.setattr(embed, "_embed_openai", embed_fixture)
+    dsn = _target_dsn(DSN, db.info.dbname)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(embed.embed_and_upsert, first, dsn, "openai", "fixture", "", True)
+        try:
+            assert entered.wait(10)
+            b = pool.submit(embed.embed_and_upsert, second, make_conninfo(dsn, application_name=slug),
+                            "openai", "fixture", "", True)
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                waiting = db.execute("SELECT wait_event FROM pg_stat_activity WHERE application_name = %s",
+                                     (slug,)).fetchone()
+                if waiting == ("advisory",):
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("second replacement did not wait for the first book transaction")
+        finally:
+            release.set()
+        a.result(timeout=10)
+        b.result(timeout=10)
+    ids = db.execute("SELECT chunk_id FROM dnd.chunks WHERE book_slug = %s", (slug,)).fetchall()
+    assert ids == [(last["chunk_id"],)]

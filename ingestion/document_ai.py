@@ -22,8 +22,8 @@ def adapt_chunks(
     """Keep file-page coordinates for QA and attach exact printed pages for citation checks."""
     if not all(value.strip() for value in (book_slug, edition, source_file)):
         raise ValueError("book slug, edition and source filename must be nonempty")
-    if not printed_pages or any(type(page) is not int or page < 1 for page in printed_pages):
-        raise ValueError("supply one positive printed page number for each PDF page")
+    if not printed_pages or any(type(page) is not int or not 1 <= page <= 2_147_483_647 for page in printed_pages):
+        raise ValueError("supply a printed page from 1 through 2147483647 for each PDF page")
     document = response.get("document") if isinstance(response, dict) else None
     chunked = document.get("chunkedDocument") if isinstance(document, dict) else None
     chunks = chunked.get("chunks") if isinstance(chunked, dict) else None

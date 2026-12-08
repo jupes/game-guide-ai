@@ -135,3 +135,21 @@ def test_embed_refuses_ambiguous_legacy_rows_before_connecting_or_requesting_vec
         embed.embed_and_upsert(raw, "", "openai", "fixture", "", replace_book=True)
     connect.assert_not_called()
     embedding.assert_not_called()
+
+
+def test_postgres_printed_page_bounds_apply_to_preparation_and_existing_jsonl(tmp_path, monkeypatch):
+    chunk = {"chunkId": "c1", "content": "The silver oak gives travelers shelter.",
+             "pageSpan": {"pageStart": 1, "pageEnd": 1}}
+    source = response(chunk)
+    with pytest.raises(ValueError, match="2147483647"):
+        adapt_chunks(source, **{**METADATA, "printed_pages": [2**31]})
+    row, = adapt_chunks(source, **{**METADATA, "printed_pages": [2**31 - 1]})
+    assert embed._index_page(row) == 2**31 - 1
+    row["printed_pages"] = [2**31]
+    raw = tmp_path / "legacy.jsonl"
+    raw.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    connect = Mock()
+    monkeypatch.setattr(embed.psycopg, "connect", connect)
+    with pytest.raises(ValueError, match="one known printed page"):
+        embed.embed_and_upsert(raw, "", "openai", "fixture", "", replace_book=True)
+    connect.assert_not_called()

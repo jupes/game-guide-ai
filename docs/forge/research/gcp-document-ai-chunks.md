@@ -39,6 +39,8 @@ python -m ingestion.embed --chunks "$out/rules/rules.clean.jsonl" --dsn "$DATABA
 Reindexing a matching chunk corrects a previously stored PDF file page.
 When reusing a lab database that already contains ambiguous rows, use a fresh
 index or deliberately replace a book slug dedicated to that exact source.
+Book replacement commits after every embedding and database batch succeeds.
+A failure preserves the previously indexed book.
 
 ## Compare the parser output
 
