@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock
 
 import psycopg
 import pytest
@@ -19,7 +20,10 @@ from service import admin_invites, auth_store, history, service_runtime
 from service import app as appmod
 from service import migrations as mig
 from service.db import Database
+from service.media_objects import MediaSettingsError
 from service.migrations import MigrationDriftError, MigrationPackageError, MigrationsPending, Mode, Report
+from service.tool_invocations import parse_settings
+from service.workbench_registry import REGISTRY
 
 CURRENT = Report(applied=(), current=3, ahead=())
 
@@ -141,6 +145,67 @@ class _RecordingRagService:
 
     def __init__(self, **kwargs):
         type(self).seen = kwargs
+
+
+@pytest.mark.parametrize(("ai_edits", "media", "streams", "tools_csv", "capabilities_csv"), [
+    (False, False, False, "", ""),
+    (True, False, True, "npc, portrait", "audio_cues"),
+    (False, True, True, "rules", "image_generation"),
+])
+def test_startup_reports_the_configured_workbench_switches_once(
+    monkeypatch, tmp_path, ai_edits, media, streams, tools_csv, capabilities_csv,
+):
+    _migrate_returning(monkeypatch, OUTAGE)
+    monkeypatch.setattr(service_runtime, "RagService", _RecordingRagService)
+    sink = Mock()
+    monkeypatch.setattr(service_runtime, "build_metrics_sink", lambda: sink)
+    monkeypatch.setattr(appmod.config, "WORKBENCH_AI_EDITS_ENABLED", ai_edits)
+    monkeypatch.setattr(appmod.config, "TABLE_STREAMS_ENABLED", streams)
+    monkeypatch.setenv("WORKBENCH_MEDIA_ENABLED", "1" if media else "0")
+    monkeypatch.setenv("WORKBENCH_MEDIA_STORE", "filesystem" if media else "")
+    monkeypatch.setenv("WORKBENCH_MEDIA_DIR", str(tmp_path))
+    settings = parse_settings(tools_csv, capabilities_csv)
+    monkeypatch.setattr(appmod.tool_invocations_api, "_SETTINGS", settings)
+
+    with TestClient(appmod.app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/healthz").status_code == 200
+
+    points = [call.args[0] for call in sink.record.call_args_list]
+    flags = {
+        point.labels.rollout_flag: point.value for point in points if point.name == "service.workbench.rollout_flag"
+    }
+    tools = {
+        point.labels.tool_id: point.value for point in points if point.name == "service.workbench.tool_allowlisted"
+    }
+    assert flags == {
+        "ai_edits": ai_edits, "media": media, "table_streams": streams,
+        **{cap.id: cap.id in settings.capabilities for cap in REGISTRY.capabilities},
+    }
+    assert tools == {tool.id: tool.id in settings.enabled_tools for tool in REGISTRY.tools}
+    assert len(points) == len(flags) + len(tools)
+
+
+def test_startup_serves_when_rollout_telemetry_raises(monkeypatch, caplog):
+    _migrate_returning(monkeypatch, OUTAGE)
+    monkeypatch.setattr(service_runtime, "RagService", _RecordingRagService)
+    sink = Mock()
+    sink.record.side_effect = RuntimeError("private-sink-detail")
+    monkeypatch.setattr(service_runtime, "build_metrics_sink", lambda: sink)
+
+    with TestClient(appmod.app) as client:
+        assert client.get("/healthz").status_code == 200
+    assert "metric recording failed (name=service.workbench.rollout_flag)" in caplog.text
+    assert "private-sink-detail" not in caplog.text
+
+
+def test_rejected_media_configuration_emits_no_rollout_observations(monkeypatch):
+    sink = Mock()
+    monkeypatch.setattr(service_runtime, "build_metrics_sink", lambda: sink)
+    monkeypatch.setenv("WORKBENCH_MEDIA_ENABLED", "invalid")
+    with pytest.raises(MediaSettingsError), TestClient(appmod.app):
+        pass
+    sink.record.assert_not_called()
 
 
 def test_startup_builds_everything_on_the_gate_and_shutdown_closes_it(monkeypatch):

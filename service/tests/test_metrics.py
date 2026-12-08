@@ -71,6 +71,21 @@ def test_preference_metrics_cover_only_the_request_settings() -> None:
     assert set(get_args(PreferenceName)) == set(ResponsePreferences.model_fields)
 
 
+@pytest.mark.parametrize(("name", "labels"), [
+    ("rollout_flag", {}),
+    ("rollout_flag", {"rollout_flag": "private-setting"}),
+    ("rollout_flag", {"rollout_flag": "media", "release": "extra"}),
+    ("tool_allowlisted", {"tool_id": "private-tool"}),
+    ("tool_allowlisted", {"tool_id": "npc", "rollout_flag": "media"}),
+])
+def test_rollout_observations_require_only_the_bounded_switch_or_tool(name, labels):
+    with pytest.raises(ValidationError):
+        MetricBatch.model_validate({"points": [{
+            "name": f"service.workbench.{name}", "kind": "boolean", "unit": "boolean",
+            "value": True, "labels": labels,
+        }]})
+
+
 @pytest.mark.parametrize("labels", [
     {},
     {"tool_id": "a private adventure"},
