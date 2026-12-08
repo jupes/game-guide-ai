@@ -580,7 +580,10 @@ These boundaries avoid repeated conflicts in `service/app.py`,
 
 - Every tool/document type has schema, usefulness, hallucination, and
   adversarial-input fixtures.
-- `/rules` retains current grounding/citation rules; creative output is labeled.
+- The `/rules` card cites retrieved passages. When the corpus has no supporting
+  passage, the tool returns `not_in_sources` before generating a card. Keep
+  this behavior until the per-mode decision in `xiu.1.1` approves a change.
+  Label creative output.
 - Every provider/structure attempt is counted separately from the logical tool
   operation and participates in cost/rate guards.
 - A tool remains capability-disabled until its scorecard clears the approved
@@ -606,12 +609,13 @@ These boundaries avoid repeated conflicts in `service/app.py`,
 | `agent-forge-harness-1ka` and children | Own conversation memory, authoritative deletion, summaries, preferences, and long-term memory. Workbench campaign deletion and recap must compose with them. |
 | `game-guide-ai-chat-reading-experience` (PR #57, merged 2026-09-16) | **Shipped.** Sanitized Markdown answers, a 48 rem reading column, follow-newest scrolling with jump-to-latest, an auto-growing composer, and a typing indicator are now the baseline. ToolRail, SlashMenu and AssistantLane build on them. Its Markdown component keeps remote images and the app sets no CSP — see seam 9. |
 | Architecture reference to `swe1.5` | Notes/GM-lore navigation may overlap library/world data; locate the authoritative external tracker before implementation. |
-| `agent-forge-harness-xiu` and children | Own additive retrieval, evidence provenance, and bounded web fallback. Workbench tools use the same evidence contract; a corpus miss must not disable general generation. |
-| `agent-forge-harness-yje` and children | Separate subscription/coupon/profitability initiative. It owns account entitlements and cost budgets consumed by Workbench routes, but must not be folded into Workbench implementation. Its operation cost ledger (`yje.5.1`) is the durable record decision STATE-8 requires, and its open-registration plan bears on E-1 and E-6. |
+| `agent-forge-harness-xiu` and children | Own additive retrieval, evidence provenance, and bounded web fallback. When `xiu.1.2` versions the evidence contract, use it in the rules card (`1kg.4.3`). Under `xiu.5.2`, verify that the typed timeline (`1kg.4.2`) preserves that provenance on reload. |
+| `agent-forge-harness-yje` and children | Own subscriptions, coupons, account entitlements, and cost budgets. Use the account entitlements from `yje.4.1` when rolling out protected Workbench capabilities (`1kg.9.6`). Workbench telemetry (`1kg.9.2`) uses the operation and provider-attempt ledger from `yje.5.1` for the durable cost records required by STATE-8. Open registration also bears on E-1 and E-6. |
+| Public launch (`yje.6.6`, `yje.6.7`) | Before opening the private pilot to public accounts, deployment (`1kg.9.5`) and rollout (`1kg.9.6`) must verify two gates. `yje.6.6` replaces the pilot's automatic billing detach with alerts, feature shedding, and a manual emergency stop. `yje.6.7` owns public ingress approval and rollback to IAM-restricted access. |
 
-The new epic uses non-blocking `relates-to` edges for these initiatives because
-their live bead status is not fully synchronized with code already merged to
-`master`. Their status should be reconciled before claiming dependent work.
+The epic tracks cross-initiative coordination with `relates-to` edges. Check
+the linked bead and merged code before claiming dependent work. Adding a
+blocking edge to a Workbench bead requires the Workbench owner's agreement.
 
 ## Main risks and mitigations
 
