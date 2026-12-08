@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import random
 import shutil
 import subprocess
 import sys
@@ -39,7 +40,49 @@ def synthesize(text: str, voice: str, scratch: Path) -> array:
     return samples[first:last + 1]
 
 
-def render_scene(scene: Scene, wav_path: Path, scratch: Path) -> dict:
+def room_mix(clean: array) -> array:
+    # The direct signal stays at frame zero. Two early reflections end with the source WAV.
+    room = array("h", (sample // 4 for sample in clean))
+    for delay_ms, divisor in ((29, 8), (53, 16)):
+        delay = delay_ms * RATE // 1000
+        for frame in range(delay, len(room)):
+            room[frame] += clean[frame - delay] // divisor
+
+    # Two dice rolls, each a cluster of short, decaying broadband impacts.
+    rng = random.Random(1947)
+    impact_frames = RATE // 50
+    for roll in (3, 17):
+        for tap, offset_ms in enumerate((0, 49, 86, 143, 208, 282), 1):
+            start = roll * RATE + offset_ms * RATE // 1000
+            for i in range(min(impact_frames, len(room) - start)):
+                noise = rng.randint(-4800, 4800)
+                room[start + i] += noise * (impact_frames - i) // (tap * impact_frames)
+
+    # An original six-note triangle-wave figure, played once with short fades.
+    beat = RATE * 3 // 8
+    fade = RATE // 50
+    for note, hz in enumerate((220, 330, 262, 294, 247, 196)):
+        start = 6 * RATE + note * beat
+        duration = beat * 7 // 8
+        for i in range(min(duration, len(room) - start)):
+            phase = i * hz % RATE
+            triangle = RATE - 4 * abs(phase - RATE // 2)
+            envelope = min(i, duration - 1 - i, fade)
+            room[start + i] += 600 * triangle * envelope // (RATE * fade)
+    return room
+
+
+def write_wav(path: Path, samples: array) -> str:
+    if sys.byteorder != "little":
+        samples = samples[:]
+        samples.byteswap()
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(samples.tobytes())
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def render_scene(scene: Scene, wav_path: Path, scratch: Path, *, room: bool = False) -> dict:
     track = array("h")
     events = []
     prior_speech: list[tuple[int, int]] = []  # planned end in ms, rendered end in frames
@@ -72,28 +115,27 @@ def render_scene(scene: Scene, wav_path: Path, scratch: Path) -> dict:
             row.update(voice=voice, end_frame=end)
         events.append(row)
 
-    if sys.byteorder != "little":
-        track.byteswap()
-    with wave.open(str(wav_path), "wb") as wav:
-        wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-        wav.writeframes(track.tobytes())
-    return {
+    recording = {
         "campaign": scene.campaign,
         "wav": wav_path.name,
         "frames": len(track),
-        "sha256": hashlib.sha256(wav_path.read_bytes()).hexdigest(),
+        "sha256": write_wav(wav_path, track),
         "events": events,
     }
+    if room:
+        variant = wav_path.with_suffix(".room.wav")
+        recording["room_variant"] = {"wav": variant.name, "sha256": write_wav(variant, room_mix(track))}
+    return recording
 
 
-def render(parent: Path) -> Path:
+def render(parent: Path, *, room: bool = False) -> Path:
     scenes = load_corpus(CORPUS)
     version = subprocess.run(["ffmpeg", "-version"], capture_output=True, check=True, text=True)
     output = Path(tempfile.mkdtemp(prefix="tabletop-audio-", dir=parent))
     try:
         with tempfile.TemporaryDirectory(dir=output) as scratch:
             recordings = [
-                render_scene(scene, output / f"{i:02}.wav", Path(scratch))
+                render_scene(scene, output / f"{i:02}.wav", Path(scratch), room=room)
                 for i, scene in enumerate(scenes, 1)
             ]
         manifest = {
@@ -113,8 +155,10 @@ def render(parent: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("parent", type=Path, help="existing directory in which to create a private fixture run")
+    parser.add_argument("--room", action="store_true", help="also mix a paired room, dice and music condition")
+    args = parser.parse_args()
     try:
-        print(render(parser.parse_args().parent))
+        print(render(args.parent, room=args.room))
     except subprocess.CalledProcessError as exc:
         error = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
         parser.exit(1, f"FFmpeg failed. Check that Flite and the rms/slt voices are available.\n{error or ''}")

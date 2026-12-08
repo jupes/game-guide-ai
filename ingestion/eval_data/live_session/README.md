@@ -74,7 +74,27 @@ durations include the pauses in each scene.
 | Mirror Orchard | 8 | 431,406 | 26.963 |
 
 The player’s ribbon question and the GM’s Tide Atlas line share 6,400 frames
-(400 ms) in Lantern Archive. These three scenes total 110.020 seconds. The
-three-hour corpus and room, dice and music variants remain open under `1ir.7.1`.
+(400 ms) in Lantern Archive. These three scenes total 110.020 seconds.
 Ash Gate comes from the November GCP lab (`2mfw.1` and `2mfw.4`). The other
 dialogue, context and labels were written for this evaluation.
+
+### Compare clean speech with simulated room audio
+
+```sh
+python -m ingestion.live_session_audio --room /tmp
+```
+
+Each campaign now includes a `room_variant` with its own WAV filename and
+SHA-256. For paired STT evaluation, use the campaign’s single event list and
+frame count for both files. The direct signal starts at the same sample in
+both. Reflections can continue past a labeled turn and stop at the WAV boundary.
+Both conditions together still represent 31 utterances and 110.020 seconds of
+distinct scene material. The three-hour corpus remains open under `1ir.7.1`.
+
+The far-field approximation uses a quarter-strength direct signal with two
+reflections at 29 and 53 ms. Seeded, decaying noise bursts stand in for two
+dice rolls, and a short original six-note melody plays once. This models a
+repeatable source of interference. Room dimensions, microphone response and
+spatial differences between speakers are outside the simulation. In the render
+above, the three room WAVs had absolute PCM16 peaks of 4,673, 4,909 and 5,642
+respectively, all below full scale.
