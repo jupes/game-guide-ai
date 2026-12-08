@@ -45,12 +45,5 @@
   overflow-wrap: anywhere;
 }
 .map-review__pages, .map-review__pins li { justify-content: space-between; }
-.map-review__pages button, .map-review__pins button {
-  min-height: var(--aether-touch-min);
-  font: inherit;
-  color: var(--md-sys-color-primary);
-  background: transparent;
-  border: 0;
-}
 .map-review button:disabled { opacity: 0.5; }
 .map-review__pins { max-height: 12rem; overflow: auto; padding-inline-start: 0; margin: 0; }

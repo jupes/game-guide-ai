@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { downloadText } from '../downloadText'
+import { Button } from '../ds/Button'
 import { LibraryDialog } from './LibraryDialog'
 import { verifyMapPair, validMapLabel, type MapBox, type MapPin, type VerifiedMap } from './mapReviewEvidence'
 import './MapReview.css'
@@ -114,9 +115,9 @@ function ReviewWords({ map, pins, setPins }: {
       {!matches.length && <p>No matching OCR words.</p>}
       {selection.length >= 64 && <p>A pin can include up to 64 words.</p>}
       {matches.length > PAGE_SIZE && <div className="map-review__pages">
-        <button type="button" disabled={!page} onClick={() => setPage(page - 1)}>Previous words</button>
+        <Button variant="text" disabled={!page} onClick={() => setPage(page - 1)}>Previous words</Button>
         <span>{page + 1} / {Math.ceil(matches.length / PAGE_SIZE)}</span>
-        <button type="button" disabled={(page + 1) * PAGE_SIZE >= matches.length} onClick={() => setPage(page + 1)}>Next words</button>
+        <Button variant="text" disabled={(page + 1) * PAGE_SIZE >= matches.length} onClick={() => setPage(page + 1)}>Next words</Button>
       </div>}
     </fieldset>
     <MapRegion map={map} boxes={boxes} overview={overview} onReady={setPreviewReady} />
@@ -129,7 +130,7 @@ function ReviewWords({ map, pins, setPins }: {
     <p role="status">{pins.length} confirmed {pins.length === 1 ? 'pin' : 'pins'}{pins.length >= 1000 && ' (review limit reached)'}</p>
     {pins.length > 0 && <ul className="map-review__pins">{pins.map((pin, i) => <li key={i}>
       <span>{pin.label} <small>({pin.boxes[0][0]}, {pin.boxes[0][1]})</small></span>
-      <button type="button" aria-label={`Remove ${pin.label}`} onClick={() => setPins(pins.filter((_, index) => index !== i))}>Remove</button>
+      <Button variant="text" aria-label={`Remove ${pin.label}`} onClick={() => setPins(pins.filter((_, index) => index !== i))}>Remove</Button>
     </li>)}</ul>}
   </div>
 }
