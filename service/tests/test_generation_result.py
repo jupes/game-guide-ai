@@ -100,6 +100,20 @@ def test_missing_request_id_and_finish_reason_stay_none():
     assert result.finish_reason is None
 
 
+@pytest.mark.parametrize("invalid", ["", "lc_run--fixture-0", "lc_fixture", "two words", "line\nbreak", "x" * 257])
+def test_rejects_local_or_unusable_ids_from_either_source(invalid):
+    msg = AIMessage(content="x", id=invalid, response_metadata={"id": invalid})
+    result = generate_result([HumanMessage(content="q")], alias="gpt-4o-mini", client=_FakeClient(msg))
+    assert result.provider_request_id is None
+
+
+def test_invalid_metadata_id_falls_back_to_a_provider_supplied_message_id():
+    provider_id = "cb05c5a1-948d-433c-a286-aadc08cbb9f3"
+    msg = AIMessage(content="x", id=provider_id, response_metadata={"id": ["invalid"]})
+    result = generate_result([HumanMessage(content="q")], alias="gpt-4o-mini", client=_FakeClient(msg))
+    assert result.provider_request_id == provider_id
+
+
 def test_observer_records_exactly_one_success_attempt():
     observer = _RecordingObserver()
     generate_result(

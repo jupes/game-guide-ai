@@ -325,8 +325,10 @@ raises before the embedding request leaves the process, so it is not an attempt.
 refused by a gate (rate limit, daily cap, role, ownership, model preference) makes no
 provider call at all.
 
-**`provider_request_id` is the chat-completion id, not OpenAI's `x-request-id`.** It comes
-from the response object's `id`. OpenAI's dashboard and support use `x-request-id`, which
+**`provider_request_id` is the chat-completion id, not OpenAI's `x-request-id`.** The service reads
+the completion body's `id` from `response_metadata["id"]` or a provider-supplied message ID.
+It accepts 1–256 visible ASCII characters, excludes LangChain's local `lc_` IDs, and
+records null when neither source provides a usable value. OpenAI's dashboard and support use `x-request-id`, which
 the LangChain wrapper does not surface here. Useful for correlating our own records; not a
 support handle.
 
