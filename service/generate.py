@@ -107,6 +107,18 @@ def _usage_from_message(message: Any) -> GenerationUsage:
     )
 
 
+_COMPLETION_ID = re.compile(r"(?!lc_)[!-~]{1,256}")
+
+
+def _provider_completion_id(message: Any, metadata: dict[str, Any]) -> str | None:
+    # ChatOpenAI puts the completion body ID in metadata and a local run ID on
+    # the message. Other clients can supply the provider ID on the message itself.
+    for candidate in (metadata.get("id"), getattr(message, "id", None)):
+        if isinstance(candidate, str) and _COMPLETION_ID.fullmatch(candidate):
+            return candidate
+    return None
+
+
 # Bounded service-owned retry (agent-forge-harness-b8o.1, Checkpoint 1 step 5).
 # Provider clients are constructed with max_retries=0 (ProviderClientFactory) —
 # ChatOpenAI retries by default, so disabling that AND landing this retry ship
@@ -208,11 +220,12 @@ def generate_result(
             raise error from exc
         content = resp.content
         text = content.strip() if isinstance(content, str) else str(content).strip()
+        metadata = getattr(resp, "response_metadata", None) or {}
         result = GenerationResult(
             text=text,
             usage=_usage_from_message(resp),
-            provider_request_id=getattr(resp, "id", None),
-            finish_reason=(getattr(resp, "response_metadata", None) or {}).get("finish_reason"),
+            provider_request_id=_provider_completion_id(resp, metadata),
+            finish_reason=metadata.get("finish_reason"),
         )
         obs.record(alias=alias, result=result, error=None)
         return result
