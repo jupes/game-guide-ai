@@ -1553,13 +1553,13 @@ window, so a GM who spends it on tools is throttled on `/chat` too. `/chat`
 checks the per-account ledger count, then the pilot day. Chat, tools and AI edits
 all count distinct chat turns in `metering.provider_attempts` plus durable tool
 and edit attempts since UTC midnight against `CHAT_DAILY_CAP`. A provider retry
-within one admission uses the same slot. The per-account cap on Workbench
-admissions remains a follow-up (agent-forge-harness-u2uj). Concurrent requests
+within one admission uses the same slot. The per-account daily cap shipped
+under `u2uj` covers chat. Per-account limits for Workbench admissions still
+require the E-8 policy decision before tools can be enabled. Concurrent requests
 can still overshoot the pilot limit because admissions across accounts do not
 reserve a global slot. Deleting a conversation also removes its Workbench
 attempt rows and can reduce the pilot's count for that day. The cost ledger
-retains the provider spend. E-8 requires the owner to choose limits before
-enabling tools. Each tool provider attempt is recorded under the operation
+retains the provider spend. Each tool provider attempt is recorded under the operation
 `tool_invocation`, with the attempt row's `operation_id`.
 
 **The cap and the day are shared with AI edits** (bead `1kg.5.5`, I-3, I-4).

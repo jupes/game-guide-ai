@@ -38,6 +38,8 @@ be finite and non-negative, and labels/categories are bounded.
 | `service.workbench.document_edit_outcome` | categorical | `changed`, `no_change`, `conflict`, `cancelled`, `failed` | committed AI document edits |
 | `service.workbench.tool_attempt_outcome` | categorical | `done`, `failed`, `cancelled`, `schema_refused` | committed GM tool attempts |
 | `service.workbench.tool_attempt_duration_ms` | numeric | `ms` | committed GM tool attempts |
+| `service.workbench.rollout_flag` | boolean | `boolean` | validated deployment switches at service startup |
+| `service.workbench.tool_allowlisted` | boolean | `boolean` | membership in the deployment's tool allowlist at service startup |
 | `service.workbench.table_transition` | categorical | `session.started`, `session.ended`, `session.expired`, `session.rotated`, `reveal.displayed`, `reveal.updated`, `reveal.stopped` | table lifecycle and reveal services |
 | `service.workbench.stream_action` | categorical | `table.opened`, `table.reconnect`, `gm.opened`, `gm.reconnect` | table and GM stream bodies |
 | `service.workbench.stream_listener_state` | categorical | `listening`, `unavailable` | shared PostgreSQL wakeup listener |
@@ -74,7 +76,8 @@ when audio is enabled and nobody is listening. Event updates and heartbeats cont
 | `route_template` | `/`, `/chat`, `/metrics/ui` | service chat, browser chat, Web Vitals and client errors |
 | `browser_family` | `chromium`, `firefox`, `webkit`, `other` | chat interaction, Web Vitals and client errors |
 | `document_type` | Workbench document type IDs | required for canvas export, document version actions and AI edit outcomes |
-| `tool_id` | Workbench tool IDs | required for tool attempt outcome and duration |
+| `tool_id` | Workbench tool IDs | required for tool attempt outcome, duration, and allowlist membership |
+| `rollout_flag` | `ai_edits`, `media`, `table_streams`, `audio_cues`, `image_generation` | required for the startup rollout flag observation |
 | `media_audience` | `gm`, `table` | required for media egress |
 | `media_kind` | `image`, `audio` | required for media egress |
 

@@ -20,10 +20,12 @@ from .workbench_contracts import AssetFailure, DocumentTypeId, ToolId
 if TYPE_CHECKING:
     from .audit_log import AuditAction
     from .models import ChatMode, ResponsePreferences
+    from .tool_invocations import ToolSettings
 
 MediaAudience = Literal["gm", "table"]
 MediaKind = Literal["image", "audio"]
 PreferenceName = Literal["verbosity", "rules_citations", "stat_block_format", "tone"]
+RolloutFlag = Literal["ai_edits", "media", "table_streams", "audio_cues", "image_generation"]
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +42,7 @@ class MetricLabels(BaseModel):
     browser_family: Literal["chromium", "firefox", "webkit", "other"] | None = None
     document_type: Annotated[DocumentTypeId, Field(strict=False)] | None = None
     tool_id: Annotated[ToolId, Field(strict=False)] | None = None
+    rollout_flag: RolloutFlag | None = None
     media_audience: MediaAudience | None = None
     media_kind: MediaKind | None = None
     preference_name: PreferenceName | None = None
@@ -52,6 +55,7 @@ _UI_LABELS = frozenset(
 _UI_INTERACTION_LABELS = _UI_LABELS | {"mode"}
 _DOCUMENT_TYPE_LABEL = frozenset({"document_type"})
 _TOOL_ID_LABEL = frozenset({"tool_id"})
+_ROLLOUT_FLAG_LABEL = frozenset({"rollout_flag"})
 _MEDIA_LABELS = frozenset({"media_audience", "media_kind"})
 _PREFERENCE_LABELS = frozenset({"mode", "preference_name"})
 DocumentVersionAction = Literal["fields_saved", "field_conflict", "version_restored", "version_sealed"]
@@ -158,6 +162,18 @@ _CATALOG = {
     "service.workbench.tool_attempt_duration_ms": {
         "kind": "numeric",
         "unit": "ms",
+        "labels": _TOOL_ID_LABEL,
+        "required_labels": _TOOL_ID_LABEL,
+    },
+    "service.workbench.rollout_flag": {
+        "kind": "boolean",
+        "unit": "boolean",
+        "labels": _ROLLOUT_FLAG_LABEL,
+        "required_labels": _ROLLOUT_FLAG_LABEL,
+    },
+    "service.workbench.tool_allowlisted": {
+        "kind": "boolean",
+        "unit": "boolean",
         "labels": _TOOL_ID_LABEL,
         "required_labels": _TOOL_ID_LABEL,
     },
@@ -399,6 +415,28 @@ def record_document_version_action(
         name="service.workbench.document_version_action", kind="categorical", unit="category",
         value=action, labels=MetricLabels(document_type=document_type),
     ))
+
+
+def record_workbench_rollout(
+    sink: MetricsSink, settings: ToolSettings, *, ai_edits: bool, media: bool, table_streams: bool,
+) -> None:
+    flags: dict[RolloutFlag, bool] = {
+        "ai_edits": ai_edits,
+        "media": media,
+        "table_streams": table_streams,
+        "audio_cues": "audio_cues" in settings.capabilities,
+        "image_generation": "image_generation" in settings.capabilities,
+    }
+    for flag, enabled in flags.items():
+        record_safely(sink, BooleanMetricPoint(
+            name="service.workbench.rollout_flag", kind="boolean", unit="boolean",
+            value=enabled, labels=MetricLabels(rollout_flag=flag),
+        ))
+    for tool_id in ToolId:
+        record_safely(sink, BooleanMetricPoint(
+            name="service.workbench.tool_allowlisted", kind="boolean", unit="boolean",
+            value=tool_id in settings.enabled_tools, labels=MetricLabels(tool_id=tool_id),
+        ))
 
 
 def record_document_edit_outcome(
