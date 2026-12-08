@@ -282,31 +282,33 @@ def test_invalid_probe_configuration_stops_before_http(monkeypatch, url, token) 
     assert V.main(["verify", "--document-policy", url]) == 1
 
 
-@pytest.mark.parametrize(("code", "mime", "policies", "marker", "expected"), [
-    (200, "text/html; charset=utf-8", [V.DOCUMENT_POLICY], "player-table", 0),
-    (200, "text/html", [], "player-table", 1),
-    (200, "text/html", [V.DOCUMENT_POLICY, V.DOCUMENT_POLICY], "player-table", 1),
-    (200, "text/html", ["camera=(), microphone=(self), geolocation=(), payment=()"], "player-table", 1),
-    (200, "text/html", [V.DOCUMENT_POLICY], "root", 1),
-    (200, "application/json", [V.DOCUMENT_POLICY], "player-table", 1),
-    (302, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
-    (403, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
+@pytest.mark.parametrize(("path", "code", "mime", "policies", "marker", "expected"), [
+    ("/table", 200, "text/html; charset=utf-8", [V.DOCUMENT_POLICY], "player-table", 0),
+    ("/", 200, "text/html", [], "root", 1),
+    ("/workspace", 200, "text/html", [], "root", 1),
+    ("/table", 200, "text/html", [], "player-table", 1),
+    ("/table", 200, "text/html", [V.DOCUMENT_POLICY, V.DOCUMENT_POLICY], "player-table", 1),
+    ("/table", 200, "text/html", ["camera=(), microphone=(self), geolocation=(), payment=()"], "player-table", 1),
+    ("/table", 200, "text/html", [V.DOCUMENT_POLICY], "root", 1),
+    ("/table", 200, "application/json", [V.DOCUMENT_POLICY], "player-table", 1),
+    ("/table", 302, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
+    ("/table", 403, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
 ])
-def test_deployed_document_policy(monkeypatch, capsys, code, mime, policies, marker, expected) -> None:
+def test_deployed_document_policy(monkeypatch, capsys, path, code, mime, policies, marker, expected) -> None:
     requests = []
 
     class DocumentHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             requests.append((self.path, self.headers.get("Authorization")))
-            table = self.path == "/table"
-            self.send_response(code if table else 200)
-            self.send_header("Content-Type", mime if table else "text/html")
-            if table and code == 302:
+            target = self.path == path
+            self.send_response(code if target else 200)
+            self.send_header("Content-Type", mime if target else "text/html")
+            if target and code == 302:
                 self.send_header("Location", "/unexpected")
-            for value in policies if table else [V.DOCUMENT_POLICY]:
+            for value in policies if target else [V.DOCUMENT_POLICY]:
                 self.send_header("Permissions-Policy", value)
             self.end_headers()
-            element = marker if table else "root"
+            element = marker if target else "root"
             self.wfile.write(f'<main id="{element}"></main>'.encode())
 
         def log_message(self, *_args):
@@ -327,8 +329,10 @@ def test_deployed_document_policy(monkeypatch, capsys, code, mime, policies, mar
         finally:
             server.shutdown()
             thread.join()
-    assert requests == [(path, "Bearer private-fixture-token") for path in ("/", "/workspace", "/table")]
+    routes = ["/", "/workspace", "/table"]
+    visited = routes[:routes.index(path) + 1] if expected else routes
+    assert requests == [(route, "Bearer private-fixture-token") for route in visited]
     output = capsys.readouterr()
     assert "private-fixture-token" not in output.out + output.err
     if expected:
-        assert "/table" in output.err
+        assert f"on {path} (" in output.err
