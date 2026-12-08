@@ -434,6 +434,10 @@ CI mints a fresh deployer ID token with the service's canonical URL as its audie
 It calls `/health/ready` at that URL and allows up to 90 seconds for HTTP 200 with
 `ready: true` and `migrations: "current"`. A 401 or 403 fails immediately. Check
 the audience and the deployer's `run.routes.invoke` permission if that happens.
+After readiness passes, the same identity fetches the landing page, workspace,
+and player table. Each must serve its expected HTML shell with one
+`Permissions-Policy` header matching the default device denial, including
+`microphone=()`. The check reads the documents without starting a browser.
 Cloud Run reserves some paths ending in `z`. In the first deployed probe,
 the authenticated request returned 404 for `/healthz` throughout the 90-second window.
 Use `/health/ready` for external requests. Container-local probes can still

@@ -532,15 +532,16 @@ jobs:
           id_token_audience: ${{ steps.revision.outputs.service_url }}
           id_token_include_email: true
           create_credentials_file: false
-      - name: Verify application readiness
+      - name: Verify application readiness and document permissions
         env:
           SERVICE_URL: ${{ steps.revision.outputs.service_url }}
           CLOUD_RUN_ID_TOKEN: ${{ steps.health_identity.outputs.id_token }}
         run: |
           python scripts/verify_deploy.py --health "$SERVICE_URL"
+          python scripts/verify_deploy.py --document-policy "$SERVICE_URL"
           {
             echo "## Deploy"
             echo ""
             echo "Deployed \`$GITHUB_SHA\` to \`${{ vars.DEPLOY_TARGET }}\` and"
-            echo "verified \`${{ steps.deploy.outputs.image }}\` is serving 100% of traffic with current migrations."
+            echo "verified \`${{ steps.deploy.outputs.image }}\` is serving 100% of traffic with current migrations and the default microphone denial."
           } >> "$GITHUB_STEP_SUMMARY"
