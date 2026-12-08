@@ -25,7 +25,9 @@ it('downloads only confirmed spelling and source boxes, and discards them on rep
   const map = verified()
   vi.spyOn(evidence, 'verifyMapPair').mockResolvedValueOnce(map).mockRejectedValueOnce(new Error('Fingerprint mismatch'))
   const save = vi.spyOn(download, 'downloadText').mockImplementation(() => {})
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: vi.fn(), strokeRect: vi.fn(), isContextLost: () => false,
+  } as unknown as CanvasRenderingContext2D)
   const user = userEvent.setup()
   render(<MapReview />)
   await user.click(screen.getByRole('button', { name: 'Map review' }))
@@ -73,4 +75,25 @@ it('drops an older successful load even when it finishes after the replacement',
   expect(old.bitmap.close).toHaveBeenCalledOnce()
   expect(screen.queryByRole('img')).toBeNull()
   expect(screen.getByRole('alert')).toHaveTextContent('Wrong map')
+})
+
+it.each(['missing context', 'failed draw', 'context loss'])('prevents confirmation after %s', async failure => {
+  vi.spyOn(evidence, 'verifyMapPair').mockResolvedValue(verified())
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(failure === 'missing context' ? null : {
+    drawImage: () => { if (failure === 'failed draw') throw new Error('Decode failed') },
+    strokeRect: vi.fn(), isContextLost: () => false,
+  } as unknown as CanvasRenderingContext2D)
+  render(<MapReview />)
+  await userEvent.click(screen.getByRole('button', { name: 'Map review' }))
+  selectFile('Original map (PNG or JPEG)', 'map.png')
+  selectFile('Map evidence (JSON)', 'map.json')
+  await userEvent.click(await screen.findByRole('checkbox', { name: 'Dry (2, 4)' }))
+  if (failure === 'context loss') {
+    expect(screen.getByRole('button', { name: 'Confirm pin' })).toBeEnabled()
+    fireEvent(screen.getByRole('img'), new Event('contextlost'))
+  }
+  expect(screen.getByLabelText('Pin label')).toHaveValue('Dry')
+  expect(screen.getByRole('alert')).toHaveTextContent('preview is unavailable')
+  expect(screen.getByRole('button', { name: 'Confirm pin' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Download confirmed pins' })).toHaveAttribute('aria-disabled', 'true')
 })

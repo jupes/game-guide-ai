@@ -69,6 +69,7 @@ function ReviewWords({ map, pins, setPins }: {
   const [page, setPage] = React.useState(0)
   const [selection, setSelection] = React.useState<number[]>([])
   const [overview, setOverview] = React.useState(false)
+  const [previewReady, setPreviewReady] = React.useState<boolean | null>(null)
   const needle = filter.trim().toLowerCase()
   const matches = evidence.words.flatMap(({ text }, i) => text.toLowerCase().includes(needle) ? [i] : [])
   const words = React.useMemo(() => selection.map(i => evidence.words[i]), [selection, evidence])
@@ -76,7 +77,7 @@ function ReviewWords({ map, pins, setPins }: {
   const suggestionMatches = evidence.suggestions.filter(s => s.toLowerCase().includes(label.trim().toLowerCase()))
   const duplicate = pins.some(pin => pin.label === label.trim() && pin.boxes.length === boxes.length &&
     pin.boxes.every((box, i) => box === boxes[i]))
-  const canConfirm = validMapLabel(label) && boxes.length > 0 && !duplicate && pins.length < 1000
+  const canConfirm = previewReady === true && validMapLabel(label) && boxes.length > 0 && !duplicate && pins.length < 1000
   function toggle(index: number): void {
     const next = selection.includes(index) ? selection.filter(i => i !== index) : [...selection, index]
     if (label === '' || label === words.map(w => w.text).join(' ')) setLabel(next.map(i => evidence.words[i].text).join(' '))
@@ -118,7 +119,8 @@ function ReviewWords({ map, pins, setPins }: {
         <button type="button" disabled={(page + 1) * PAGE_SIZE >= matches.length} onClick={() => setPage(page + 1)}>Next words</button>
       </div>}
     </fieldset>
-    <MapRegion map={map} boxes={boxes} overview={overview} />
+    <MapRegion map={map} boxes={boxes} overview={overview} onReady={setPreviewReady} />
+    {previewReady === false && <p role="alert">The original map preview is unavailable. Reopen the review to try again.</p>}
     {words.length > 0 && <>
       <p>Selected words: {words.map(w => w.text).join(' · ')}</p>
       <label className="map-review__check"><input type="checkbox" checked={overview} onChange={e => setOverview(e.target.checked)} /> Show on full map</label>
@@ -132,13 +134,15 @@ function ReviewWords({ map, pins, setPins }: {
   </div>
 }
 
-function MapRegion({ map, boxes, overview }: { map: VerifiedMap; boxes: MapBox[]; overview: boolean }): React.JSX.Element {
+function MapRegion({ map, boxes, overview, onReady }: {
+  map: VerifiedMap; boxes: MapBox[]; overview: boolean; onReady(value: boolean): void
+}): React.JSX.Element {
   const ref = React.useRef<HTMLCanvasElement>(null)
   const { width, height } = map.evidence
   React.useLayoutEffect(() => {
     const canvas = ref.current
     const ctx = canvas?.getContext('2d')
-    if (!canvas || !ctx) return
+    if (!canvas || !ctx) { onReady(false); return }
     let left = 0, top = 0, right = width, bottom = height
     if (boxes.length && !overview) {
       left = Math.min(...boxes.map(b => b[0]))
@@ -152,7 +156,12 @@ function MapRegion({ map, boxes, overview }: { map: VerifiedMap; boxes: MapBox[]
     const scale = Math.min(900 / (right - left), 450 / (bottom - top))
     canvas.width = Math.max(1, Math.round((right - left) * scale))
     canvas.height = Math.max(1, Math.round((bottom - top) * scale))
-    ctx.drawImage(map.bitmap, left, top, right - left, bottom - top, 0, 0, canvas.width, canvas.height)
+    try {
+      ctx.drawImage(map.bitmap, left, top, right - left, bottom - top, 0, 0, canvas.width, canvas.height)
+    } catch {
+      onReady(false)
+      return
+    }
     for (const [x, y, x2, y2] of boxes) {
       for (const [color, line] of [['#161616', 5], ['#ffdc67', 2]] as const) {
         ctx.strokeStyle = color
@@ -160,7 +169,11 @@ function MapRegion({ map, boxes, overview }: { map: VerifiedMap; boxes: MapBox[]
         ctx.strokeRect((x - left) * scale, (y - top) * scale, (x2 - x) * scale, (y2 - y) * scale)
       }
     }
-  }, [map, boxes, overview, width, height])
+    const lost = () => onReady(false)
+    canvas.addEventListener('contextlost', lost)
+    onReady(!ctx.isContextLost?.())
+    return () => canvas.removeEventListener('contextlost', lost)
+  }, [map, boxes, overview, width, height, onReady])
   const caption = boxes.length && !overview ? 'Enlarged original map region' : 'Original map overview'
   return <figure><canvas ref={ref} role="img" aria-label={caption} /><figcaption>{caption}</figcaption></figure>
 }
