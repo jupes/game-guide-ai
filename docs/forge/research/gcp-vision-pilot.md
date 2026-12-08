@@ -53,9 +53,7 @@ rotated text and fuzzy place-name matching for evaluation. [Cloud Vision OCR API
 | Speech-to-Text | Transcribe permitted GM capture under the Live Session consent and retention rules | `2mfw.5`, `2mfw.10`, and `1ir.4.3` |
 | Text-to-Speech | Render a GM-selected excerpt for private playback | `2mfw.4` |
 
-For Vision, record actual results on the clear and faint lab maps and on owned
-art. Compare OCR against the labeled names and manual tags. The candidate app
-surface is the owner-authorized GM library. The lab decision in `2mfw.8` and
-production pilot bead `qjjf` still cover project permissions, per-feature spend
-caps, disabling the feature, and whether any service should advance to staging
-with campaign data.
+The later field trial measured word localization on clear and faint maps, compared
+label spellings on an operator-owned map, and collected GM judgments on portrait
+and environment tags. For the decisions, GM review workflow and remaining
+staging checks, see the [field report integrations](gcp-field-integrations.md).
