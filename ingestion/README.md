@@ -32,6 +32,7 @@ PDF ──▶ extract_scan.py / extract.py ──▶ chunks-<slug>.jsonl
 | `qa_chunks.py` | **Pre-embedding QA gate**: quarantines known failure signatures (CID-font markers, Private-Use-Area glyphs, low-alpha text, junk entity names) so garbage never gets embedded. Also hosts the corpus-wide `detect_collapse` regression guard (`--collapse-check [--from-db]`). |
 | `embed.py` | Embeds clean chunks (`text-embedding-3-small` by default; Ollama backend optional) and upserts into `dnd.chunks`. `--replace-book` deletes a book's rows first so re-extraction can't orphan stale chunks. |
 | `ingest_books.py` | Orchestrates extract → QA → embed for the whole book list (or `--only <slugs>`, `--no-embed`), printing per-book QA pass rates. |
+| `document_ai.py` | Prepares saved Layout Parser passages for the same QA and index, using printed pages for rulebook citations. [Offline import](../docs/forge/research/gcp-document-ai-chunks.md#prepare-a-rulebook-for-citation) |
 
 ### Running it (from the repo root)
 

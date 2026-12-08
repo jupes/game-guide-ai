@@ -20,6 +20,7 @@ import { LibraryPanelProvider, useLibraryPanel, type LibraryCategoryId } from '.
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   window.history.replaceState(null, '', '/')
 })
 
@@ -77,6 +78,28 @@ const rowNames = (): string[] =>
   Array.from(panel().querySelectorAll('.library-row .library-row__title'), (title) => title.textContent ?? '')
 const many = (count: number): LibraryRow[] =>
   Array.from({ length: count }, (_, index) => ({ id: `doc_${index + 1}`, type: 'npc', title: `Npc ${index + 1}` }))
+
+describe('the private map review pilot', () => {
+  it('has no library entry by default', async () => {
+    vi.stubEnv('VITE_GCP_MAP_REVIEW', undefined)
+    await mountPanel(libraryRoute(ROWS))
+    expect(screen.queryByRole('button', { name: 'Map review' })).toBeNull()
+  })
+  it('returns focus on Escape, and clearing the campaign discards the whole review', async () => {
+    vi.stubEnv('VITE_GCP_MAP_REVIEW', 'true')
+    const user = userEvent.setup()
+    await mountPanel(libraryRoute(ROWS))
+    const entry = screen.getByRole('button', { name: 'Map review' })
+    await user.click(entry)
+    expect(screen.getByRole('dialog', { name: 'Map review' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(entry).toHaveFocus()
+    await user.click(entry)
+    await act(async () => { await live.campaign.clearCampaign() })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Campaign Library' })).toBeNull()
+  })
+})
 
 describe('the tabs (LIB-5, WAI-ARIA tabs)', () => {
   it('recovers the Cues controls after a temporary capability outage', async () => {

@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
+ARG VITE_GCP_MAP_REVIEW=false
 RUN bun run build
 
 # ---- serve ----

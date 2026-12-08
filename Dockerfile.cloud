@@ -15,6 +15,7 @@ WORKDIR /ui
 COPY ui/package.json ui/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY ui/ ./
+ARG VITE_GCP_MAP_REVIEW=false
 RUN bun run build          # → /ui/dist
 
 # ---- stage 2: FastAPI service with the UI baked in (slim python) ----

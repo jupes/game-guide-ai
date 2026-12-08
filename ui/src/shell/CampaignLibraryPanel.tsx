@@ -38,6 +38,7 @@ import { useCampaign } from './campaignContext'
 import { useCampaignThreads } from './campaignThreads'
 import { PendingButton, useRetrying } from './CampaignPicker'
 import { CueLibrary } from './CueLibrary'
+import { MapReview } from './MapReview'
 import { useCanvasActions, useCanvasState, type CanvasDoc } from './canvasContext'
 import { DeleteDocumentDialog, LiveArchiveDialog, StatBlockDialog, type DeleteOutcome, type StatBlockValues } from './LibraryDialogs'
 import { LIBRARY_HEADING_ID, LIBRARY_PANEL_ID, useLibraryPanel, type LibraryCategoryId } from './libraryPanel'
@@ -203,6 +204,7 @@ export function CampaignLibraryPanel({ layout, inert = false, fetchImpl }: Campa
         )}
       </div>
 
+      {import.meta.env.VITE_GCP_MAP_REVIEW === 'true' && nav.mode === 'gm' && scopeKey !== null && <MapReview key={scopeKey} />}
       <div role="tablist" aria-label={LIBRARY_COPY.tabs} className="library-panel__tabs" data-cues={tabs.includes('cues') || undefined}>
         {tabs.map((id, index) => {
           const selected = id === category
