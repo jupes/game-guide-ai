@@ -1,4 +1,4 @@
-"""Exercise the pinned SDK with synthetic HTTP exchanges for disabled profiles.
+"""Exercise the pinned SDK with synthetic HTTP exchanges for the baseline and candidate profiles.
 
 These tests establish local serialization and normalization. Acceptance by each
 vendor, including its output cap and optional usage fields, needs a live run.
@@ -15,13 +15,12 @@ from langsmith import tracing_context
 
 import config
 from service.generate import AttemptObserver, GenerationResult, GenerationUsage, generate_result
-from service.model_catalog import CATALOG
+from service.model_catalog import CATALOG, DEFAULT_ALIAS
 from service.providers import ProviderClientFactory
 
 
 def invoke(monkeypatch, alias, response, requests, observer, *, status=200):
     profile = CATALOG[alias]
-    assert not profile.enabled
     # All SDK requests terminate here, including a request that picks the wrong URL.
     def respond(request):
         requests.append(request)
@@ -29,11 +28,18 @@ def invoke(monkeypatch, alias, response, requests, observer, *, status=200):
 
     transport = httpx.MockTransport(respond)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda self, request: transport.handle_request(request))
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openai.invalid/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "fixture-baseline")
-    monkeypatch.setenv(profile.secret_env, "fixture-provider")
     monkeypatch.setattr(config, "LLM_MAX_OUTPUT_TOKENS", 432)
     monkeypatch.setattr(config, "TEMPERATURE", 0.4)
-    client = ProviderClientFactory()._build(profile)
+    factory = ProviderClientFactory()
+    if alias == DEFAULT_ALIAS:
+        client = factory.client_for(alias)
+    else:
+        assert not profile.enabled
+        monkeypatch.setenv(profile.secret_env, "fixture-provider")
+        client = factory._build(profile)
     with client.root_client, tracing_context(enabled=False):
         return generate_result(
             [SystemMessage("Fixture instruction."), HumanMessage("Fixture question?")],
@@ -42,6 +48,8 @@ def invoke(monkeypatch, alias, response, requests, observer, *, status=200):
 
 
 @pytest.mark.parametrize(("alias", "url", "details", "cached", "reasoning"), [
+    ("gpt-4o-mini", "https://openai.invalid/v1/chat/completions",
+     {"prompt_tokens_details": {"cached_tokens": 2}, "completion_tokens_details": {"reasoning_tokens": 0}}, 2, 0),
     ("deepseek-v4-flash", "https://api.deepseek.com/chat/completions",
      {"prompt_cache_hit_tokens": 3, "prompt_cache_miss_tokens": 22, "prompt_tokens_details": {"cached_tokens": 3},
       "completion_tokens_details": {"reasoning_tokens": 2}}, 3, 2),
@@ -61,7 +69,8 @@ def test_completion_wire_contract(monkeypatch, alias, url, details, cached, reas
     result = invoke(monkeypatch, alias, response, requests, observer)
     request, = requests
     assert request.method == "POST" and str(request.url) == url
-    assert request.headers["authorization"] == "Bearer fixture-provider"
+    expected_key = "fixture-baseline" if alias == DEFAULT_ALIAS else "fixture-provider"
+    assert request.headers["authorization"] == f"Bearer {expected_key}"
     assert json.loads(request.content) == {
         "model": alias, "max_completion_tokens": 432, "temperature": 0.4, "stream": False,
         "messages": [
