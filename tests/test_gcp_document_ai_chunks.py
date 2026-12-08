@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from ingestion import embed
+from ingestion.document_ai import main as prepare
 from ingestion.qa_chunks import run_qa
 from scripts.gcp.document_ai_chunks import adapt_chunks, main
 
@@ -99,3 +100,38 @@ def test_failed_or_ambiguous_responses_are_rejected():
     for payload in ({"error": {"code": 429}}, response(), response(first, first), response({**first, "content": ""})):
         with pytest.raises(ValueError):
             adapt_chunks(payload, **METADATA)
+
+
+def test_prepare_rulebook_separates_exact_citations_from_page_review_and_text_quarantine(tmp_path):
+    raw = json.loads(RESPONSE.read_text(encoding="utf-8"))
+    raw["document"]["chunkedDocument"]["chunks"][2]["content"] = "Tiny."
+    saved = tmp_path / "response.json"
+    saved.write_text(json.dumps(raw), encoding="utf-8")
+    out = tmp_path / "prepared"
+    args = [str(saved), str(out), "--book-slug", "fixture", "--edition", "first", "--source-file", "excerpt.pdf",
+            "--printed-pages", "7,8,21"]
+    prepare(args)
+    clean = json.loads((out / "rules.clean.jsonl").read_text(encoding="utf-8"))
+    assert (clean["file_page_start"], clean["file_page_end"], clean["page_start"], clean["page_end"]) == (1, 1, 7, 7)
+    review = json.loads((out / "page-review.jsonl").read_text(encoding="utf-8"))
+    assert (review["document_ai_chunk_id"], review["printed_pages"]) == ("c1", [8, 21])
+    assert json.loads((out / "rules.quarantine.jsonl").read_text(encoding="utf-8"))["document_ai_chunk_id"] == "c2"
+    report = json.loads((out / "rules.qa.json").read_text(encoding="utf-8"))
+    assert (report["source_chunks"], report["clean"], report["quarantined"], report["page_review"]) == (3, 1, 1, 1)
+    with pytest.raises(SystemExit):
+        prepare(args)
+    assert clean == json.loads((out / "rules.clean.jsonl").read_text(encoding="utf-8"))
+
+
+def test_embed_refuses_ambiguous_legacy_rows_before_connecting_or_requesting_vectors(tmp_path, monkeypatch):
+    rows = adapt_chunks(json.loads(RESPONSE.read_text(encoding="utf-8")), **METADATA)
+    raw = tmp_path / "legacy.jsonl"
+    raw.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    connect = Mock()
+    embedding = Mock()
+    monkeypatch.setattr(embed.psycopg, "connect", connect)
+    monkeypatch.setattr(embed, "_embed_openai", embedding)
+    with pytest.raises(ValueError, match="one known printed page"):
+        embed.embed_and_upsert(raw, "", "openai", "fixture", "", replace_book=True)
+    connect.assert_not_called()
+    embedding.assert_not_called()

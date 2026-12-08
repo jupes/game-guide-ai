@@ -15,6 +15,7 @@ Run from repo root:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -142,3 +143,35 @@ def test_reapplying_the_migration_is_idempotent(db):
         "SELECT count(*) FROM pg_constraint WHERE conname = 'dnd_chunks_source_type_check'"
     ).fetchone()[0]
     assert constraint_count == 1, "re-applying must not duplicate the constraint"
+
+
+@needs_db
+def test_layout_rule_reindex_repairs_file_page_and_returns_printed_citation(db, tmp_path, monkeypatch):
+    from ingestion import document_ai, embed, retrieval
+    from service.generate import build_sources
+
+    text = "A raised stone sill grants shelter to a creature behind it."
+    saved = {"document": {"chunkedDocument": {"chunks": [
+        {"chunkId": "c19", "content": text, "pageSpan": {"pageStart": 6, "pageEnd": 6}},
+    ]}}}
+    path = tmp_path / "saved.json"
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    out = tmp_path / "prepared"
+    document_ai.main([str(path), str(out), "--source-file", "excerpt.pdf", "--edition", "first",
+                      "--book-slug", "layout-rule-fixture", "--printed-pages", "1,92,93,94,95,96"])
+    chunks_path = out / "rules.clean.jsonl"
+    chunk = json.loads(chunks_path.read_text(encoding="utf-8"))
+    # An installation that previously embedded the lab JSONL would have stored 6.
+    vector = [1.0] + [0.0] * 1535
+    db.execute("INSERT INTO dnd.chunks (chunk_id, book_slug, source_file, page_start, page_end, content_type, "
+               "text, embedding) VALUES (%s, %s, %s, 6, 6, 'rule', %s, %s)",
+               (chunk["chunk_id"], chunk["book_slug"], chunk["source_file"], text, str(vector)))
+    monkeypatch.setattr(embed, "_embed_openai", lambda texts, model: [vector for _ in texts])
+    dsn = _target_dsn(DSN, db.info.dbname)
+    embed.embed_and_upsert(chunks_path, dsn, "openai", "fixture", "")
+    retriever = retrieval.RagRetriever(dsn)
+    monkeypatch.setattr(retriever, "embed", lambda prompt: vector)
+    answer = retriever.retrieve("stone sill", k=1, mode="rules")
+    assert answer.answerable
+    source, = build_sources(answer)
+    assert (source.book, source.page, source.snippet) == ("layout-rule-fixture", 96, text)
