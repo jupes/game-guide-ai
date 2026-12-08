@@ -3,7 +3,8 @@
 These three English campaign scripts provide labeled input for the Live Session
 Assistant's Phase 1–3 evaluations. Each label identifies the words that support
 it or the tabletop event that produced it. All dialogue, campaign facts and
-speaker roles are synthetic. The scripts contain no recordings.
+speaker roles are synthetic. The offline renderer below turns each script into
+a two-voice WAV with labeled turn boundaries.
 
 | Campaign | What to look for |
 | --- | --- |
@@ -20,10 +21,9 @@ python -m ingestion.live_session_corpus
 
 ## Reading the labels
 
-- `start_ms` and `end_ms` are planned offsets for a future rendering of each
-  scene. The overlapping Lantern Archive intervals direct the renderer to mix
-  the two speakers. Measure realized timings from the generated clips before
-  using them as acoustic ground truth.
+- `start_ms` and `end_ms` are planned offsets. The overlapping Lantern Archive
+  intervals direct the renderer to mix the two speakers. Use the generated
+  manifest's frame offsets to locate the turns in the audio.
 - In `speech` events, each `quote` occurs verbatim in that turn's `text`.
   An empty list is a negative example for the scoped triggers. `lab_case`
   identifies the original exercise separately from the Assistant trigger
@@ -41,7 +41,40 @@ python -m ingestion.live_session_corpus
   transcript or speaker. T10, T21 and T22 first appear in Phase 5. The plan
   removed T23. [Trigger taxonomy](../../../docs/forge/plans/live-session-assistant.md#6-trigger-taxonomy)
 
-The Ash Gate script is drawn from the November GCP lab (`2mfw.1` and `2mfw.4`).
-The other dialogue, context and labels were written for this evaluation. The
-three-hour rendered corpus, acoustic variants, audio access controls and
-regeneration procedure remain open under `1ir.7.1`.
+## Render speech offline
+
+Use a private Linux directory outside the repository, the project Python
+environment, and FFmpeg built with the Flite filter and its stock `rms` and
+`slt` voices. The command prints the path of a new owner-only directory
+(mode 0700) containing three mono 16 kHz PCM16 WAVs and `manifest.json`.
+Each run creates its own directory. Synthesis uses local voices and writes to
+files without an audio device.
+
+```sh
+python -m ingestion.live_session_audio /tmp
+```
+
+The GM uses `rms` and the player uses `slt`. The renderer trims each synthesized
+line to its first and last sample with absolute PCM16 amplitude of at least 64,
+keeps its natural recording length and inserts the scripted gap or overlap.
+Both voices run at half gain. In the manifest, divide `start_frame` and the
+exclusive `end_frame` by `sample_rate_hz` to recover clip times. These are
+trimmed clip boundaries. The anonymous button has only a `start_frame` and
+adds no sound. The manifest preserves the turn text and trigger annotations and
+records each WAV's frame count and SHA-256. To reproduce the same bytes, use
+the same scripts, renderer, FFmpeg build and Flite voices.
+
+Two renders using FFmpeg 6.1.1-3ubuntu5 produced identical hashes. The measured
+durations include the pauses in each scene.
+
+| Campaign | Turns | WAV frames | Seconds |
+| --- | ---: | ---: | ---: |
+| Ash Gate | 12 | 678,062 | 42.379 |
+| Lantern Archive | 11 | 650,855 | 40.678 |
+| Mirror Orchard | 8 | 431,406 | 26.963 |
+
+The player’s ribbon question and the GM’s Tide Atlas line share 6,400 frames
+(400 ms) in Lantern Archive. These three scenes total 110.020 seconds. The
+three-hour corpus and room, dice and music variants remain open under `1ir.7.1`.
+Ash Gate comes from the November GCP lab (`2mfw.1` and `2mfw.4`). The other
+dialogue, context and labels were written for this evaluation.
