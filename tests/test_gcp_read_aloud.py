@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import stat
+import struct
 import wave
 from io import BytesIO
 
@@ -114,3 +115,49 @@ def test_invalid_live_selection_precedes_output_and_auth(tmp_path, monkeypatch, 
 def test_malformed_or_wrong_format_synthesis_never_becomes_a_clip(response):
     with pytest.raises(tts.ReplayError):
         tts.wav_content(response)
+
+
+def chunk(kind, payload):
+    return struct.pack("<4sI", kind, len(payload)) + payload + b"\0" * (len(payload) % 2)
+
+
+def riff(*chunks):
+    wave_data = b"WAVE" + b"".join(chunks)
+    return struct.pack("<4sI", b"RIFF", len(wave_data)) + wave_data
+
+
+def decode(data):
+    return tts.wav_content({"audioContent": base64.b64encode(data).decode()})
+
+
+PCM = struct.pack("<HHIIHH", 1, 1, 24000, 48000, 2, 16)
+FMT = chunk(b"fmt ", PCM)
+DATA = chunk(b"data", b"\x01\x00" * 3)
+
+
+@pytest.mark.parametrize("chunks", [
+    [chunk(b"fmt ", PCM[:14] + struct.pack("<H", 9)), DATA],
+    [chunk(b"fmt ", PCM[:12] + struct.pack("<HH", 1, 16)), DATA],
+    [chunk(b"fmt ", PCM[:8] + struct.pack("<I", 24000) + PCM[12:]), DATA],
+    [FMT, FMT, DATA], [FMT, DATA, FMT], [FMT, DATA, DATA], [DATA, FMT], [FMT, chunk(b"data", b"abc")],
+    [FMT, DATA, b"JUNK\x08\x00\x00\x00xx"], [FMT, DATA, b"JUNK"],
+    [FMT, DATA, b"JUNK\x01\x00\x00\x00x"],
+    [FMT, DATA, b"JUNK\x01\x00\x00\x00xy"], [FMT, DATA, chunk(b"LIST", b"INFO" + b"INAM\xa0\0\0\0x")],
+])
+def test_invalid_pcm_fields_and_riff_chunk_boundaries(chunks):
+    with pytest.raises(tts.ReplayError):
+        decode(riff(*chunks))
+
+
+def test_valid_padded_metadata_before_and_after_audio_and_extensible_pcm():
+    # GUID on the wire for KSDATAFORMAT_SUBTYPE_PCM.
+    guid = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
+    extended = b"\xfe\xff" + PCM[2:] + struct.pack("<HHI", 22, 16, 1) + guid
+    metadata = chunk(b"LIST", b"INFO" + chunk(b"INAM", b"Fixture\0"))
+    for fmt in (PCM, PCM + b"\0\0", extended):
+        data = riff(chunk(b"JUNK", b"a"), chunk(b"fmt ", fmt), DATA, metadata, chunk(b"JUNK", b"odd"))
+        assert decode(data) == (data, 3)
+    for malformed in (extended[:16], extended[:-1], extended[:18] + b"\x0c\0" + extended[20:],
+                      extended[:-1] + b"x"):
+        with pytest.raises(tts.ReplayError):
+            decode(riff(chunk(b"fmt ", malformed), DATA))

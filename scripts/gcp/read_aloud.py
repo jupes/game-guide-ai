@@ -8,10 +8,9 @@ import hashlib
 import json
 import os
 import re
+import struct
 import tempfile
 import time
-import wave
-from io import BytesIO
 from pathlib import Path
 
 import google.auth
@@ -54,6 +53,66 @@ def sample(turn: int | None, voice: str) -> tuple[dict, dict]:
     return body, origin
 
 
+def riff_chunks(data: bytes, pos: int, limit: int):
+    """Walk the child chunks of one RIFF container, including each word-alignment pad."""
+    while pos < limit:
+        if limit - pos < 8:
+            raise ReplayError("incomplete RIFF chunk header")
+        kind, size = struct.unpack_from("<4sI", data, pos)
+        start = pos + 8
+        end = start + size
+        pos = end + (size & 1)
+        if pos > limit or (size & 1 and data[end] != 0):
+            raise ReplayError("invalid RIFF chunk size or padding")
+        yield kind, start, end
+
+
+def check_pcm_format(data: bytes, start: int, end: int) -> None:
+    size = end - start
+    if size < 16:
+        raise ReplayError("incomplete WAV format")
+    tag, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", data, start)
+    if (channels, rate, byte_rate, align, bits) != (1, RATE, RATE * 2, 2, 16):
+        raise ReplayError("expected mono 24 kHz 16-bit PCM with two bytes per frame")
+    if size != 16 and (size < 18 or 18 + struct.unpack_from("<H", data, start + 16)[0] != size):
+        raise ReplayError("invalid WAV format extension size")
+    if tag == 1:  # WAVE_FORMAT_PCM
+        return
+    # WAVE_FORMAT_EXTENSIBLE carries the valid-bit count and actual subtype in its extension.
+    pcm_guid = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
+    if (tag != 0xfffe or size < 40 or struct.unpack_from("<H", data, start + 18)[0] != 16
+            or data[start + 24:start + 40] != pcm_guid):
+        raise ReplayError("expected a PCM WAV format")
+
+
+def pcm_frames(data: bytes) -> int:
+    if (len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE"
+            or 8 + struct.unpack_from("<I", data, 4)[0] != len(data)):
+        raise ReplayError("expected a complete RIFF WAV file")
+    has_format = False
+    frames = 0
+    containers = [(12, len(data))]
+    while containers:
+        start, end = containers.pop()
+        for kind, first, last in riff_chunks(data, start, end):
+            if kind in (b"LIST", b"RIFF"):
+                if last - first < 4 or data[first:first + 4] == b"wavl":
+                    raise ReplayError("expected metadata or a single contiguous WAV data chunk")
+                containers.append((first + 4, last))
+            elif start == 12 and kind == b"fmt ":
+                if has_format:
+                    raise ReplayError("duplicate WAV format")
+                check_pcm_format(data, first, last)
+                has_format = True
+            elif start == 12 and kind == b"data":
+                if not has_format or frames or first == last or (last - first) % 2:
+                    raise ReplayError("expected a single nonempty WAV data chunk with whole frames after its format")
+                frames = (last - first) // 2
+    if not frames:
+        raise ReplayError("missing WAV audio")
+    return frames
+
+
 def wav_content(response: dict) -> tuple[bytes, int]:
     encoded = response.get("audioContent")
     if "error" in response or not isinstance(encoded, str) or not 0 < len(encoded) <= 6 * 1024 * 1024:
@@ -62,18 +121,7 @@ def wav_content(response: dict) -> tuple[bytes, int]:
         data = base64.b64decode(encoded, validate=True)
     except ValueError:
         raise ReplayError("invalid base64-encoded PCM WAV") from None
-    try:
-        if data[:4] != b"RIFF" or int.from_bytes(data[4:8], "little") + 8 != len(data):
-            raise ReplayError("expected a complete RIFF WAV file")
-        with wave.open(BytesIO(data)) as audio:
-            frames = audio.getnframes()
-            if ((audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getcomptype())
-                    != (1, 2, RATE, "NONE") or frames <= 0 or len(audio.readframes(frames)) != frames * 2
-                    or audio.readframes(1)):
-                raise ReplayError("expected complete mono 24 kHz 16-bit PCM")
-    except (wave.Error, EOFError):
-        raise ReplayError("invalid base64-encoded PCM WAV") from None
-    return data, frames
+    return data, pcm_frames(data)
 
 
 def write_private(path: Path, data: bytes) -> None:
