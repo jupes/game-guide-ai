@@ -188,6 +188,10 @@ test('a GM can copy, regenerate and edit a saved turn without losing the phone d
       sources: [], answerable: true, mode: 'gm', conversation_id: THREAD,
     } })
   })
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/table-session`,
+    route => route.fulfill({ json: { schema_version: 1, session: null } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/reveals`,
+    route => route.fulfill({ json: { schema_version: 1, state: null } }))
   // Capture the exact Markdown without requesting access to a system clipboard.
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: {
