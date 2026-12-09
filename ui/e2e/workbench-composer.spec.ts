@@ -72,6 +72,10 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
   } }))
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
     (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/table-session`,
+    route => route.fulfill({ json: { schema_version: 1, session: null } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/reveals`,
+    route => route.fulfill({ json: { schema_version: 1, state: null } }))
   await page.setViewportSize({ width: 320, height: 700 })
   await page.goto(WORKSPACE)
   await page.evaluate(() => document.fonts.ready.then(() => true))
@@ -135,6 +139,33 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
   await info.attach('GM navigation at 1280px', {
     body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
   })
+})
+
+test('a reconnecting table leaves phone drawer actions reachable', async ({ page }, info) => {
+  await prepWorkbench(page)
+  // Keep the reveal service unavailable. The emergency Stop must stay usable above the scrim.
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/table-session`,
+    route => route.fulfill({ json: { schema_version: 1, session: null } }))
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`,
+    route => route.fulfill({ json: { schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [] } }))
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto(WORKSPACE)
+  const stop = page.getByRole('button', { name: 'Stop all', exact: true })
+  await expect(stop).toBeVisible()
+  await page.getByRole('button', { name: 'Open navigation', exact: true }).tap()
+  const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true })
+  const change = drawer.getByRole('button', { name: 'Switch campaign', exact: true })
+  // Trial taps perform Playwright's hit test without stopping a table or switching the campaign.
+  await change.tap({ trial: true })
+  await stop.tap({ trial: true })
+  await info.attach('Drawer while reconnecting at 320px', {
+    body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
+  })
+  await page.setViewportSize({ width: 667, height: 375 })
+  await change.tap({ trial: true })
+  await stop.tap({ trial: true })
+  await drawer.getByRole('button', { name: 'Close navigation', exact: true }).tap()
+  await expect(drawer).toBeHidden()
 })
 
 test('a GM can review next-turn context beside the phone composer', async ({ page }, info) => {
