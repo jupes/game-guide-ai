@@ -38,8 +38,19 @@
 }
 
 /* ── Interactive ──────────────────────────────────────────────────────────── */
-.card--interactive {
+.card--interactive,
+.card[data-touch-target="true"] {
   cursor: pointer;
+}
+
+.card[data-touch-target="true"] {
+  min-width: var(--aether-touch-min);
+  min-height: var(--aether-touch-min);
+}
+
+.card[data-touch-target="true"]:focus-visible {
+  outline: 3px solid var(--md-sys-color-secondary);
+  outline-offset: 2px;
 }
 
 /* Hover: elevated lifts to level2; filled/outlined lift to level1 */
