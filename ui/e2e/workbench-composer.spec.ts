@@ -179,8 +179,8 @@ test('a GM can review next-turn context beside the phone composer', async ({ pag
 
   await trigger.tap()
   await expect(preview.getByText(filename)).toBeHidden()
-  await page.getByRole('button', { name: 'Open navigation', exact: true }).tap()
-  await page.getByRole('dialog', { name: 'Navigation', exact: true }).getByRole('button', { name: 'Sage', exact: true }).tap()
+  const channels = page.getByRole('navigation', { name: 'Channels', exact: true })
+  await channels.getByRole('button', { name: 'Sage', exact: true }).tap()
   await expect(trigger).toHaveCount(0)
   expect(sent).toEqual([])
 })
