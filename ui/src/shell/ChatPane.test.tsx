@@ -1183,6 +1183,27 @@ describe('ChatPane (#21)', () => {
     expect(screen.queryByText('Ask the Sage…')).not.toBeInTheDocument()
   })
 
+  it('omits unlinked replies at the history limit and after a completed turn', async () => {
+    const row = { mode: 'sage', created_at: '2026-07-08T12:00:00Z' } as const
+    const loadHistory: LoadHistoryFn = async () => ({
+      kind: 'ok',
+      messages: [
+        { ...row, id: 1, role: 'assistant', content: 'Outside the window' },
+        { ...row, id: 2, role: 'user', content: 'Which road?' },
+        { ...row, id: 3, role: 'assistant', content: 'The north road.' },
+        { ...row, id: 4, role: 'assistant', content: 'Unlinked reply' },
+        { ...row, id: 5, role: 'user', content: 'How far?' },
+      ],
+    })
+    render(<Wrapper navState={{ conversationId: 'conv-1' }} loadHistory={loadHistory} />)
+
+    expect(await screen.findByText('The north road.')).toBeInTheDocument()
+    expect(screen.getByText('Which road?')).toBeInTheDocument()
+    expect(screen.getByText('How far?')).toBeInTheDocument()
+    expect(screen.queryByText('Outside the window')).toBeNull()
+    expect(screen.queryByText('Unlinked reply')).toBeNull()
+  })
+
   it('shows a notice when history recall fails, composer still usable', async () => {
     const loadHistory: LoadHistoryFn = async () => ({
       kind: 'error',

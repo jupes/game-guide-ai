@@ -1,5 +1,5 @@
 /**
- * Chat state hook — owns the client-side exchange list. Live sends go through
+ * Chat state hook — owns the client-side message list. Live sends go through
  * `post`; opening a conversation recalls its stored history through
  * `loadHistory` (channel-chats CP-B) and seeds it ahead of anything sent while
  * the recall was in flight. One in-flight request at a time; empty prompts are
@@ -8,23 +8,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getMessages, postChat } from './api'
-import type { ChatResponse, ChatResult, ChatMode, MessagesResult, StoredMessage } from './api'
+import type { ChatResult, ChatMode, MessagesResult } from './api'
+import { mergeRecall, messagesFromHistory, type AssistantMessage, type Message } from './chatMessages'
 import {
   recordMetric as recordBrowserMetric,
   runtimeMetricLabels,
   type MetricPoint,
 } from './metrics/metrics'
 
-export type ExchangeStatus = 'pending' | 'done' | 'error'
-
-export interface Exchange {
-  id: number
-  prompt: string
-  status: ExchangeStatus
-  response?: ChatResponse
-  error?: string
-  submittedAt?: number
-}
+export type { Message } from './chatMessages'
 
 export type PostFn = (
   prompt: string, mode: ChatMode, conversationId: string | null, modelPreference: string,
@@ -65,7 +57,7 @@ export interface UseChatOptions {
    * which it settles (agent-forge-harness-ekf) — 'done' for an answer, 'error'
    * for a failed result or a rejection. Additive and optional: every existing
    * caller is unaffected. This is the seam a consumer uses to announce arrival
-   * without re-deriving it from `exchanges` (a recalled turn and a settled
+   * without re-deriving it from `messages` (a recalled turn and a settled
    * turn both end up `status: 'done'` with ids the consumer cannot tell apart).
    *
    * The second argument is the conversation id the turn was SENT for — not
@@ -73,11 +65,11 @@ export interface UseChatOptions {
    * (agent-forge-harness-swg / pr114 M-1).
    *
    * The third, `shown`, is whether this settle is actually on screen: true only
-   * when the settle's own state update found its exchange and wrote the
-   * outcome into it (so it was APPLIED), and that exchange is among the
-   * exchanges this hook is returning at the commit that follows (so it is
+   * when the settle's own state update found its reply and wrote the
+   * outcome into it (so it was APPLIED), and that reply is among the
+   * messages this hook is returning at the commit that follows (so it is
    * DRAWN). Comparing conversation ids alone cannot tell — after A -> B -> A
-   * the ids match again, but A's recall has replaced the exchange list and
+   * the ids match again, but A's recall has replaced the message list and
    * the settle writes nothing (agent-forge-harness-swg / pr129 M-1). The one
    * exception is a turn sent with no id whose server-minted id the consumer
    * has adopted (x5bz.3.2): that is the same conversation, not a switch away,
@@ -91,64 +83,27 @@ export interface UseChatOptions {
  * applied is decided against the exact state it landed on rather than against
  * a snapshot taken before other queued updates (a recall, say) are processed. */
 interface SettleRecord {
-  exchangeId: number
+  replyId: number
   outcome: 'done' | 'error'
   /** The conversation the turn was sent for. */
   sentFor: string | null
   /** The id the server minted for a turn sent with none (x5bz.3.2), else null. */
   adoptedId: string | null
-  /** The update found the exchange in the scope it was sent for and wrote it. */
+  /** The update found the reply in the scope it was sent for and wrote it. */
   applied: boolean
 }
 
 interface ChatState {
-  /** The conversationId these exchanges belong to. */
+  /** The conversationId these messages belong to. */
   scopeId: string | null
   scopeMode: ChatMode
-  exchanges: Exchange[]
+  messages: Message[]
   /** Non-null when the history recall for this scope failed. */
   historyError: string | null
   loadingHistory: boolean
   /** Carried through every update so a settle queued alongside a recall is
    * never lost; reported once, by identity (see the effect in `useChat`). */
   lastSettle: SettleRecord | null
-}
-
-/** Pair stored rows into display exchanges. A `user` row opens an exchange;
- * the following `assistant` row completes it. Orphan assistant rows (their
- * user turn fell off the load-limit window, or the answer errored and was
- * never stored) are skipped rather than rendered as empty player bubbles. */
-function toExchanges(messages: StoredMessage[], nextId: { current: number }): Exchange[] {
-  const out: Exchange[] = []
-  for (const m of messages) {
-    if (m.role === 'user') {
-      out.push({ id: nextId.current++, prompt: m.content, status: 'done' })
-    } else {
-      const last = out[out.length - 1]
-      if (last && last.response === undefined && last.status === 'done') {
-        last.response = {
-          answer: m.content,
-          sources: [],
-          answerable: true,
-          suggestions: m.suggestions ?? null,
-        }
-      }
-    }
-  }
-  // A trailing user row with no stored answer still renders its prompt.
-  return out
-}
-
-/** The first recall can contain the answer that just minted this ID. Keep the
- * live reply until the stored one arrives, then show that turn only once. */
-function mergeRecall(recalled: Exchange[], live: Exchange[], adoptedExchange: number | undefined): Exchange[] {
-  const first = live.find((entry) => entry.id === adoptedExchange)
-  const match = first === undefined ? -1 : recalled.findIndex((entry) => entry.prompt === first.prompt)
-  if (first === undefined || match < 0) return [...recalled, ...live]
-  if (recalled[match].response === undefined || recalled[match].response?.answer === first.response?.answer) {
-    recalled[match] = first
-  }
-  return [...recalled, ...live.filter((entry) => entry.id !== first.id)]
 }
 
 // postChat's own params keep fetchImpl in test call sites' existing 4th
@@ -174,7 +129,7 @@ export function useChat({
   const [state, setState] = useState<ChatState>({
     scopeId: conversationId,
     scopeMode: mode,
-    exchanges: [],
+    messages: [],
     historyError: null,
     // A conversation opened at mount is loading until the recall effect settles.
     loadingHistory: conversationId !== null,
@@ -191,47 +146,40 @@ export function useChat({
   const nextId = useRef(1)
   /** The settle `onTurnSettled` last reported — each is reported exactly once. */
   const reportedSettle = useRef<SettleRecord | null>(null)
-  const adoptedScope = useRef<{ id: string; mode: ChatMode; exchange: number } | null>(null)
+  const adoptedScope = useRef<{ id: string; mode: ChatMode; promptId: number } | null>(null)
 
-  // Derive the visible exchanges: if the scope has changed, treat as empty
+  // Derive the visible messages: if the scope has changed, treat as empty
   // (and loading) until the recall effect below re-seeds. Pure derivation —
   // the effect only does async work; it never sets state synchronously.
   const scoped = state.scopeId === conversationId && state.scopeMode === mode
-  const exchanges = scoped ? state.exchanges : []
+  const messages = scoped ? state.messages : []
   const historyError = scoped ? state.historyError : null
   const loadingHistory = scoped ? state.loadingHistory : conversationId !== null
 
-  const pending = exchanges.some((e) => e.status === 'pending')
+  const pending = messages.some((m) => m.status === 'pending' || m.status === 'streaming')
 
   // Recall stored history when a conversation opens. Seeded rows land BEFORE
-  // any exchange sent while the recall was in flight; a stale response for a
+  // any messages sent while the recall was in flight; a stale response for a
   // conversation we've already left is dropped.
   useEffect(() => {
     const adopted = adoptedScope.current
     adoptedScope.current = null
     if (conversationId === null) return
-    const firstTurn = adopted?.id === conversationId && adopted.mode === mode ? adopted.exchange : undefined
+    const adoptedPromptId = adopted?.id === conversationId && adopted.mode === mode ? adopted.promptId : undefined
     let cancelled = false
     void loadHistory(conversationId).then(
       (result) => {
         if (cancelled) return
+        const recalled = result.kind === 'ok'
+          ? messagesFromHistory(result.messages, () => nextId.current++)
+          : null
         setState((prev) => {
-          const live = prev.scopeId === conversationId && prev.scopeMode === mode ? prev.exchanges : []
-          if (result.kind === 'ok') {
-            return {
-              scopeId: conversationId,
-              scopeMode: mode,
-              exchanges: mergeRecall(toExchanges(result.messages, nextId), live, firstTurn),
-              historyError: null,
-              loadingHistory: false,
-              lastSettle: prev.lastSettle,
-            }
-          }
+          const live = prev.scopeId === conversationId && prev.scopeMode === mode ? prev.messages : []
           return {
             scopeId: conversationId,
             scopeMode: mode,
-            exchanges: live,
-            historyError: result.message,
+            messages: recalled === null ? live : mergeRecall(recalled, live, adoptedPromptId),
+            historyError: result.kind === 'error' ? result.message : null,
             loadingHistory: false,
             lastSettle: prev.lastSettle,
           }
@@ -243,7 +191,7 @@ export function useChat({
         setState((prev) => ({
           scopeId: conversationId,
           scopeMode: mode,
-          exchanges: prev.scopeId === conversationId && prev.scopeMode === mode ? prev.exchanges : [],
+          messages: prev.scopeId === conversationId && prev.scopeMode === mode ? prev.messages : [],
           historyError: err instanceof Error ? err.message : 'Message history unavailable.',
           loadingHistory: false,
           lastSettle: prev.lastSettle,
@@ -264,15 +212,18 @@ export function useChat({
       const startedAt = now()
       const submittedAt = Date.now()
 
-      const id = nextId.current++
+      const promptId = nextId.current++
+      const replyId = nextId.current++
+      const reply = { id: replyId, role: 'assistant' as const, parentId: promptId, content: '' }
       setState((prev) => {
         const same = prev.scopeId === conversationId && prev.scopeMode === mode
         return {
           scopeId: conversationId,
           scopeMode: mode,
-          exchanges: [
-            ...(same ? prev.exchanges : []),
-            { id, prompt: trimmed, status: 'pending', ...(mode === 'gm' ? { submittedAt } : {}) },
+          messages: [
+            ...(same ? prev.messages : []),
+            { id: promptId, role: 'user', content: trimmed, status: 'done', ...(mode === 'gm' ? { submittedAt } : {}) },
+            { ...reply, status: 'pending' },
           ],
           historyError: same ? prev.historyError : null,
           // Entering a new scope via send(): its recall may still be in flight.
@@ -282,7 +233,7 @@ export function useChat({
       })
 
       const settle = (
-        update: Partial<Exchange> & { status: 'done' | 'error' },
+        update: Extract<AssistantMessage, { status: 'done' | 'error' }>,
         // 'throttled' is deliberately its own outcome rather than folding into
         // http_error: it is the cost guard doing its job, not the service
         // failing, and the metric is the only place an operator would see the
@@ -318,14 +269,14 @@ export function useChat({
           // change the recall effect's deps again (agent-forge-harness-4pg).
           // A turn that settles after its conversation was left is dropped
           // here, same as the recall effect drops a stale response — and so is
-          // one whose exchange a recall has since replaced (A -> B -> A: the
+          // one whose reply a recall has since replaced (A -> B -> A: the
           // scope matches again, but there is nothing left to write into).
           // `conversationId` here is THIS send's own closure — the
           // conversation the turn was sent for (agent-forge-harness-swg).
           const applied = prev.scopeId === conversationId && prev.scopeMode === mode
-            && prev.exchanges.some((e) => e.id === id)
+            && prev.messages.some((m) => m.id === replyId)
           const lastSettle: SettleRecord = {
-            exchangeId: id,
+            replyId,
             outcome: update.status,
             sentFor: conversationId,
             adoptedId,
@@ -337,7 +288,7 @@ export function useChat({
             ...prev,
             scopeId: adopting ? adoptedId : prev.scopeId,
             loadingHistory: adopting ? false : prev.loadingHistory,
-            exchanges: prev.exchanges.map((e) => (e.id === id ? { ...e, ...update } : e)),
+            messages: prev.messages.map((m) => m.id === replyId ? update : m),
             lastSettle,
           }
         })
@@ -353,7 +304,7 @@ export function useChat({
             const adopted =
               conversationId === null && typeof supplied === 'string' && supplied ? supplied : null
             if (adopted !== null && onConversationAdopted !== undefined) {
-              adoptedScope.current = { id: adopted, mode, exchange: id }
+              adoptedScope.current = { id: adopted, mode, promptId }
               onConversationAdopted(adopted)
             }
             const routing = result.response.routing
@@ -361,10 +312,11 @@ export function useChat({
             if (scopeId !== null && typeof routing?.fallback_from === 'string' && routing.fallback_from) {
               onPreferenceRebound?.(scopeId, routing.requested)
             }
-            settle({ status: 'done', response: result.response }, 'success', adopted)
+            const { answer, ...metadata } = result.response
+            settle({ ...reply, status: 'done', content: answer, metadata }, 'success', adopted)
           } else {
             settle(
-              { status: 'error', error: result.message },
+              { ...reply, status: 'error', error: result.message },
               result.outcome ?? 'http_error',
             )
           }
@@ -373,6 +325,7 @@ export function useChat({
         (err: unknown) => {
           settle(
             {
+              ...reply,
               status: 'error',
               error:
                 err instanceof Error
@@ -396,19 +349,19 @@ export function useChat({
   // settle exactly once, after the commit that carries it — never from a
   // recall or a re-render (a record is reported by identity, and recalls only
   // carry the existing one through). Whether it is SHOWN is decided here, at
-  // that commit, against the exchanges this render actually returns.
-  const { lastSettle, exchanges: scopeExchanges } = state
+  // that commit, against the messages this render actually returns.
+  const { lastSettle, messages: scopeMessages } = state
   useEffect(() => {
     const s = lastSettle
     if (s === null || reportedSettle.current === s) return
     reportedSettle.current = s
-    // Drawn: the exchange is among those this render returns (`exchanges`
-    // above is `scopeExchanges` exactly when `scoped`).
-    const drawn = scoped && scopeExchanges.some((e) => e.id === s.exchangeId)
+    // Drawn: the reply is among those this render returns (`messages`
+    // above is `scopeMessages` exactly when `scoped`).
+    const drawn = scoped && scopeMessages.some((m) => m.id === s.replyId)
     const shown =
       s.applied && (drawn || (s.adoptedId !== null && conversationId === s.adoptedId))
     onTurnSettled?.(s.outcome, s.sentFor, shown)
-  }, [lastSettle, scoped, scopeExchanges, conversationId, onTurnSettled])
+  }, [lastSettle, scoped, scopeMessages, conversationId, onTurnSettled])
 
-  return { exchanges, send, pending, inFlight, historyError, loadingHistory }
+  return { messages, send, pending, inFlight, historyError, loadingHistory }
 }

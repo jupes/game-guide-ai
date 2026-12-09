@@ -1253,7 +1253,7 @@ export type LibraryPage = z.infer<typeof LibraryPageSchema>
 // One entry per EXCHANGE: a turn carries its own outcome. A page boundary can
 // therefore never separate a prompt from its result (1kg.4.2), results sit
 // beneath the turn that asked for them however late they finish (RAIL-16), and
-// the shape matches what useChat already keeps as an `Exchange`.
+// live chat messages are grouped into the same turns for this timeline.
 
 /** Mirrors service.models.RoutingInfo: which model answered (b8o.2), as a
  * public model id, never an alias. D-9 (au3): the server never sends a
