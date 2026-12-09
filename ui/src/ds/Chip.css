@@ -27,9 +27,17 @@
   box-sizing: border-box;
 }
 
-/* Input chip has tighter right padding for the close button */
-.chip--input {
-  padding: 0 6px 0 12px;
+/* Keep passive labels compact. Every button owns its full hit area. */
+.chip--clickable,
+.chip__remove {
+  appearance: none;
+  min-height: var(--aether-touch-min);
+  min-width: var(--aether-touch-min);
+}
+
+.chip--clickable:enabled,
+.chip__remove:enabled {
+  cursor: pointer;
 }
 
 /* ── Filter selected ──────────────────────────────────────────────────────── */
@@ -40,15 +48,13 @@
 }
 
 /* ── Disabled ─────────────────────────────────────────────────────────────── */
-.chip--disabled {
-  opacity: 0.38;
+.chip--disabled,
+.chip--disabled :disabled {
   cursor: not-allowed;
-  pointer-events: none;
 }
 
-/* ── Clickable ────────────────────────────────────────────────────────────── */
-.chip--clickable {
-  cursor: pointer;
+.chip--disabled {
+  opacity: 0.38;
 }
 
 /* ── State layer ──────────────────────────────────────────────────────────── */
@@ -62,7 +68,7 @@
 }
 
 @media (hover: hover) {
-  .chip--clickable:not(.chip--disabled):hover .chip__state-layer {
+  .chip--clickable:enabled:hover .chip__state-layer {
     opacity: var(--md-sys-state-hover-opacity); /* 0.08 */
   }
 }
@@ -80,20 +86,49 @@
 }
 
 /* ── Focus ring (a11y fix — CP-F6.1) ─────────────────────────────────────── */
-.chip:focus-visible {
+.chip--clickable:focus-visible,
+.chip__remove:focus-visible {
   outline: 3px solid var(--md-sys-color-secondary);
-  outline-offset: 2px;
+  /* Stay visible in a scrolling channel strip and inside a compound chip. */
+  outline-offset: -3px;
 }
 
-/* ── Remove button (input chip) ───────────────────────────────────────────── */
+/* ── Removable input chip ──────────────────────────────────────────────────── */
+.chip--removable {
+  height: auto;
+  padding: 0;
+  gap: 0;
+}
+
+.chip__body,
 .chip__remove {
-  font-size: 18px;
   position: relative;
-  cursor: pointer;
-  border-radius: 50%;
-  padding: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.chip__body {
+  gap: var(--aether-space-1);
+  padding: 0 8px 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.chip__remove {
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.chip__remove .material-symbols-rounded {
+  font-size: 18px;
   line-height: 1;
-  /* 44px touch area is on the chip itself; close is a secondary affordance */
 }
 
 @media (prefers-reduced-motion: reduce) {

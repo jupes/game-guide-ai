@@ -42,7 +42,6 @@
   align-items: center;
   gap: 10px;
   padding: 0 var(--aether-space-4);
-  height: var(--aether-touch-min);
   min-height: var(--aether-touch-min);
   transition:
     border-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard),
@@ -51,8 +50,7 @@
 
 .aether-field__row--multiline {
   align-items: flex-start;
-  padding: 12px var(--aether-space-4);
-  height: auto;
+  padding-block: 2px;
 }
 
 /* Outlined */
@@ -104,11 +102,19 @@
   color: var(--md-sys-color-on-surface);
   padding: 8px 0;
   width: 100%;
-  min-width: 0;
+  /* The editable control itself must accept taps across the full target. */
+  min-width: var(--aether-touch-min);
+  min-height: var(--aether-touch-min);
+}
+
+.aether-field__row:has(.aether-field__input:focus-visible) {
+  outline: 3px solid var(--md-sys-color-secondary);
+  outline-offset: 2px;
 }
 
 .aether-field__input--multiline {
-  padding: 0;
+  /* Move the vertical space inside the target without growing a one-line draft. */
+  padding: 10px 0;
   resize: vertical;
 }
 

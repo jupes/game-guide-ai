@@ -7,7 +7,7 @@
  *  - 8px radius via --aether-radius-chip token
  *  - Optional leading icon (Material Symbols Rounded ligature)
  *  - onClick fires on click; onRemove fires when input chip close is clicked
- *  - Disabled suppresses onClick
+ *  - Disabled suppresses both actions
  */
 
 import React from 'react'
@@ -43,30 +43,21 @@ export function Chip({
   ...rest
 }: ChipProps) {
   const isFilterSelected = type === 'filter' && selected
+  const remove = type === 'input' ? onRemove : undefined
 
   const classes = [
     'chip',
     type === 'input' ? 'chip--input' : '',
     isFilterSelected ? 'chip--selected' : '',
     disabled ? 'chip--disabled' : '',
-    onClick && !disabled ? 'chip--clickable' : '',
+    remove ? 'chip--removable' : onClick ? 'chip--clickable' : '',
     className,
   ]
     .filter(Boolean)
     .join(' ')
 
-  function handleClick() {
-    if (!disabled && onClick) {
-      onClick()
-    }
-  }
-
-  function handleRemove(e: React.MouseEvent) {
-    e.stopPropagation()
-    if (onRemove) {
-      onRemove()
-    }
-  }
+  const rootProps = { ...rest, className: classes, style }
+  const buttonProps = { type: 'button' as const, disabled, 'data-touch-target': 'true' }
 
   // Interactive chips must be keyboard-reachable and expose a button role so
   // assistive technology announces them correctly (a11y fix — CP-F6.1).
@@ -78,30 +69,9 @@ export function Chip({
   // which one they were in. The AppHeader and LeftNav channel switchers are
   // built from these chips. No axe rule covers a missing selected state; the
   // shell stories are what found it.
-  const isInteractive = Boolean(onClick) && !disabled
-  const interactiveProps = isInteractive
-    ? {
-        role: 'button' as const,
-        tabIndex: 0,
-        ...(type === 'filter' ? { 'aria-pressed': selected } : {}),
-        onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            handleClick()
-          }
-        },
-      }
-    : {}
-
-  return (
-    <div
-      className={classes}
-      onClick={handleClick}
-      style={style}
-      {...rest}
-      {...interactiveProps}
-    >
-      <span className="chip__state-layer" aria-hidden="true" />
+  const content = (
+    <>
+      {onClick && <span className="chip__state-layer" aria-hidden="true" />}
 
       {/* Check icon when filter is selected */}
       {isFilterSelected && (
@@ -118,18 +88,38 @@ export function Chip({
       )}
 
       <span className="chip__label">{label}</span>
+    </>
+  )
 
-      {/* Remove affordance for input chips */}
-      {type === 'input' && (
-        <span
-          role="button"
-          aria-label="Remove"
-          onClick={handleRemove}
-          className="material-symbols-rounded chip__remove"
+  if (remove) {
+    // Two actions need separate hit areas, names, and keyboard stops.
+    return (
+      <span {...rootProps}>
+        {onClick ? (
+          <button {...buttonProps} className="chip__body chip--clickable" onClick={onClick}>
+            {content}
+          </button>
+        ) : <span className="chip__body">{content}</span>}
+        <button
+          {...buttonProps}
+          className="chip__remove"
+          aria-label={`Remove ${label}`}
+          onClick={(event) => {
+            event.stopPropagation()
+            remove()
+          }}
         >
-          close
-        </span>
-      )}
-    </div>
+          <span className="material-symbols-rounded" aria-hidden="true">close</span>
+        </button>
+      </span>
+    )
+  }
+
+  if (!onClick) return <span {...rootProps}>{content}</span>
+
+  return (
+    <button {...rootProps} {...buttonProps} onClick={onClick} aria-pressed={type === 'filter' ? selected : undefined}>
+      {content}
+    </button>
   )
 }
