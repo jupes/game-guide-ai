@@ -165,6 +165,19 @@ case "$ACCESS" in
 esac
 
 # ── Args ──────────────────────────────────────────────────────────────────────
+# Only the explicitly selected apex route may use a different proxy chain.
+# Set ingress and the derived-IP setting in the same deploy.
+proxy_hops=1
+ingress_flags=()
+if [[ -n ${DEPLOY_APEX_PROXY_HOPS:-} ]]; then
+  if [[ ${DEPLOY_PROBE_ROUTE:-run} != apex || ! $DEPLOY_APEX_PROXY_HOPS =~ ^[12]$ ]]; then
+    echo 'DEPLOY_APEX_PROXY_HOPS requires the apex probe and a verified hop count of 1 or 2.' >&2
+    exit 2
+  fi
+  proxy_hops=$DEPLOY_APEX_PROXY_HOPS
+  ingress_flags=(--ingress=internal-and-cloud-load-balancing)
+fi
+
 DRY_RUN=0
 POSITIONAL=()
 for arg in "$@"; do
@@ -260,9 +273,10 @@ run gcloud run deploy "${SERVICE}" \
   --image "${IMAGE}" \
   --port 8000 \
   ${IAM_FLAGS[@]+"${IAM_FLAGS[@]}"} \
+  ${ingress_flags[@]+"${ingress_flags[@]}"} \
   --add-cloudsql-instances "${CLOUDSQL_INSTANCE}" \
   --set-secrets "OPENAI_API_KEY=${OPENAI_SECRET}:latest,DATABASE_URL=${DATABASE_URL_SECRET}:latest,SESSION_SECRET=${SESSION_SECRET_SECRET}:latest${GOOGLE_SECRET_REF}" \
-  --set-env-vars "${ENV_DELIM}AUTH_TRUSTED_PROXY_HOPS=1${ENV_SEP}GCP_PROJECT=${PROJECT}${GOOGLE_ENV}${TOOLS_ENV}" \
+  --set-env-vars "${ENV_DELIM}AUTH_TRUSTED_PROXY_HOPS=${proxy_hops}${ENV_SEP}GCP_PROJECT=${PROJECT}${GOOGLE_ENV}${TOOLS_ENV}" \
   --timeout 300 \
   --max-instances 2 \
   --memory 1Gi \

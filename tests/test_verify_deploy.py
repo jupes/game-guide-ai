@@ -16,10 +16,12 @@ Run from repo root:
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import subprocess
 import threading
+from email.message import Message
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -206,16 +208,54 @@ def test_an_unresolved_digest_falls_back_to_the_tag() -> None:
 
 
 URL = "https://game-guide-ai-abc-uc.a.run.app"
+CLIENT = "123-example.apps.googleusercontent.com"
+REVISION = "svc-00002-prj"
 
 
-def test_ci_passes_the_verified_origin_to_the_token_step(monkeypatch, tmp_path) -> None:
+def fixture_token(audience: str) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"aud": audience}).encode()).decode().rstrip("=")
+    return f"e30.{payload}.fixture"
+
+
+PROBE_TOKENS = [(URL, fixture_token(URL)), ("https://realmtavern.com", fixture_token(CLIENT))]
+
+
+@pytest.mark.parametrize(("route", "client", "expected"), [
+    ("", "", 0), ("run", "", 0), ("dual", CLIENT, 0), ("apex", CLIENT, 0),
+    ("unsupported", CLIENT, 1), ("dual", "", 1), ("apex", URL, 1), ("dual", CLIENT + ".invalid", 1),
+])
+def test_release_probe_configuration(monkeypatch, route, client, expected):
+    monkeypatch.setenv("DEPLOY_PROBE_ROUTE", route)
+    monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", client)
+    assert V.main(["verify", "--check-probe-config"]) == expected
+
+
+@pytest.mark.parametrize("route", ["run", "dual"])
+def test_ci_passes_the_verified_origin_to_the_token_step(monkeypatch, tmp_path, route) -> None:
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("DEPLOY_PROBE_ROUTE", route)
     description = service()
     description["status"]["url"] = URL
     monkeypatch.setattr(V, "_gcloud_json", lambda *args: description if "services" in args else revision())
     assert V.main(["verify", "svc", "region", "project", IMAGE]) == 0
-    assert output.read_text().strip() == f"service_url={URL}"
+    expected = [f"service_url={URL}"]
+    if route == "dual":
+        expected.append(f"expected_revision={REVISION}")
+    assert output.read_text().splitlines() == expected
+
+
+@pytest.mark.parametrize(("route", "expected"), [("run", 1), ("dual", 1), ("apex", 0)])
+def test_only_direct_probes_require_the_revision_to_export_a_service_url(monkeypatch, tmp_path, route, expected):
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("DEPLOY_PROBE_ROUTE", route)
+    monkeypatch.setattr(V, "_gcloud_json", lambda *args: service() if "services" in args else revision())
+    assert V.main(["verify", "svc", "region", "project", IMAGE]) == expected
+    if route == "apex":
+        assert output.read_text().splitlines() == [f"expected_revision={REVISION}"]
+    else:
+        assert not output.exists()
 
 
 @pytest.mark.parametrize(("code", "body", "healthy"), [
@@ -232,6 +272,9 @@ def test_ci_passes_the_verified_origin_to_the_token_step(monkeypatch, tmp_path) 
 ])
 def test_health_requires_both_fields_and_http_success(monkeypatch, code, body, healthy) -> None:
     def curl(args, *, input, **kwargs):
+        assert args[:2] == ["curl", "--disable"]
+        assert not {"-L", "--location", "--location-trusted"}.intersection(args)
+        assert args[args.index("--max-redirs") + 1] == "0"
         assert args[-1] == URL + "/health/ready"
         assert input == b"Authorization: Bearer fixture-token\n"
         assert all("fixture-token" not in arg for arg in args)
@@ -242,12 +285,24 @@ def test_health_requires_both_fields_and_http_success(monkeypatch, code, body, h
     assert V._probe_health(URL, "fixture-token", 10)[0] is healthy
 
 
+@pytest.mark.parametrize(("revision_field", "healthy"), [
+    ({"revision": REVISION}, True), ({"revision": "svc-00001-old"}, False),
+    ({"revision": "wrong-backend-00002-prj"}, False), ({}, False),
+])
+def test_healthy_apex_must_serve_the_verified_revision(monkeypatch, revision_field, healthy):
+    body = json.dumps({"ready": True, "migrations": "current", **revision_field}).encode()
+    response = subprocess.CompletedProcess(["curl"], 0, body + b"\n200")
+    monkeypatch.setattr(V.subprocess, "run", lambda *args, **kwargs: response)
+    assert V._probe_health(V.IAP_ORIGIN, "fixture-token", 10, REVISION)[0] is healthy
+
+
 @pytest.mark.parametrize(("replies", "expected", "elapsed"), [
     ([(False, "ready=False"), (True, "ready=True")], 0, 5),
     ([(False, "migrations=unavailable"), (False, "migrations=failed")], 1, 8),
     ([(False, "HTTP 403")], 1, 0),
 ])
-def test_health_cli_waits_within_the_cold_start_budget(monkeypatch, replies, expected, elapsed) -> None:
+@pytest.mark.parametrize(("url", "token"), PROBE_TOKENS)
+def test_health_cli_waits_within_the_cold_start_budget(monkeypatch, replies, expected, elapsed, url, token) -> None:
     now = 0.0
     results = iter(replies)
 
@@ -255,17 +310,21 @@ def test_health_cli_waits_within_the_cold_start_budget(monkeypatch, replies, exp
         nonlocal now
         now += seconds
 
-    def probe(url, token, timeout):
-        assert (url, token) == (URL, "fixture")
+    def probe(probe_url, probe_token, timeout, expected_revision):
+        assert (probe_url, probe_token) == (url, token)
+        assert expected_revision == (REVISION if url == V.IAP_ORIGIN else None)
         assert 0 < timeout <= 8 - now
         return next(results)
 
-    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", "fixture")
+    monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", CLIENT)
+    monkeypatch.setenv("EXPECTED_REVISION", REVISION)
+    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", fixture_token(URL))
+    monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(CLIENT))
     monkeypatch.setattr(V, "HEALTH_WAIT_SECONDS", 8)
     monkeypatch.setattr(V.time, "monotonic", lambda: now)
     monkeypatch.setattr(V.time, "sleep", sleep)
     monkeypatch.setattr(V, "_probe_health", probe)
-    assert V.main(["verify", "--health", URL]) == expected
+    assert V.main(["verify", "--health", url]) == expected
     assert now == elapsed
 
 
@@ -273,11 +332,17 @@ def test_health_cli_waits_within_the_cold_start_budget(monkeypatch, replies, exp
     ("https://example.org", "fixture"),
     ("https://svc.run.app@example.org", "fixture"),
     ("http://svc.run.app", "fixture"),
+    ("https://realmtavern.com.other.example", "fixture"),
+    ("https://realmtavern.com/", "fixture"),
+    ("https://realmtavern.com@other.example", "fixture"),
     (URL, ""),
 ])
 def test_invalid_probe_configuration_stops_before_http(monkeypatch, url, token) -> None:
-    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", token)
+    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", fixture_token(url) if token else "")
+    monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", CLIENT)
+    monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(CLIENT))
     monkeypatch.setattr(V, "_probe_health", lambda *args: pytest.fail("unexpected request"))
+    monkeypatch.setattr(V.http.client, "HTTPSConnection", lambda *a, **kw: pytest.fail("unexpected request"))
     assert V.main(["verify", "--health", url]) == 1
     assert V.main(["verify", "--document-policy", url]) == 1
 
@@ -294,7 +359,10 @@ def test_invalid_probe_configuration_stops_before_http(monkeypatch, url, token) 
     ("/table", 302, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
     ("/table", 403, "text/html", [V.DOCUMENT_POLICY], "player-table", 1),
 ])
-def test_deployed_document_policy(monkeypatch, capsys, path, code, mime, policies, marker, expected) -> None:
+@pytest.mark.parametrize(("url", "token"), PROBE_TOKENS)
+def test_deployed_document_policy(
+    monkeypatch, capsys, path, code, mime, policies, marker, expected, url, token,
+) -> None:
     requests = []
 
     class DocumentHandler(BaseHTTPRequestHandler):
@@ -319,20 +387,94 @@ def test_deployed_document_policy(monkeypatch, capsys, path, code, mime, policie
         thread.start()
 
         def connect(host, timeout):
-            assert host == URL.removeprefix("https://")
+            assert host == url.removeprefix("https://")
             return HTTPConnection("127.0.0.1", server.server_port, timeout=timeout)
 
         monkeypatch.setattr(V.http.client, "HTTPSConnection", connect)
-        monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", "private-fixture-token")
+        monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", CLIENT)
+        monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", fixture_token(URL))
+        monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(CLIENT))
         try:
-            assert V.main(["verify", "--document-policy", URL]) == expected
+            assert V.main(["verify", "--document-policy", url]) == expected
         finally:
             server.shutdown()
             thread.join()
     routes = ["/", "/workspace", "/table"]
     visited = routes[:routes.index(path) + 1] if expected else routes
-    assert requests == [(route, "Bearer private-fixture-token") for route in visited]
+    assert requests == [(route, f"Bearer {token}") for route in visited]
     output = capsys.readouterr()
-    assert "private-fixture-token" not in output.out + output.err
+    assert token not in output.out + output.err
     if expected:
         assert f"on {path} (" in output.err
+
+
+@pytest.mark.parametrize(("index", "status", "locations"), [
+    (None, 0, []),
+    (0, 302, ["https://realmtavern.com/"]),
+    (0, 303, ["/"]), (0, 303, ["https://example.org/"]),
+    (1, 303, ["https://realmtavern.com/?probe=ci"]),
+    (1, 303, ["https://realmtavern.com/", "https://example.org/"]),
+    (2, 200, []), (2, 503, []), (2, 401, []),  # an ordinary application's 401
+])
+def test_iap_checks_url_map_and_anonymous_access_before_bearer_probes(monkeypatch, index, status, locations):
+    calls = []
+    paths = ["/internal?probe=ci", "/internal/ci-probe?probe=ci", "/health/ready"]
+
+    class Frontend:
+        def __init__(self, host, timeout):
+            assert host == "realmtavern.com" and 0 < timeout <= 10
+
+        def request(self, method, path, headers):
+            assert method == "GET" and path == paths[len(calls)]
+            assert headers == ({"X-Requested-With": "XMLHttpRequest"} if path == "/health/ready" else {})
+            calls.append(path)
+
+        def getresponse(self):
+            self.headers = Message()
+            i = len(calls) - 1
+            self.status = status if i == index else (401 if i == 2 else 303)
+            if i == 2 and i != index:
+                self.headers["X-Goog-IAP-Generated-Response"] = "true"
+            for loc in locations if i == index else ([] if i == 2 else ["https://realmtavern.com/"]):
+                self.headers["Location"] = loc
+            return self
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", CLIENT)
+    monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(CLIENT))
+    monkeypatch.setattr(V.http.client, "HTTPSConnection", Frontend)
+    monkeypatch.setattr(V, "verify_health", lambda origin: calls.append(("health", origin)) or 0)
+    monkeypatch.setattr(V, "verify_document_policy", lambda origin: calls.append(("docs", origin)) or 0)
+    assert V.main(["verify", "--iap"]) == int(index is not None)
+    if index is None:
+        assert calls == [*paths, ("health", "https://realmtavern.com"), ("docs", "https://realmtavern.com")]
+    else:
+        assert calls == paths[:index + 1]
+
+
+def test_each_route_requires_its_own_token(monkeypatch):
+    monkeypatch.setattr(V.http.client, "HTTPSConnection", lambda *a, **kw: pytest.fail("unexpected request"))
+    monkeypatch.setattr(V, "_probe_health", lambda *a: pytest.fail("unexpected request"))
+    monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", CLIENT)
+    monkeypatch.delenv("IAP_ID_TOKEN", raising=False)
+    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", fixture_token(URL))
+    assert V.main(["verify", "--iap"]) == 1
+    assert V.main(["verify", "--iap", URL]) == 2
+    monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(CLIENT))
+    monkeypatch.delenv("CLOUD_RUN_ID_TOKEN")
+    assert V.main(["verify", "--health", URL]) == 1
+    assert V.main(["verify", "--document-policy", URL]) == 1
+    monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(URL))
+    monkeypatch.setenv("CLOUD_RUN_ID_TOKEN", fixture_token(CLIENT))
+    assert V.main(["verify", "--iap"]) == 1
+    assert V.main(["verify", "--health", URL]) == 1
+
+
+def test_apex_without_a_verified_revision_sends_no_bearer_request(monkeypatch):
+    monkeypatch.setattr(V, "_probe_health", lambda *a: pytest.fail("unexpected request"))
+    monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", CLIENT)
+    monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(CLIENT))
+    monkeypatch.delenv("EXPECTED_REVISION", raising=False)
+    assert V.main(["verify", "--health", V.IAP_ORIGIN]) == 1

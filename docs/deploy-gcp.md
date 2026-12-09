@@ -3,8 +3,10 @@
 Decision record + operator runbook for the closed pilot deployment (bead `x5bz.1`,
 epic `17u`). Hosting decision (2026-07-22): **one Cloud Run service** (the
 `Dockerfile.cloud` single-container UI+API image) backed by **Cloud SQL Postgres +
-pgvector** (`db-f1-micro`, `us-central1`), a **$10/mo hard cap** enforced by a
-billing kill-switch, and CI deploy via **Workload Identity Federation**.
+pgvector** (`db-f1-micro`, `us-central1`) and CI deploy via **Workload Identity
+Federation**. The original pilot used a $10 monthly budget. The Realm Tavern
+pilot uses a $30 monthly project budget with an automated billing shutoff.
+Charges can accrue before Google sends the notification.
 
 > **Licensing lock.** The pilot serves a **closed** tester group on the full corpus
 > (`x5bz.5`). `scripts/deploy.sh` can never open ingress — the flag does not appear
@@ -175,41 +177,58 @@ live GCP access):**
   migrating the live Cloud Run service to it is an operator action against
   the live pilot, not something to do speculatively from a plan document.
 
-## 5. $10 budget + Pub/Sub kill-switch
+<a id="5-10-budget--pubsub-kill-switch"></a>
 
-Alerts only notify; the Cloud Function (`scripts/gcp/billing_killswitch/`) is the
-hard cap — it detaches billing at 100%. Run from the repo root — the function
-deploy's `--source` is repo-relative.
+## 5. Project budget and billing shutoff
 
-> **`beta` track required for the budget.** `--all-updates-rule-pubsub-topic`
-> (the Pub/Sub wiring the kill-switch depends on) is not on the GA
-> `gcloud billing budgets create`; use `gcloud beta billing budgets create`.
+The existing Realm Tavern project already has its $30 monthly budget and topic.
+Use `python3 -m scripts.gcp.domain.check_budget --project game-guide-ai-cloud --monthly-usd 30`
+in Cloud Shell to verify the active configuration. Update that budget in place
+if the approved amount changes. A second publishing budget can trigger an
+earlier shutdown. The function compares actual cost with the budget amount in
+each notification. Delivery and billing data can lag.
+[Budget alerts](https://docs.cloud.google.com/billing/docs/how-to/budgets)
+
+For a **new project** with no budget or shutoff deployment, create a dedicated
+runtime identity and limit its billing permission to that project. The
+deployment operator needs permission to attach this identity. Run from the
+repository root. [Permissions for unlinking project billing](https://docs.cloud.google.com/billing/docs/how-to/modify-project)
 
 ```bash
-gcloud pubsub topics create budget-alerts
+gcloud pubsub topics create budget-alerts --project="$PROJECT"
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
 
-gcloud beta billing budgets create \
+gcloud billing budgets create --billing-project="$PROJECT" \
   --billing-account="$BILLING_ACCOUNT_ID" \
-  --display-name="game-guide-ai-cloud \$10" \
-  --budget-amount=10USD \
-  --filter-projects="projects/$PROJECT" \
+  --display-name="Realm Tavern monthly project budget" \
+  --budget-amount=30USD --calendar-period=month \
+  --filter-projects="projects/$PROJECT_NUMBER" \
   --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0 \
-  --all-updates-rule-pubsub-topic="projects/$PROJECT/topics/budget-alerts"
+  --notifications-rule-pubsub-topic="projects/$PROJECT/topics/budget-alerts"
+
+KS_SA="gga-budget-shutoff@${PROJECT}.iam.gserviceaccount.com"
+gcloud iam service-accounts create gga-budget-shutoff --project="$PROJECT" \
+  --display-name="Game Guide AI budget shutoff"
+gcloud projects add-iam-policy-binding "$PROJECT" \
+  --member="serviceAccount:$KS_SA" --role=roles/billing.projectManager
 
 gcloud functions deploy billing-killswitch \
-  --gen2 --runtime=python312 --region="$REGION" \
+  --gen2 --runtime=python312 --project="$PROJECT" --region="$REGION" \
+  --run-service-account="$KS_SA" \
   --source=scripts/gcp/billing_killswitch \
   --entry-point=disable_billing_if_over_budget \
   --trigger-topic=budget-alerts \
   --set-env-vars="GCP_PROJECT=$PROJECT"
 
-# The function's SA needs billing admin to detach billing:
-KS_SA=$(gcloud functions describe billing-killswitch --gen2 --region="$REGION" --format='value(serviceConfig.serviceAccountEmail)')
-gcloud billing accounts add-iam-policy-binding "$BILLING_ACCOUNT_ID" \
-  --member="serviceAccount:$KS_SA" --role=roles/billing.admin
 ```
 
-Verify: `gcloud billing budgets list --billing-account="$BILLING_ACCOUNT_ID"` shows the $10 budget.
+For an existing installation originally bootstrapped with a shared runtime,
+check the identity of the revision serving traffic for each service. Inspect
+any direct billing-account administrator grant on the app identity. Verify
+normal budget-event delivery and the shutoff identity's project unlink
+permission, and identify other dependents before changing an existing shared
+grant. Use the [hosting inventory](deploy-custom-domain.md#inspect-the-live-project)
+for a redacted summary.
 
 ## 6. Corpus migration (Checkpoint C, data)
 
@@ -548,9 +567,9 @@ wrong is silent:
    any path that bypasses that front end. A caller who can reach the container
    directly becomes the "trusted" hop and can write the whole
    `X-Forwarded-For` chain themselves.
-2. **`AUTH_TRUSTED_PROXY_HOPS` matches the topology** — `deploy.sh` sets `1`, the
-   number of entries Cloud Run's default front end appends. Change it to `2` if
-   an external HTTPS load balancer is ever put in front, and back to `0` for any
+2. **`AUTH_TRUSTED_PROXY_HOPS` matches the topology** — `deploy.sh` defaults
+   to `1` for the Cloud Run front end. The [domain cutover](deploy-custom-domain.md#frontend-configuration-and-final-cutover)
+   sets the verified apex count alongside restricted ingress. Use `0` for a
    deployment with nothing in front. Too high and the limiter starts trusting
    caller-supplied entries (an attacker rotates them for unlimited budget); left
    at `0` behind a proxy, every tester shares one bucket.
