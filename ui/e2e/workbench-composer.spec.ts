@@ -65,13 +65,17 @@ async function expectDocumentExportMetrics(
   })))
 }
 
-test('a narrow phone keeps its selected workspace channel in view', async ({ page }, info) => {
+async function prepNavigation(page: Page): Promise<void> {
   await prepWorkbench(page)
   await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
     schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
   } }))
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
     (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+}
+
+test('a narrow phone keeps its selected workspace channel in view', async ({ page }, info) => {
+  await prepNavigation(page)
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/table-session`,
     route => route.fulfill({ json: { schema_version: 1, session: null } }))
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/reveals`,
@@ -142,12 +146,8 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
 })
 
 test('a reconnecting table leaves phone drawer actions reachable', async ({ page }, info) => {
-  await prepWorkbench(page)
-  // Keep the reveal service unavailable. The emergency Stop must stay usable above the scrim.
-  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/table-session`,
-    route => route.fulfill({ json: { schema_version: 1, session: null } }))
-  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`,
-    route => route.fulfill({ json: { schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [] } }))
+  // Keep the default unavailable reveal and session routes while the campaign is selected.
+  await prepNavigation(page)
   await page.setViewportSize({ width: 320, height: 700 })
   await page.goto(WORKSPACE)
   const stop = page.getByRole('button', { name: 'Stop all', exact: true })
