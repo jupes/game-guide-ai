@@ -140,10 +140,17 @@ resource "google_compute_url_map" "http" {
   }
 }
 
+resource "google_compute_ssl_policy" "apex" {
+  name            = "realmtavern-tls"
+  profile         = "MODERN"
+  min_tls_version = "TLS_1_2"
+}
+
 resource "google_compute_target_https_proxy" "https" {
   name             = "realmtavern-https-proxy"
   url_map          = google_compute_url_map.https.id
   ssl_certificates = [google_compute_managed_ssl_certificate.apex.id]
+  ssl_policy       = google_compute_ssl_policy.apex.id
 }
 
 resource "google_compute_target_http_proxy" "http" {

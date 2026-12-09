@@ -375,6 +375,24 @@ def test_google_is_off_by_default_and_the_plan_carries_nothing_for_it() -> None:
     assert "GOOGLE_OAUTH" not in _flag(result.stdout, "--set-env-vars")
 
 
+@pytest.mark.parametrize("route,hops", [("run", "2"), ("dual", "2"), ("apex", "3"), ("apex", "0")])
+def test_rejects_unverified_proxy_settings_before_a_deploy(route, hops):
+    result = _dry_run(DEPLOY_PROBE_ROUTE=route, DEPLOY_APEX_PROXY_HOPS=hops)
+    assert result.returncode != 0 and "DEPLOY_APEX_PROXY_HOPS" in result.stderr
+    assert "gcloud run deploy" not in result.stdout
+
+
+@pytest.mark.parametrize("hops", ["1", "2"])
+def test_apex_proxy_count_is_only_deployed_with_restricted_ingress(hops):
+    result = _dry_run(DEPLOY_PROBE_ROUTE="apex", DEPLOY_APEX_PROXY_HOPS=hops)
+    assert result.returncode == 0, result.stderr
+    assert "--ingress=internal-and-cloud-load-balancing" in result.stdout
+    assert f"AUTH_TRUSTED_PROXY_HOPS={hops}" in _flag(result.stdout, "--set-env-vars")
+    default = _dry_run(DEPLOY_APEX_PROXY_HOPS="")
+    assert "--ingress=" not in default.stdout
+    assert "AUTH_TRUSTED_PROXY_HOPS=1" in _flag(default.stdout, "--set-env-vars")
+
+
 def test_google_on_carries_the_secret_by_reference_and_the_id_and_uri_as_env() -> None:
     """The secret is a --set-secrets reference, never a value and never an env var;
     both flags REPLACE the service's whole set on every deploy, so they live HERE."""

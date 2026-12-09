@@ -1,4 +1,8 @@
 mock_provider "google" {
+  mock_resource "google_compute_ssl_policy" {
+    override_during = plan
+    defaults        = { id = "projects/game-guide-ai-cloud/global/sslPolicies/realmtavern-tls" }
+  }
   mock_resource "google_compute_global_address" {
     override_during = plan
     defaults        = { address = "192.0.2.1" }
@@ -7,6 +11,15 @@ mock_provider "google" {
 
 run "private_apex_frontend" {
   command = plan
+
+  assert {
+    condition = (
+      google_compute_ssl_policy.apex.min_tls_version == "TLS_1_2" &&
+      google_compute_ssl_policy.apex.profile == "MODERN" &&
+      google_compute_target_https_proxy.https.ssl_policy == google_compute_ssl_policy.apex.id
+    )
+    error_message = "The HTTPS listener must use the modern policy with a TLS 1.2 minimum."
+  }
 
   assert {
     condition = (

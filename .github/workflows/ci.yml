@@ -470,8 +470,12 @@ jobs:
       contents: read    # actions/checkout
     env:
       WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}   # gates the auth steps until WIF is set up
+      DEPLOY_PROBE_ROUTE: ${{ vars.DEPLOY_PROBE_ROUTE || 'run' }}
+      DEPLOY_IAP_CLIENT_ID: ${{ vars.DEPLOY_IAP_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v7
+      - name: Validate release probe configuration
+        run: python scripts/verify_deploy.py --check-probe-config
       # Auth steps stay dormant until the WIF secrets exist (docs/deploy-gcp.md §8),
       # so an unconfigured repo still reaches the graceful no-op below instead of failing.
       - name: Authenticate to Google Cloud (WIF)
@@ -501,6 +505,7 @@ jobs:
           # A comma list of tool ids ("npc,loot"), validated by scripts/deploy.sh before
           # gcloud runs. Which ids work: docs/deploy-gcp.md section 15.
           WORKBENCH_ENABLED_TOOLS: ${{ vars.WORKBENCH_ENABLED_TOOLS }}
+          DEPLOY_APEX_PROXY_HOPS: ${{ vars.DEPLOY_APEX_PROXY_HOPS }}
         run: |
           if [ ! -x scripts/deploy.sh ]; then
             echo "DEPLOY_TARGET is set but scripts/deploy.sh is missing or not executable." >&2
@@ -524,6 +529,7 @@ jobs:
             "${{ steps.deploy.outputs.image_digest }}"
       - name: Get an identity token for the verified service
         id: health_identity
+        if: env.DEPLOY_PROBE_ROUTE != 'apex'
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
@@ -533,15 +539,36 @@ jobs:
           id_token_include_email: true
           create_credentials_file: false
       - name: Verify application readiness and document permissions
+        if: env.DEPLOY_PROBE_ROUTE != 'apex'
         env:
           SERVICE_URL: ${{ steps.revision.outputs.service_url }}
           CLOUD_RUN_ID_TOKEN: ${{ steps.health_identity.outputs.id_token }}
         run: |
           python scripts/verify_deploy.py --health "$SERVICE_URL"
           python scripts/verify_deploy.py --document-policy "$SERVICE_URL"
+      - name: Get an identity token for the IAP frontend
+        id: iap_identity
+        if: env.DEPLOY_PROBE_ROUTE != 'run'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA }}
+          token_format: id_token
+          id_token_audience: ${{ env.DEPLOY_IAP_CLIENT_ID }}
+          id_token_include_email: true
+          create_credentials_file: false
+      - name: Verify the protected Realm Tavern frontend
+        if: env.DEPLOY_PROBE_ROUTE != 'run'
+        env:
+          IAP_ID_TOKEN: ${{ steps.iap_identity.outputs.id_token }}
+          EXPECTED_REVISION: ${{ steps.revision.outputs.expected_revision }}
+        run: python scripts/verify_deploy.py --iap
+      - name: Summarize the verified release
+        run: |
           {
             echo "## Deploy"
             echo ""
+            echo "HTTP verification route: $DEPLOY_PROBE_ROUTE."
             echo "Deployed \`$GITHUB_SHA\` to \`${{ vars.DEPLOY_TARGET }}\` and"
             echo "verified \`${{ steps.deploy.outputs.image }}\` is serving 100% of traffic with current migrations and the default microphone denial."
           } >> "$GITHUB_STEP_SUMMARY"

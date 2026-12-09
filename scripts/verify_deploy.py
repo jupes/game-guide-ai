@@ -22,13 +22,16 @@ Usage:
     python scripts/verify_deploy.py <service> <region> <project> <expected-image> [<expected-digest>]
     python scripts/verify_deploy.py --health <service-url>
     python scripts/verify_deploy.py --document-policy <service-url>
+    python scripts/verify_deploy.py --check-probe-config
+    python scripts/verify_deploy.py --iap
 
-CI exports the verified service URL, waits for application readiness, then checks
-the default microphone denial on the deployed documents using CLOUD_RUN_ID_TOKEN.
+The direct checks use CLOUD_RUN_ID_TOKEN. The IAP check uses IAP_ID_TOKEN only
+at the fixed apex, after checking the unauthenticated frontend rules.
 """
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
@@ -42,6 +45,7 @@ from typing import Any
 ALL_TRAFFIC = 100
 HEALTH_WAIT_SECONDS = 90
 DOCUMENT_POLICY = "camera=(), microphone=(), geolocation=(), payment=()"
+IAP_ORIGIN = "https://realmtavern.com"
 
 
 def _service_url(value: Any) -> bool:
@@ -49,12 +53,29 @@ def _service_url(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"https://[a-z0-9.-]+\.run\.app", value) is not None
 
 
-def _probe_health(url: str, token: str, timeout: float) -> tuple[bool, str]:
+def _iap_client_id() -> str | None:
+    client = os.environ.get("DEPLOY_IAP_CLIENT_ID", "")
+    return client if re.fullmatch(r"[0-9]+(?:-[a-z0-9]+)?\.apps\.googleusercontent\.com", client) else None
+
+
+def verify_probe_configuration() -> int:
+    route = os.environ.get("DEPLOY_PROBE_ROUTE") or "run"
+    if route not in {"run", "dual", "apex"}:
+        print("Set DEPLOY_PROBE_ROUTE to run, dual or apex.", file=sys.stderr)
+        return 1
+    if route != "run" and not _iap_client_id():
+        print("Set DEPLOY_IAP_CLIENT_ID to the approved IAP OAuth client ID.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _probe_health(url: str, token: str, timeout: float, expected_revision: str | None = None) -> tuple[bool, str]:
     # Read the header from stdin. Keep it out of argv, logs and redirect requests.
     try:
         response = subprocess.run(
             ["curl", "--disable", "--silent", "--max-time", str(timeout),
-             "--max-filesize", "16384", "--header", "@-", "--write-out", "\\n%{http_code}", f"{url}/health/ready"],
+             "--max-filesize", "16384", "--max-redirs", "0", "--header", "@-",
+             "--write-out", "\\n%{http_code}", f"{url}/health/ready"],
             input=f"Authorization: Bearer {token}\n".encode(), capture_output=True, timeout=timeout, check=True,
         ).stdout
     except (subprocess.SubprocessError, OSError):
@@ -68,6 +89,8 @@ def _probe_health(url: str, token: str, timeout: float) -> tuple[bool, str]:
         return False, "invalid health JSON"
     if not isinstance(payload, dict):
         return False, "invalid health payload"
+    if expected_revision is not None and payload.get("revision") != expected_revision:
+        return False, "serving revision missing or different from the verified revision"
     ready = payload.get("ready") is True
     migrations = payload.get("migrations")
     if migrations not in ("current", "unavailable", "unchecked", "failed", "ahead"):
@@ -76,11 +99,27 @@ def _probe_health(url: str, token: str, timeout: float) -> tuple[bool, str]:
 
 
 def _deploy_token(url: str) -> str | None:
-    token = os.environ.get("CLOUD_RUN_ID_TOKEN", "")
-    if not _service_url(url) or not token or any(ch.isspace() for ch in token):
-        print("A canonical Cloud Run service URL and an identity token are required.", file=sys.stderr)
+    if url == IAP_ORIGIN:
+        audience = _iap_client_id()
+        token = os.environ.get("IAP_ID_TOKEN", "")
+    elif _service_url(url):
+        audience = url
+        token = os.environ.get("CLOUD_RUN_ID_TOKEN", "")
+    else:
+        print("Unsupported probe origin.", file=sys.stderr)
         return None
-    return token
+    # Catch swapped credentials before transmitting them. Google verifies the signature on receipt.
+    parts = re.fullmatch(r"[\w-]+\.([\w-]+)\.[\w-]+", token, re.ASCII)
+    if parts and audience:
+        payload = parts[1]
+        try:
+            claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            claims = None
+        if isinstance(claims, dict) and claims.get("aud") == audience:
+            return token
+    print("The probe needs an identity token for its configured audience.", file=sys.stderr)
+    return None
 
 
 def verify_document_policy(url: str) -> int:
@@ -116,18 +155,52 @@ def verify_health(url: str) -> int:
     token = _deploy_token(url)
     if token is None:
         return 1
+    expected_revision = os.environ.get("EXPECTED_REVISION") if url == IAP_ORIGIN else None
+    if url == IAP_ORIGIN and not expected_revision:
+        print("The IAP readiness probe requires the verified revision.", file=sys.stderr)
+        return 1
     deadline = time.monotonic() + HEALTH_WAIT_SECONDS
     detail = "no response"
     while (remaining := deadline - time.monotonic()) > 0:
-        healthy, detail = _probe_health(url, token, min(10, remaining))
+        healthy, detail = _probe_health(url, token, min(10, remaining), expected_revision)
         if healthy:
-            print("OK — /health/ready reports ready=true and migrations=current")
+            suffix = " on the verified revision" if expected_revision is not None else ""
+            print(f"OK — /health/ready reports ready=true and migrations=current{suffix}")
             return 0
         if detail in ("HTTP 401", "HTTP 403"):
             break
         time.sleep(max(0, min(5, deadline - time.monotonic())))
     print(f"Application readiness verification failed ({detail}).", file=sys.stderr)
     return 1
+
+
+def verify_iap() -> int:
+    if _deploy_token(IAP_ORIGIN) is None:
+        return 1
+    # These anonymous requests test the URL map and access gate before any token is sent.
+    # HTTPSConnection neither follows Location nor retains cookies between requests.
+    for path in ("/internal?probe=ci", "/internal/ci-probe?probe=ci", "/health/ready"):
+        health = path == "/health/ready"
+        connection = http.client.HTTPSConnection(IAP_ORIGIN.removeprefix("https://"), timeout=10)
+        try:
+            headers = {"X-Requested-With": "XMLHttpRequest"} if health else {}
+            connection.request("GET", path, headers=headers)
+            response = connection.getresponse()
+            if health:
+                passed = response.status == 401 and "X-Goog-IAP-Generated-Response" in response.headers
+                expected = "401 with X-Goog-IAP-Generated-Response"
+            else:
+                passed = response.status == 303 and response.headers.get_all("Location") == [f"{IAP_ORIGIN}/"]
+                expected = f"303 to {IAP_ORIGIN}/"
+            if not passed:
+                print(f"Anonymous {path} returned HTTP {response.status}. Expected {expected}.", file=sys.stderr)
+                return 1
+        except (OSError, http.client.HTTPException):
+            print(f"Anonymous IAP frontend request failed on {path}.", file=sys.stderr)
+            return 1
+        finally:
+            connection.close()
+    return verify_health(IAP_ORIGIN) or verify_document_policy(IAP_ORIGIN)
 
 
 def _dig(payload: Any, *path: str) -> Any:
@@ -265,11 +338,15 @@ def _gcloud_json(*args: str) -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
+    if argv[1:] == ["--check-probe-config"]:
+        return verify_probe_configuration()
+    if argv[1:] == ["--iap"]:
+        return verify_iap()
     if len(argv) == 3 and argv[1] == "--document-policy":
         return verify_document_policy(argv[2])
     if len(argv) == 3 and argv[1] == "--health":
         return verify_health(argv[2])
-    if len(argv) not in (5, 6):
+    if len(argv) not in (5, 6) or argv[1].startswith("--"):
         print(__doc__)
         return 2
     service_name, region, project, expected_image = argv[1:5]
@@ -301,12 +378,22 @@ def main(argv: list[str]) -> int:
 
     output = os.getenv("GITHUB_OUTPUT")
     if output:
-        url = _dig(service, "status", "url")
-        if not _service_url(url):
-            print("Cannot determine the Cloud Run service URL for the health check.", file=sys.stderr)
-            return 1
+        route = os.environ.get("DEPLOY_PROBE_ROUTE")
+        fields = {}
+        if route != "apex":
+            url = _dig(service, "status", "url")
+            if not _service_url(url):
+                print("Cannot determine the Cloud Run service URL for the health check.", file=sys.stderr)
+                return 1
+            fields["service_url"] = url
+        if route in ("dual", "apex"):
+            if not serving or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", serving):
+                print("Cannot export the verified Cloud Run revision.", file=sys.stderr)
+                return 1
+            fields["expected_revision"] = serving
         with open(output, "a", encoding="utf-8") as stream:
-            print(f"service_url={url}", file=stream)
+            for name, value in fields.items():
+                print(f"{name}={value}", file=stream)
     print(f"OK — {serving} is serving 100% of traffic and runs {expected_image}")
     return 0
 

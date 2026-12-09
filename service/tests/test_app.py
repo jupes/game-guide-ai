@@ -127,6 +127,7 @@ def test_deploy_readiness_reports_only_rag_and_migration_state(monkeypatch):
 
     from service import app as appmod
 
+    monkeypatch.delenv("K_REVISION", raising=False)
     streams = Mock()
     streams.health.side_effect = AssertionError("readiness collected realtime health")
     monkeypatch.setitem(appmod._state, "table_streams", streams)
@@ -143,6 +144,15 @@ def test_deploy_readiness_reports_only_rag_and_migration_state(monkeypatch):
         monkeypatch.setitem(appmod._state, "migrations", state)
         assert client.get("/health/ready").json() == {"ready": True, "migrations": state}
     streams.health.assert_not_called()
+
+
+def test_deploy_readiness_identifies_the_cloud_run_revision(monkeypatch):
+    monkeypatch.setenv("K_REVISION", "game-guide-ai-00042-abc")
+    client = TestClient(app)
+    response = client.get("/health/ready")
+    assert response.json()["revision"] == "game-guide-ai-00042-abc"
+    assert response.headers["cache-control"] == "no-store"
+    assert "revision" not in client.get("/healthz").json()
 
 
 def test_healthz_includes_gm_only_activity_and_listener_outage(monkeypatch):

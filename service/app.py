@@ -13,6 +13,7 @@ Run:
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -151,7 +152,10 @@ def healthz() -> dict[str, object]:
 @app.get("/health/ready")
 def readiness(response: Response) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store"
-    return platform_api.readiness_payload(_state)
+    payload = platform_api.readiness_payload(_state)
+    if revision := os.environ.get("K_REVISION"):
+        payload["revision"] = revision
+    return payload
 
 
 app.get("/models")(platform_api.get_models)

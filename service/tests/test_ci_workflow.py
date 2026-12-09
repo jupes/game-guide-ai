@@ -591,6 +591,31 @@ def _deploy_step_env() -> str:
     return step
 
 
+def test_release_probe_modes_mint_separate_audiences_and_retain_revision_check():
+    job = _jobs()["deploy"]
+    assert "DEPLOY_PROBE_ROUTE: ${{ vars.DEPLOY_PROBE_ROUTE || 'run' }}" in job
+    steps = dict(step.split("\n", 1) for step in job.split("\n      - name: ")[1:])
+    assert list(steps).index("Validate release probe configuration") < list(steps).index("Deploy")
+    assert "python scripts/verify_deploy.py --check-probe-config" in steps["Validate release probe configuration"]
+    assert "if:" not in steps["Verify the deploy landed"]
+    for mint, probe, condition, audience, credential in [
+        ("Get an identity token for the verified service", "Verify application readiness and document permissions",
+         "!= 'apex'", "steps.revision.outputs.service_url",
+         "CLOUD_RUN_ID_TOKEN: ${{ steps.health_identity.outputs.id_token }}"),
+        ("Get an identity token for the IAP frontend", "Verify the protected Realm Tavern frontend",
+         "!= 'run'", "env.DEPLOY_IAP_CLIENT_ID", "IAP_ID_TOKEN: ${{ steps.iap_identity.outputs.id_token }}"),
+    ]:
+        assert f"if: env.DEPLOY_PROBE_ROUTE {condition}" in steps[mint]
+        assert f"if: env.DEPLOY_PROBE_ROUTE {condition}" in steps[probe]
+        assert f"id_token_audience: ${{{{ {audience} }}}}" in steps[mint]
+        assert "token_format: id_token" in steps[mint] and "id_token_include_email: true" in steps[mint]
+        assert credential in steps[probe] and job.count(credential) == 1
+    assert "python scripts/verify_deploy.py --iap" in steps["Verify the protected Realm Tavern frontend"]
+    assert "EXPECTED_REVISION: ${{ steps.revision.outputs.expected_revision }}" in steps[
+        "Verify the protected Realm Tavern frontend"
+    ]
+
+
 def test_the_deploy_step_passes_the_google_variables_and_never_a_google_secret():
     """Sign in with Google is configured by two repository VARIABLES (lvs7). The
     client secret is never a GitHub secret: Cloud Run reads it from Secret Manager,

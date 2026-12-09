@@ -25,13 +25,12 @@ usage and identify expiring credits. An IPv4 address attached to a forwarding
 rule has no separate address charge. [Load balancing prices](https://cloud.google.com/load-balancing/pricing) ·
 [IP address prices](https://cloud.google.com/vpc/network-pricing#ipaddress)
 
-The pilot runbook describes a $10 budget that can trigger a project billing
-detach. In Billing → Budgets & alerts, inspect the project's effective budget,
-thresholds and Pub/Sub topic. Confirm whether the billing-killswitch function
-is deployed and subscribed. Reconcile an active $10 cutoff with the new limit
-before allocating resources. Set an early alert below the agreed ceiling and leave margin for
-reporting lag. Budget notifications and automated shutdown can arrive after
-charges accrue. [Pilot budget configuration](deploy-gcp.md#5-10-budget--pubsub-kill-switch) ·
+The owner changed the existing project-only budget to $30 with thresholds
+at 50%, 90% and 100%. Using November's $9.18 over 30 days as a baseline,
+a 31-day month with the illustrative frontend traffic totals about $28.17,
+before additional internet transfer or usage growth. Confirm current spend
+in Billing Reports. Budget notifications and automated shutdown can arrive after
+charges accrue. [Pilot budget configuration](deploy-gcp.md#5-project-budget-and-billing-shutoff) ·
 [Cloud Billing budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets)
 
 From an authorized Google Cloud Shell, these read-only commands show the
@@ -47,6 +46,28 @@ gcloud billing budgets list --billing-account="${billing_account#billingAccounts
 gcloud functions describe billing-killswitch --v2 --region=us-central1 \
   --project="$project" --format='yaml(state,eventTrigger.pubsubTopic)'
 ```
+
+## Inspect the live project
+
+Run this read-only check from the repository root in the project's Cloud Shell.
+It needs the same inventory access as the individual `gcloud describe` and
+IAM policy reads. It prints revision names, binding status and the reserved
+frontend address. It does not print IAM members or the billing account ID.
+
+```bash
+python3 -m scripts.gcp.domain.inspect_hosting
+```
+
+A shared app and shutoff identity or a direct billing-account administrator
+grant on the app requires review before exposure. A conditional binding needs
+its condition evaluated. An absent direct grant covers only the inspected
+resource policy. If the read returns `unknown`, inspect the corresponding
+resource in Cloud Console. A reserved IPv4 address alone does not establish
+that the HTTPS forwarding rule, IAP access or managed certificate is ready.
+
+The initial pilot admits only the owner's Google account. On a standalone
+project, prepare the IAP OAuth configuration for that account and verify the
+effective access list before publishing the apex. See the cutover steps below.
 
 ## Install Terraform in Cloud Shell
 
@@ -88,7 +109,7 @@ and `billing.budgets.list` on the linked billing account.
 
 If the amount is out of date, edit the existing
 project budget and rerun. If Compute Engine or IAP needs enabling, it shows
-the API command and asks before enabling it. A fresh Terraform plan creates ten resources. Review the
+the API command and asks before enabling it. A fresh Terraform plan creates eleven resources. Review the
 project, names and costs, then type `yes` at the prompt. Use `plan` in place of
 `apply` for a read-only cloud preview when the APIs are already enabled.
 
@@ -146,7 +167,8 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
    targeting the existing `game-guide-ai` service. Attach it to a global
    external Application Load Balancer backend (`EXTERNAL_MANAGED`). Use a
    global static IPv4 address, an HTTPS frontend on 443, a Google-managed
-   certificate for `realmtavern.com`, and an HTTP-to-HTTPS redirect on the same
+   certificate for `realmtavern.com`, a MODERN SSL policy with a TLS 1.2 minimum,
+   and an HTTP-to-HTTPS redirect on the same
    IP on port 80. Route the exact hostname to the backend and direct other host
    names to the canonical host or reject them. In the apex URL map, match
    both `/internal` and `/internal/*` before the default backend. Return a 303
@@ -166,30 +188,57 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
    corresponding IPv6 frontend. Wait for public DNS to return the actual
    frontend address and for the certificate to show **ACTIVE**. [Cloudflare DNS records](https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/) ·
    [Google-managed certificate validation](https://docs.cloud.google.com/load-balancing/docs/ssl-certificates/google-managed-certs)
-5. Before restricting ingress, prepare the CI and monitoring route.
-   `scripts/verify_deploy.py --health` currently accepts a `run.app` URL and
-   the workflow mints an ID token for that audience. Supply an authenticated
-   probe through the new frontend or an approved internal path and prove it
-   works from the actual runner. For IAP, grant the probe service account
-   access on this backend and configure a supported programmatic credential,
-   such as a service-account signed JWT scoped to the endpoint. Keep the existing revision/digest
-   check. Verify the apex redirects internal paths even for an admitted tester.
-   If Scheduler is active, verify its OIDC call to the service URL still works.
-   [Programmatic IAP access](https://docs.cloud.google.com/iap/docs/authentication-howto)
-6. Restrict Cloud Run ingress to **internal and Cloud Load Balancing**. Set the
-   app's trusted proxy count for the verified route through the normal deploy
-   workflow, which currently writes `AUTH_TRUSTED_PROXY_HOPS=1`. Verify the
-   rate limiter from two independent client addresses. Test the exact OAuth
+5. Before restricting ingress, rehearse both release probes from the actual
+   GitHub deploy runner. With `DEPLOY_PROBE_ROUTE` unset or set to `run`, CI
+   uses the verified Cloud Run service URL and its own audience-bound token.
+   Every mode first verifies the serving revision, traffic and image.
+
+   - Have the owner approve an OAuth client for IAP programmatic access.
+     Allowlist its client ID in this backend's IAP **Programmatic access**
+     settings, preserving the existing settings. The default Google-managed
+     client alone cannot support this ID-token flow. Grant the service account
+     named by `GCP_DEPLOY_SA` the **IAP-secured Web App User**
+     (`roles/iap.httpsResourceAccessor`) role on this backend. Preserve the IAP
+     service agent's existing Cloud Run Invoker binding. [Google’s IAP service-account authentication](https://docs.cloud.google.com/iap/docs/authentication-howto) · [IAP programmatic client settings](https://docs.cloud.google.com/iap/docs/sharing-oauth-clients#programmatic_access)
+   - Set the GitHub Actions repository variable `DEPLOY_IAP_CLIENT_ID` to the
+     approved client ID, then set `DEPLOY_PROBE_ROUTE=dual`. Use a normal
+     release from master and confirm both HTTP verification steps pass. WIF
+     mints a separate short-lived ID token with the service-account email and
+     the IAP client ID as audience. The workflow takes no OAuth client secret.
+     [GitHub Actions authentication inputs](https://github.com/google-github-actions/auth#inputs-generating-id-tokens)
+   - The apex probe contacts only `https://realmtavern.com`. It checks anonymous
+     requests to `/internal` and a nested path return a 303 to the apex root
+     with the query removed. Anonymous AJAX readiness must return 401 with the
+     `X-Goog-IAP-Generated-Response` header. Authenticated readiness must report
+     current migrations, `ready=true` and the same revision that CI verified
+     holds all traffic for the built image. Cloud Run supplies the revision
+     name in `K_REVISION`. [IAP response headers](https://docs.cloud.google.com/iap/docs/query-parameters-and-headers-howto#detecting_responses_from_iap) · [Cloud Run runtime contract](https://docs.cloud.google.com/run/docs/container-contract#env-vars)
+     The authenticated `/`, `/workspace` and `/table` must serve their expected
+     documents with the default permissions policy. The probe never follows a
+     redirect. Verify the same internal-path exclusion for an admitted tester.
+     If Scheduler is active, verify its OIDC call to the service URL still
+     works from its configured project. [IAP AJAX responses](https://docs.cloud.google.com/iap/docs/sessions-howto#understanding_the_iap_response)
+6. After the dual rehearsal, set `DEPLOY_PROBE_ROUTE=apex` and the production
+   variable `DEPLOY_APEX_PROXY_HOPS` to the verified count for the route
+   (`1` or `2`). The next deploy sets **internal and Cloud Load Balancing**
+   ingress and the app's trusted proxy count together. An unset count keeps
+   the normal one-hop setting and leaves ingress alone. Verify the rate
+   limiter from two independent client addresses. Test the exact OAuth
    callback `https://realmtavern.com/auth/google/callback` if enabled. Complete
    the [launch rehearsal](forge/plans/mobile-web-launch.md#rehearse-cutover-and-rollback)
-   before sharing the URL. Require valid TLS, authorized external
+   before sharing the URL. Confirm that release passes the protected frontend
+   check. Require valid TLS, authorized external
    `/health/ready` with current migrations, successful sign-in and table join,
    and denial of direct external access to both `run.app` aliases using an
    identity that could invoke them before the ingress change.
 
 If the cutover fails, restore private IAM before restoring the prior ingress.
-Restore the previous proxy settings, CI probe and affected callbacks, and
-verify the private service. Restore only the apex records changed for the
+First remove `DEPLOY_APEX_PROXY_HOPS` and restore a single trusted hop on
+the service before allowing direct traffic. Once the deploy identity can
+reach the private service again, set `DEPLOY_PROBE_ROUTE=run` or remove it
+and verify the direct probe on the next master release. Restore affected callbacks.
+Remove the dedicated IAP access grant and programmatic client entry if no
+longer needed. Restore only the apex records changed for the
 cutover. Once DNS caches expire, remove any unused forwarding rules and
 release the dedicated IP so a rolled-back frontend stops accruing charges.
 
