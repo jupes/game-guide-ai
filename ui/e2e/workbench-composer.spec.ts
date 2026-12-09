@@ -65,7 +65,7 @@ async function expectDocumentExportMetrics(
   })))
 }
 
-test('a narrow phone keeps its selected workspace channel in view', async ({ page }) => {
+test('a narrow phone keeps its selected workspace channel in view', async ({ page }, info) => {
   await prepWorkbench(page)
   await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
     schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
@@ -108,14 +108,33 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
 
   await openNavigation.tap()
-  await drawer.getByRole('button', { name: 'Sage', exact: true }).tap()
+  await expect(drawer.getByRole('heading', { name: 'GM channel', exact: true })).toBeVisible()
+  await expect(drawer.getByRole('button', { name: /^(Sage|Spell|Rules|GM)$/ })).toHaveCount(0)
+  await expect(drawer.getByRole('button', { name: 'Switch campaign', exact: true })).toBeVisible()
+  await info.attach('GM navigation at 320px', {
+    body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
+  })
+  await drawer.getByRole('button', { name: 'Close navigation', exact: true }).tap()
+  await expect(openNavigation).toBeFocused()
+  await sage.tap()
   await expect(sage).toHaveAttribute('aria-pressed', 'true')
   await openNavigation.tap()
-  await drawer.getByRole('button', { name: 'GM', exact: true }).tap()
+  await expect(drawer.getByRole('heading', { name: 'Sage channel', exact: true })).toBeVisible()
+  await drawer.getByRole('button', { name: 'Close navigation', exact: true }).tap()
+  await expect(openNavigation).toBeFocused()
+  await gm.tap()
   await expect(gm).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
-  await expect(openNavigation).toBeFocused()
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const sidebar = page.getByRole('navigation', { name: 'Main navigation', exact: true })
+  await expect(sidebar.getByRole('heading', { name: 'GM channel', exact: true })).toBeVisible()
+  await expect(sidebar.getByRole('button', { name: /^(Sage|Spell|Rules|GM)$/ })).toHaveCount(0)
+  await expect(gm).toHaveAttribute('aria-pressed', 'true')
+  await info.attach('GM navigation at 1280px', {
+    body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
+  })
 })
 
 test('a GM can review next-turn context beside the phone composer', async ({ page }, info) => {

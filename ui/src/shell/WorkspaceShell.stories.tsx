@@ -317,17 +317,19 @@ async function expectOpenDrawer(canvasElement: HTMLElement, viewport: ViewportNa
   const drawer = await openDrawer(canvasElement)
   await expectDrawerOverScrim(drawer)
   await expectWorkspaceFits(canvasElement)
-  // Every query about the open drawer is scoped to it: dom-testing-library
-  // does not treat `inert` as hidden, so the header's chips would match too.
+  // The inert header still owns all channel buttons. The drawer names the current channel.
   const inDrawer = within(drawer)
+  await expect(inDrawer.getByRole('heading', { name: 'Sage channel' })).toBeVisible()
+  for (const name of CHANNELS) await expect(inDrawer.queryByRole('button', { name })).toBeNull()
   await expectTouchTargets(inDrawer, [
     'Close navigation',
-    ...CHANNELS,
     'New conversation',
     FIRST,
     SECOND,
     `Rename ${FIRST}`,
     `Rename ${SECOND}`,
+    `Delete ${FIRST}`,
+    `Delete ${SECOND}`,
     'Open user menu',
   ])
   await expectTouchTarget(inDrawer, 'Model', 'combobox')
@@ -528,11 +530,8 @@ export const Medium768: Story = {
 }
 
 /**
- * The desktop workspace's tab stops, in order, as the base
- * (integration/1kg-workbench before agent-forge-harness-0rn) walks them.
- * ShellTabOrder pins one pair (transcript before composer); this pins the
- * whole walk, so an added, dropped or reordered stop at wide is red. The
- * channel chips appear twice: AppHeader's strip, then LeftNav's.
+ * The desktop workspace's full tab order. After the header's channel strip
+ * and settings the next stop is New conversation in the sidebar.
  */
 function wideTabStops(canvasElement: HTMLElement): ReadonlyArray<readonly [string, Element]> {
   const canvas = within(canvasElement)
@@ -542,7 +541,6 @@ function wideTabStops(canvasElement: HTMLElement): ReadonlyArray<readonly [strin
     ...CHANNELS.map((name) => [`header ${name}`, header.getByRole('button', { name })] as const),
     ['Model', header.getByRole('combobox', { name: 'Model' })],
     ['Dark theme', canvas.getByRole('switch', { name: 'Dark theme' })],
-    ...CHANNELS.map((name) => [`nav ${name}`, nav.getByRole('button', { name })] as const),
     ['New conversation', nav.getByRole('button', { name: 'New conversation' })],
     [FIRST, nav.getByRole('button', { name: FIRST })],
     [`Rename ${FIRST}`, nav.getByRole('button', { name: `Rename ${FIRST}` })],
