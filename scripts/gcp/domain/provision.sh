@@ -29,10 +29,14 @@ case ${1:-} in
 esac
 
 # Some Cloud Shell images have a command named terraform that prints installation
-# help and exits successfully. Check for a real CLI before any cloud changes.
-if ! CHECKPOINT_DISABLE=1 terraform version -json 2>/dev/null | python3 -c \
-  'import json, sys; sys.exit(not json.load(sys.stdin).get("terraform_version"))' 2>/dev/null; then
-  echo 'Terraform CLI unavailable. Install it in your home directory and select it in PATH.' >&2
+# help and exits successfully. Enforce main.tf's CLI floor before any cloud changes.
+if ! CHECKPOINT_DISABLE=1 terraform version -json 2>/dev/null | python3 -c '
+import json, re, sys
+version = json.load(sys.stdin)["terraform_version"]
+release = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+[0-9A-Za-z.-]+)?", version)
+sys.exit(0 if release and tuple(map(int, release.groups())) >= (1, 5, 0) else 1)
+' 2>/dev/null; then
+  echo 'Install Terraform CLI 1.5.0 or later in your home directory and select it in PATH.' >&2
   echo 'See docs/deploy-custom-domain.md#install-terraform-in-cloud-shell.' >&2
   exit 1
 fi

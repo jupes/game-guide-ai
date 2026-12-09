@@ -50,8 +50,8 @@ gcloud functions describe billing-killswitch --v2 --region=us-central1 \
 
 ## Install Terraform in Cloud Shell
 
-Check `terraform version -json`. A working CLI prints a JSON object with a
-`terraform_version` field. Some Cloud Shell images ship a placeholder that prints
+Check `terraform version -json`. The module requires a Terraform release of
+1.5.0 or later in the `terraform_version` field. Some Cloud Shell images ship a placeholder that prints
 installation instructions and exits successfully. For Linux x86_64, the block
 below installs the tested CLI under the operator's home directory and verifies
 the ZIP against the SHA-256 from HashiCorp's signed release manifest. Run it from
