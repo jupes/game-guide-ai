@@ -8,8 +8,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getMessages, postChat } from './api'
+import { fork, noBranches, selectVersion, type Branches, type VariantKind } from './chatBranches'
 import type { ChatResult, ChatMode, MessagesResult } from './api'
-import { mergeRecall, messagesFromHistory, type AssistantMessage, type Message } from './chatMessages'
+import { mergeRecall, messagesFromHistory, type AssistantMessage, type Message, type UserMessage } from './chatMessages'
 import {
   recordMetric as recordBrowserMetric,
   runtimeMetricLabels,
@@ -23,6 +24,10 @@ export type PostFn = (
 ) => Promise<ChatResult>
 export type LoadHistoryFn = (conversationId: string) => Promise<MessagesResult>
 const monotonicNow = () => performance.now()
+
+export type SendOptions =
+  | { kind: VariantKind; slot: string; original?: UserMessage }
+  | { kind: 'continue'; after: string }
 
 export interface UseChatOptions {
   post?: PostFn
@@ -98,12 +103,20 @@ interface ChatState {
   scopeId: string | null
   scopeMode: ChatMode
   messages: Message[]
+  branches: Branches
   /** Non-null when the history recall for this scope failed. */
   historyError: string | null
   loadingHistory: boolean
   /** Carried through every update so a settle queued alongside a recall is
    * never lost; reported once, by identity (see the effect in `useChat`). */
   lastSettle: SettleRecord | null
+}
+
+function emptyChat(scopeId: string | null, scopeMode: ChatMode, lastSettle: SettleRecord | null): ChatState {
+  return {
+    scopeId, scopeMode, lastSettle,
+    messages: [], branches: noBranches, historyError: null, loadingHistory: scopeId !== null,
+  }
 }
 
 // postChat's own params keep fetchImpl in test call sites' existing 4th
@@ -126,15 +139,7 @@ export function useChat({
   now = monotonicNow,
   recordMetric = recordBrowserMetric,
 }: UseChatOptions) {
-  const [state, setState] = useState<ChatState>({
-    scopeId: conversationId,
-    scopeMode: mode,
-    messages: [],
-    historyError: null,
-    // A conversation opened at mount is loading until the recall effect settles.
-    loadingHistory: conversationId !== null,
-    lastSettle: null,
-  })
+  const [state, setState] = useState(() => emptyChat(conversationId, mode, null))
   const pendingRef = useRef(false)
   /** 1kg.3.5 (I-14): whether THIS hook has a request in flight, in any
    * conversation. `pending` below is the visible conversation's alone, so
@@ -148,13 +153,12 @@ export function useChat({
   const reportedSettle = useRef<SettleRecord | null>(null)
   const adoptedScope = useRef<{ id: string; mode: ChatMode; promptId: number } | null>(null)
 
-  // Derive the visible messages: if the scope has changed, treat as empty
-  // (and loading) until the recall effect below re-seeds. Pure derivation —
-  // the effect only does async work; it never sets state synchronously.
+  // Discard the old path immediately, even if the next scope never loads.
+  // A quick return would otherwise prepend history to its own stale copy.
+  // A newly adopted conversation already owns its live messages at settle.
   const scoped = state.scopeId === conversationId && state.scopeMode === mode
-  const messages = scoped ? state.messages : []
-  const historyError = scoped ? state.historyError : null
-  const loadingHistory = scoped ? state.loadingHistory : conversationId !== null
+  if (!scoped) setState(emptyChat(conversationId, mode, state.lastSettle))
+  const { messages, branches, historyError, loadingHistory } = state
 
   const pending = messages.some((m) => m.status === 'pending' || m.status === 'streaming')
 
@@ -174,11 +178,13 @@ export function useChat({
           ? messagesFromHistory(result.messages, () => nextId.current++)
           : null
         setState((prev) => {
-          const live = prev.scopeId === conversationId && prev.scopeMode === mode ? prev.messages : []
+          const same = prev.scopeId === conversationId && prev.scopeMode === mode
+          const live = same ? prev.messages : []
           return {
             scopeId: conversationId,
             scopeMode: mode,
             messages: recalled === null ? live : mergeRecall(recalled, live, adoptedPromptId),
+            branches: same ? prev.branches : noBranches,
             historyError: result.kind === 'error' ? result.message : null,
             loadingHistory: false,
             lastSettle: prev.lastSettle,
@@ -192,6 +198,7 @@ export function useChat({
           scopeId: conversationId,
           scopeMode: mode,
           messages: prev.scopeId === conversationId && prev.scopeMode === mode ? prev.messages : [],
+          branches: prev.scopeId === conversationId && prev.scopeMode === mode ? prev.branches : noBranches,
           historyError: err instanceof Error ? err.message : 'Message history unavailable.',
           loadingHistory: false,
           lastSettle: prev.lastSettle,
@@ -203,26 +210,47 @@ export function useChat({
     }
   }, [conversationId, mode, loadHistory])
 
+  const chooseVariant = useCallback((slot: string, kind: VariantKind, index: number) => {
+    if (pendingRef.current) return
+    setState(prev => prev.scopeId === conversationId && prev.scopeMode === mode
+      ? { ...prev, branches: selectVersion(prev.branches, slot, kind, index) }
+      : prev)
+  }, [conversationId, mode])
+
   const send = useCallback(
-    (prompt: string) => {
-      const trimmed = prompt.trim()
+    (prompt: string, options?: SendOptions) => {
+      const regenerate = options?.kind === 'answer' ? options.original : undefined
+      const trimmed = (regenerate?.content ?? prompt).trim()
       if (!trimmed || pendingRef.current) return
       pendingRef.current = true
       setInFlight(true)
       const startedAt = now()
       const submittedAt = Date.now()
 
-      const promptId = nextId.current++
+      const promptId = regenerate?.id ?? nextId.current++
       const replyId = nextId.current++
+      const user: UserMessage = {
+        id: promptId, role: 'user', content: trimmed, status: 'done',
+        ...(mode === 'gm' ? { submittedAt } : {}),
+        ...(options?.kind === 'prompt' && options.original ? { editedFrom: options.original.id } : {}),
+      }
       const reply = { id: replyId, role: 'assistant' as const, parentId: promptId, content: '' }
       setState((prev) => {
         const same = prev.scopeId === conversationId && prev.scopeMode === mode
+        let branches = same ? prev.branches : noBranches
+        const key = `live:${replyId}`
+        if (options?.kind === 'continue') {
+          branches = { ...branches, after: new Map(branches.after).set(key, options.after) }
+        } else if (options) {
+          branches = fork(branches, options.slot, options.kind, key)
+        }
         return {
           scopeId: conversationId,
           scopeMode: mode,
+          branches,
           messages: [
             ...(same ? prev.messages : []),
-            { id: promptId, role: 'user', content: trimmed, status: 'done', ...(mode === 'gm' ? { submittedAt } : {}) },
+            ...(regenerate ? [] : [user]),
             { ...reply, status: 'pending' },
           ],
           historyError: same ? prev.historyError : null,
@@ -350,18 +378,16 @@ export function useChat({
   // recall or a re-render (a record is reported by identity, and recalls only
   // carry the existing one through). Whether it is SHOWN is decided here, at
   // that commit, against the messages this render actually returns.
-  const { lastSettle, messages: scopeMessages } = state
+  const { lastSettle } = state
   useEffect(() => {
     const s = lastSettle
     if (s === null || reportedSettle.current === s) return
     reportedSettle.current = s
-    // Drawn: the reply is among those this render returns (`messages`
-    // above is `scopeMessages` exactly when `scoped`).
-    const drawn = scoped && scopeMessages.some((m) => m.id === s.replyId)
+    const drawn = scoped && messages.some((m) => m.id === s.replyId)
     const shown =
       s.applied && (drawn || (s.adoptedId !== null && conversationId === s.adoptedId))
     onTurnSettled?.(s.outcome, s.sentFor, shown)
-  }, [lastSettle, scoped, scopeMessages, conversationId, onTurnSettled])
+  }, [lastSettle, scoped, messages, conversationId, onTurnSettled])
 
-  return { messages, send, pending, inFlight, historyError, loadingHistory }
+  return { messages, branches, chooseVariant, send, pending, inFlight, historyError, loadingHistory }
 }

@@ -1,10 +1,12 @@
-import type { ChatResponse, StoredMessage } from './api'
+import type { ChatMode, ChatResponse, StoredMessage } from './api'
 
 export interface UserMessage {
   id: number
   role: 'user'
   content: string
   status: 'done'
+  /** Preserve the original channel when recalling mixed-mode history. */
+  mode?: ChatMode
   submittedAt?: number
   /** An edit starts a new branch without overwriting the original prompt. */
   editedFrom?: number
@@ -30,7 +32,7 @@ export function messagesFromHistory(rows: readonly StoredMessage[], nextId: () =
   const messages: Message[] = []
   for (const row of rows) {
     if (row.role === 'user') {
-      messages.push({ id: nextId(), role: 'user', content: row.content, status: 'done' })
+      messages.push({ id: nextId(), role: 'user', mode: row.mode, content: row.content, status: 'done' })
       continue
     }
     // Stored rows have no parent pointer. Only the immediately preceding

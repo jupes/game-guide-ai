@@ -41,7 +41,7 @@ describe('useChat — inFlight (1kg.3.5)', () => {
     await waitFor(() => expect(result.current.loadingHistory).toBe(false))
     expect(result.current.inFlight).toBe(false)
     expect(Object.keys(result.current).sort()).toEqual(
-      ['historyError', 'inFlight', 'loadingHistory', 'messages', 'pending', 'send'],
+      ['branches', 'chooseVariant', 'historyError', 'inFlight', 'loadingHistory', 'messages', 'pending', 'send'],
     )
   })
 

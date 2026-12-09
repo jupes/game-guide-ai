@@ -166,6 +166,63 @@ test('a GM can review next-turn context beside the phone composer', async ({ pag
   expect(sent).toEqual([])
 })
 
+test('a GM can copy, regenerate and edit a saved turn without losing the phone draft', async ({ page }, info) => {
+  await prepWorkbench(page)
+  const prompt = 'How do we reach the harbor?'
+  const original = 'Take the **river ferry**.'
+  const edited = 'How do we reach the market?'
+  const requests: string[] = []
+  await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
+    schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [{
+      schema_version: 1, entry_id: 'ent_e2eSavedChatTurn00001', entry_kind: 'chat', created_at: thread.created_at,
+      mode: 'gm', prompt, answer: { text: original, answerable: true, sources: [], created_at: thread.created_at },
+    }],
+  } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
+    route => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map(id => [id, null])) }))
+  await page.route('**/chat', route => {
+    const request = route.request().postDataJSON()
+    requests.push(request.prompt)
+    return route.fulfill({ json: {
+      answer: request.prompt === prompt ? 'Follow the towpath.' : 'Cross the square.',
+      sources: [], answerable: true, mode: 'gm', conversation_id: THREAD,
+    } })
+  })
+  // Capture the exact Markdown without requesting access to a system clipboard.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(text: string) { Reflect.set(window, 'copiedAnswer', text) },
+    } })
+  })
+  await page.goto(WORKSPACE)
+  const feed = page.getByRole('region', { name: 'Conversation', exact: true })
+  const action = (name: string) => feed.getByRole('button', { name, exact: true })
+  const draft = page.getByRole('textbox', { name: 'Message', exact: true })
+  await expect(feed.getByText('river ferry', { exact: true })).toBeVisible()
+  await draft.fill('When does it leave?')
+  await action('Copy answer').tap()
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, 'copiedAnswer'))).toBe(original)
+  await action('Regenerate answer').tap()
+  await expect(feed.getByText('Follow the towpath.')).toBeVisible()
+  await action('Edit prompt').tap()
+  const editor = feed.getByRole('textbox', { name: 'Edited prompt' })
+  await expect(editor).toHaveValue(prompt)
+  await editor.fill(edited)
+  await action('Send edit').tap()
+  await expect(feed.getByText('Cross the square.')).toBeVisible()
+  await expect(feed.getByText('Follow the towpath.')).toHaveCount(0)
+  await action('Previous prompt').tap()
+  await expect(feed.getByText('Follow the towpath.')).toBeVisible()
+  await action('Previous answer').tap()
+  await expect(feed.getByText('river ferry', { exact: true })).toBeVisible()
+  await expect(draft).toHaveValue('When does it leave?')
+  expect(requests).toEqual([prompt, edited])
+  expect(await feed.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  await info.attach('GM message variants on a phone', {
+    body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
+  })
+})
+
 test('a GM can start and end the live table from the phone workspace', async ({ page }) => {
   await prepWorkbench(page)
   const id = 'ses_e2ePhoneTableSession00001'

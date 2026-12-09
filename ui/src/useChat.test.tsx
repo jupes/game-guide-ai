@@ -419,6 +419,21 @@ describe('useChat', () => {
     expect(result.current.messages[1]).toEqual(first[1])
   })
 
+  it.each([null, 'slow'])('drops old history even when returning before %s loads', async (intermediate) => {
+    const history = historyOf({ 'conv-1': [stored(1, 'user', 'First'), stored(2, 'assistant', 'Reply')] })
+    const loadHistory: LoadHistoryFn = id => id === 'slow' ? new Promise(() => {}) : history(id)
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string | null }) => useChat({ mode: 'sage', conversationId: id, loadHistory }),
+      { initialProps: { id: 'conv-1' as string | null } },
+    )
+    await waitFor(() => expect(result.current.messages).toHaveLength(2))
+    rerender({ id: intermediate })
+    rerender({ id: 'conv-1' })
+    expect(result.current.messages).toEqual([])
+    await waitFor(() => expect(result.current.loadingHistory).toBe(false))
+    expect(result.current.messages.map(m => m.content)).toEqual(['First', 'Reply'])
+  })
+
   it('swaps history when conversationId changes', async () => {
     const post: PostFn = async () => GROUNDED
     const loadHistory = historyOf({
@@ -650,26 +665,38 @@ describe('useChat', () => {
     await waitFor(() => expect(settled).toEqual([['done', true]]))
   })
 
-  it('degrades to an empty thread with a notice when the history fetch fails', async () => {
-    const post: PostFn = async () => GROUNDED
-    const loadHistory: LoadHistoryFn = async () => ({
-      kind: 'error',
-      message: 'Message history unavailable',
-    })
-    const { result } = renderHook(() =>
-      useChat({ post, loadHistory, mode: 'sage', conversationId: 'conv-1' }),
-    )
+  it.each(['returns an error', 'rejects'])(
+    'degrades to an empty thread with a notice when the history fetch %s',
+    async (failure) => {
+      const { post, resolve } = deferredPost()
+      const message = 'Message history unavailable'
+      let failHistory!: () => void
+      const loadHistory: LoadHistoryFn = () => new Promise((finish, reject) => {
+        failHistory = () => failure === 'rejects'
+          ? reject(new Error(message))
+          : finish({ kind: 'error', message })
+      })
+      const { result } = renderHook(() =>
+        useChat({ post, loadHistory, mode: 'sage', conversationId: 'conv-1' }),
+      )
 
-    await waitFor(() => expect(result.current.historyError).toMatch(/unavailable/i))
-    expect(result.current.messages).toHaveLength(0)
+      expect(result.current.loadingHistory).toBe(true)
+      await act(async () => failHistory())
+      expect(result.current.loadingHistory).toBe(false)
+      expect(result.current.historyError).toBe(message)
+      expect(result.current.messages).toEqual([])
 
-    // Composer still works: a send goes through as usual.
-    act(() => {
-      result.current.send('Still works?')
-    })
-    await waitFor(() => expect(result.current.messages[1]?.status).toBe('done'))
-    expect(result.current.messages).toHaveLength(2)
-  })
+      act(() => { result.current.send('Still works?') })
+      expect(result.current.pending).toBe(true)
+      expect(result.current.messages[1]).toMatchObject({ role: 'assistant', status: 'pending' })
+      await act(async () => resolve(GROUNDED))
+      expect(result.current.pending).toBe(false)
+      expect(result.current.messages).toMatchObject([
+        { role: 'user', content: 'Still works?' },
+        { role: 'assistant', status: 'done', content: expect.stringMatching(/basilisk/i) },
+      ])
+    },
+  )
 
   it('does not clobber a live turn sent while history is loading', async () => {
     const post: PostFn = async () => GROUNDED
