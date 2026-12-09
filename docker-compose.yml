@@ -1,7 +1,7 @@
 # RAG Chat — full local stack
 # Prereq: .env must contain OPENAI_API_KEY (the DB already holds the vectors)
 #
-# docker compose up          → builds images + starts all three services
+# ./scripts/up.sh            → builds with the current Git revision and starts all three services
 # docker compose up -d       → detached
 # docker compose up vector-db → DB only (for local dev with uv-run service)
 #
@@ -48,6 +48,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.service
+      args:
+        SERVICE_VERSION: ${SERVICE_VERSION:-unknown}
     container_name: game-guide-ai-service
     env_file: .env          # loads OPENAI_API_KEY
     environment:

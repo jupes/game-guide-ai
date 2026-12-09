@@ -197,6 +197,25 @@ fallback swallows it (a GET returns `index.html`, a POST returns 405).
 fails CI if either front end is missing one; see also the proxy invariant in
 `ui/README.md`.
 
+### Service image version
+
+Run `./scripts/up.sh` from a Git checkout to bake the short revision into
+`Dockerfile.service`. This includes linked worktrees. The script honors an
+explicit `SERVICE_VERSION` in your shell. For direct builds, supply the revision
+yourself because Compose cannot run Git commands.
+
+```bash
+export SERVICE_VERSION="$(git rev-parse --short HEAD)"
+docker compose up --build -d --wait
+docker compose exec -T service python -c 'from service.tracing import trace_metadata; print(trace_metadata(model="probe", mode="sage")["service_version"])'
+```
+
+The probe prints the baked revision without sending a trace or calling a model.
+For a standalone image use `docker build -f Dockerfile.service --build-arg SERVICE_VERSION="$SERVICE_VERSION" .`.
+Rebuild after changing commits. An archive build with no version uses `unknown`.
+Keep `SERVICE_VERSION` out of the runtime `.env` file, which can override the
+image value. The tag is public build metadata and does not enable tracing.
+
 ## Config
 
 `OPENAI_API_KEY` (required), `DATABASE_URL` (defaults to the local compose DSN), and the

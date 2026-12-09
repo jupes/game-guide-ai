@@ -20,6 +20,8 @@ export function runCompose(...args: string[]): void {
     ],
     {
       cwd: repositoryRoot,
+      // On pull requests this identifies the test merge checked out by Actions.
+      env: { ...process.env, SERVICE_VERSION: process.env.SERVICE_VERSION || process.env.GITHUB_SHA?.slice(0, 7) },
       stdio: 'inherit',
       shell: false,
     },

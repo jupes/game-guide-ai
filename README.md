@@ -100,9 +100,9 @@ The vector DB already holds the embedded corpus. Start everything with:
 ./scripts/up.sh
 ```
 
-This builds, starts detached, waits for the stack to be healthy, then prints the UI link.
-(Equivalent to `docker compose up --build -d --wait` — use that directly if you want to
-follow logs yourself with `docker compose up --build` instead.)
+This builds the service with the short Git revision, starts detached, waits for
+the stack to be healthy, then prints the UI link. See the
+[service image version](service/README.md#service-image-version) for manual builds.
 
 **URL: <http://localhost:5173>**
 
@@ -114,7 +114,7 @@ First build pulls images and compiles the Vite app (a few minutes). Subsequent s
 ### Other compose commands
 
 ```bash
-docker compose up --build        # foreground, follow logs
+SERVICE_VERSION="$(git rev-parse --short HEAD)" docker compose up --build  # foreground, follow logs
 docker compose logs -f           # tail all logs
 docker compose down              # stop + remove containers (volumes/data preserved)
 docker compose up vector-db      # DB only — if you prefer running the service locally
