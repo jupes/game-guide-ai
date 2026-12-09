@@ -75,8 +75,8 @@ export function Chip({
   // and it now says so. Until this, the only evidence that (say) the Rules
   // channel was the open one was a fill colour and a check glyph that is
   // aria-hidden — so a screen-reader user could switch channels but never hear
-  // which one they were in. The AppHeader and LeftNav channel switchers are
-  // built from these chips. No axe rule covers a missing selected state; the
+  // which one they were in. The AppHeader channel switcher is built from
+  // these chips. No axe rule covers a missing selected state; the
   // shell stories are what found it.
   const isInteractive = Boolean(onClick) && !disabled
   const interactiveProps = isInteractive

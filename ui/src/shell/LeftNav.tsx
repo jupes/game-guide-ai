@@ -1,22 +1,20 @@
 /**
  * LeftNav — Fixed sidebar navigation.
  *
- * Brand logo, mode selection chips, conversation list, and UserMenu.
+ * Channel context, conversation list, and UserMenu. AppHeader switches channels.
  *
  * In the GM channel with a campaign in any state (agent-forge-harness-1kg.2.5,
  * PR-2; brief section 7.7 and its Critic's item 5) the conversation list is the
  * campaign's: a campaign line, then that campaign's GM threads from the
- * server. Every other case renders exactly the markup it always has.
+ * server. Other channels show their own conversations.
  */
 
 import * as React from 'react'
 import { Button } from '../ds/Button'
-import { Chip } from '../ds/Chip'
 import { IconButton } from '../ds/IconButton'
 import { useAppNav } from './AppNav'
 import { UserMenu } from './UserMenu'
 import { useConversationStore } from './ConversationStoreContext'
-import { useChannelSwitch } from './channelSwitch'
 import { serverOnlyRows, useConversationIndex, type IndexRow } from './conversationIndex'
 import { useCurrentUser } from './currentUser'
 import type { Conversation } from './conversationStore'
@@ -60,8 +58,8 @@ function DeleteConversationButton({ row, onDelete }: {
 }
 
 export interface LeftNavProps {
-  /** Called AFTER a navigation action: a mode chip, a conversation button,
-   * New conversation. Never for the rename button, the rename input, or
+  /** Called AFTER navigating to a conversation, campaign picker or panel.
+   * Never for the rename button, the rename input, or
    * anything in `settings` or the footer (agent-forge-harness-0rn: the
    * narrow drawer closes on navigation only, INF-8). */
   onNavigate?: () => void
@@ -76,10 +74,11 @@ export interface LeftNavProps {
 
 export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign, onDeleteConversation }: LeftNavProps): React.JSX.Element {
   const { mode, conversationId, setConversationId, openTavern } = useAppNav()
-  const switchChannel = useChannelSwitch()
   const { user } = useCurrentUser()
+  const channel = modesForRole(user.role).find((entry) => entry.mode === mode)
+  const channelHeading = React.useRef<HTMLHeadingElement>(null)
   const store = useConversationStore()
-  const { selection, enabled } = useCampaign()
+  const { selection, enabled, clearCampaign } = useCampaign()
   // The Campaign Library group is the Workbench's, so it needs a canvas to open into (a bare LeftNav has none).
   const workbenchActive = useWorkbenchActive()
   const canvasMounted = useCanvasMounted()
@@ -98,6 +97,13 @@ export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign,
   const openConversation = (id: string): void => {
     setConversationId(id)
     onNavigate?.()
+  }
+
+  const continueWithoutCampaign = (): void => {
+    // The campaign controls disappear. Keep keyboard focus inside the same sidebar or drawer.
+    void clearCampaign().then((outcome) => {
+      if (outcome === 'switched') channelHeading.current?.focus()
+    })
   }
 
   const indexedButton = (row: IndexRow): React.JSX.Element => (
@@ -124,23 +130,11 @@ export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign,
 
   return (
     <nav className="left-nav" aria-label="Main navigation">
-      {/* Brand lives once in the TopBar header (swe1.10) — the sidebar starts
-          straight at the mode chips to avoid a duplicate 'Aetheril'. */}
-
-      {/* Mode chips */}
-      <div className="left-nav__modes">
-        {modesForRole(user.role).map(({ mode: m, icon, label }) => (
-          <Chip
-            key={m}
-            type="filter"
-            icon={icon}
-            label={label}
-            selected={mode === m}
-            onClick={() => switchChannel(m, false, onNavigate)}
-            className={`left-nav__mode-chip ${accentClass(m)}`}
-          />
-        ))}
-      </div>
+      {channel && (
+        <h2 className={`left-nav__channel ${accentClass(mode)}`} ref={channelHeading} tabIndex={-1}>
+          {channel.label} channel
+        </h2>
+      )}
 
       {mode === 'gm' && enabled && selection.kind === 'none' && (
         <div className="left-nav__campaign">
@@ -150,7 +144,8 @@ export function LeftNav({ onNavigate, settings, onOpenLibrary, onDeleteCampaign,
           }}>{CHOOSE_CAMPAIGN}</Button>
         </div>
       )}
-      {campaignGm ? <CampaignConversations onNavigate={onNavigate} onDeleteConversation={onDeleteConversation} /> : (
+      {campaignGm ? <CampaignConversations onNavigate={onNavigate} onDeleteConversation={onDeleteConversation}
+        onContinue={continueWithoutCampaign} /> : (
       /* Conversation list */
       <div className="left-nav__conversations">
         <div className="left-nav__conversations-header">
@@ -266,10 +261,12 @@ interface RenameDraft {
 /** The GM channel's list while a campaign is chosen, loading, failed or gone
  * (section 7.7, critic 5). Retry, Load more, rename and Continue without a
  * campaign never call `onNavigate`; choosing a thread and New conversation do. */
-function CampaignConversations({ onNavigate, onDeleteConversation }: Pick<LeftNavProps, 'onNavigate' | 'onDeleteConversation'>): React.JSX.Element {
+function CampaignConversations({ onNavigate, onDeleteConversation, onContinue }: Pick<LeftNavProps, 'onNavigate' | 'onDeleteConversation'> & {
+  onContinue: () => void
+}): React.JSX.Element {
   const { conversationId, setConversationId, openTavern } = useAppNav()
   const { flushBeforeLeaving } = useCanvasActions()
-  const { selection, retrySelection, clearCampaign } = useCampaign()
+  const { selection, retrySelection } = useCampaign()
   const threads = useCampaignThreads()
   const line = React.useRef<HTMLParagraphElement>(null)
   const header = React.useRef<HTMLParagraphElement>(null)
@@ -282,14 +279,6 @@ function CampaignConversations({ onNavigate, onDeleteConversation }: Pick<LeftNa
     ? `Campaign: ${selection.campaign.name}`
     : selection.kind === 'unavailable' ? CAMPAIGN_UNAVAILABLE
       : selection.kind === 'failed' ? CAMPAIGN_FAILED : CAMPAIGN_LOADING
-
-  const leave = (): void => {
-    // The list this line heads goes away: focus lands on the GM chip.
-    const nav = line.current?.closest('nav')
-    void clearCampaign().then((outcome) => {
-      if (outcome === 'switched') nav?.querySelector<HTMLElement>('.left-nav__modes [aria-pressed="true"]')?.focus()
-    })
-  }
 
   const save = (): void => {
     if (rename === null || rename.busy) return
@@ -314,7 +303,7 @@ function CampaignConversations({ onNavigate, onDeleteConversation }: Pick<LeftNa
           }}>Retry</PendingButton>
         )}
         {(selection.kind === 'failed' || selection.kind === 'unavailable') && (
-          <Button variant="text" onClick={leave}>{CONTINUE_WITHOUT}</Button>
+          <Button variant="text" onClick={onContinue}>{CONTINUE_WITHOUT}</Button>
         )}
         <Button variant="text" onClick={() => {
           void flushBeforeLeaving().then((proceed) => {

@@ -1,5 +1,5 @@
 /* ── LeftNav ─────────────────────────────────────────────────────────────────
-   Fixed 268px sidebar: brand, mode filter chips, conversation list, UserMenu.
+   Fixed 268px sidebar: channel context, conversation list, UserMenu.
    ─────────────────────────────────────────────────────────────────────────── */
 
 .left-nav {
@@ -12,17 +12,19 @@
   border-right: 1px solid var(--md-sys-color-outline-variant);
 }
 
-.left-nav__modes {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 16px 8px 8px;
+.left-nav__channel {
   flex-shrink: 0;
+  margin: 16px 16px 0;
+  padding-inline-start: 8px;
+  border-inline-start: 3px solid var(--mode-accent);
+  color: var(--md-sys-color-on-surface);
+  font-size: 16px;
+  font-weight: 600;
 }
 
-/* 44px touch-target floor for the mode chips */
-.left-nav__mode-chip {
-  min-height: 44px;
+.left-nav__channel:focus-visible {
+  outline: 3px solid var(--md-sys-color-secondary);
+  outline-offset: 3px;
 }
 
 .left-nav__conversations {

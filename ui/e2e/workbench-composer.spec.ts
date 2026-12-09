@@ -65,13 +65,21 @@ async function expectDocumentExportMetrics(
   })))
 }
 
-test('a narrow phone keeps its selected workspace channel in view', async ({ page }) => {
+async function prepNavigation(page: Page): Promise<void> {
   await prepWorkbench(page)
   await page.route((url) => url.pathname === `/conversations/${THREAD}/timeline`, (route) => route.fulfill({ json: {
     schema_version: 1, conversation_id: THREAD, next_cursor: null, items: [],
   } }))
   await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/tool-availability`,
     (route) => route.fulfill({ json: Object.fromEntries(TOOL_IDS.map((id) => [id, null])) }))
+}
+
+test('a narrow phone keeps its selected workspace channel in view', async ({ page }, info) => {
+  await prepNavigation(page)
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/table-session`,
+    route => route.fulfill({ json: { schema_version: 1, session: null } }))
+  await page.route((url) => url.pathname === `/campaigns/${CAMPAIGN_ID}/reveals`,
+    route => route.fulfill({ json: { schema_version: 1, state: null } }))
   await page.setViewportSize({ width: 320, height: 700 })
   await page.goto(WORKSPACE)
   await page.evaluate(() => document.fonts.ready.then(() => true))
@@ -108,14 +116,56 @@ test('a narrow phone keeps its selected workspace channel in view', async ({ pag
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
 
   await openNavigation.tap()
-  await drawer.getByRole('button', { name: 'Sage', exact: true }).tap()
+  await expect(drawer.getByRole('heading', { name: 'GM channel', exact: true })).toBeVisible()
+  await expect(drawer.getByRole('button', { name: /^(Sage|Spell|Rules|GM)$/ })).toHaveCount(0)
+  await expect(drawer.getByRole('button', { name: 'Switch campaign', exact: true })).toBeVisible()
+  await info.attach('GM navigation at 320px', {
+    body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
+  })
+  await drawer.getByRole('button', { name: 'Close navigation', exact: true }).tap()
+  await expect(openNavigation).toBeFocused()
+  await sage.tap()
   await expect(sage).toHaveAttribute('aria-pressed', 'true')
   await openNavigation.tap()
-  await drawer.getByRole('button', { name: 'GM', exact: true }).tap()
+  await expect(drawer.getByRole('heading', { name: 'Sage channel', exact: true })).toBeVisible()
+  await drawer.getByRole('button', { name: 'Close navigation', exact: true }).tap()
+  await expect(openNavigation).toBeFocused()
+  await gm.tap()
   await expect(gm).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(clippedWidth).toBeLessThanOrEqual(1)
-  await expect(openNavigation).toBeFocused()
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const sidebar = page.getByRole('navigation', { name: 'Main navigation', exact: true })
+  await expect(sidebar.getByRole('heading', { name: 'GM channel', exact: true })).toBeVisible()
+  await expect(sidebar.getByRole('button', { name: /^(Sage|Spell|Rules|GM)$/ })).toHaveCount(0)
+  await expect(gm).toHaveAttribute('aria-pressed', 'true')
+  await info.attach('GM navigation at 1280px', {
+    body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
+  })
+})
+
+test('a reconnecting table leaves phone drawer actions reachable', async ({ page }, info) => {
+  // Keep the default unavailable reveal and session routes while the campaign is selected.
+  await prepNavigation(page)
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto(WORKSPACE)
+  const stop = page.getByRole('button', { name: 'Stop all', exact: true })
+  await expect(stop).toBeVisible()
+  await page.getByRole('button', { name: 'Open navigation', exact: true }).tap()
+  const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true })
+  const change = drawer.getByRole('button', { name: 'Switch campaign', exact: true })
+  // Trial taps perform Playwright's hit test without stopping a table or switching the campaign.
+  await change.tap({ trial: true })
+  await stop.tap({ trial: true })
+  await info.attach('Drawer while reconnecting at 320px', {
+    body: await page.screenshot({ scale: 'css', animations: 'disabled' }), contentType: 'image/png',
+  })
+  await page.setViewportSize({ width: 667, height: 375 })
+  await change.tap({ trial: true })
+  await stop.tap({ trial: true })
+  await drawer.getByRole('button', { name: 'Close navigation', exact: true }).tap()
+  await expect(drawer).toBeHidden()
 })
 
 test('a GM can review next-turn context beside the phone composer', async ({ page }, info) => {
@@ -160,8 +210,8 @@ test('a GM can review next-turn context beside the phone composer', async ({ pag
 
   await trigger.tap()
   await expect(preview.getByText(filename)).toBeHidden()
-  await page.getByRole('button', { name: 'Open navigation', exact: true }).tap()
-  await page.getByRole('dialog', { name: 'Navigation', exact: true }).getByRole('button', { name: 'Sage', exact: true }).tap()
+  const channels = page.getByRole('navigation', { name: 'Channels', exact: true })
+  await channels.getByRole('button', { name: 'Sage', exact: true }).tap()
   await expect(trigger).toHaveCount(0)
   expect(sent).toEqual([])
 })
