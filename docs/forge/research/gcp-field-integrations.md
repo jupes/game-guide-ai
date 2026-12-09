@@ -12,7 +12,7 @@ and responses stay with the operator.
 | Vertex AI embeddings, rules retrieval (`2mfw.3`) | Iterate. Both the original query and its paraphrase ranked the Cover passage first among five candidates. | Compare the full corpus in a separate evaluation index with the same judged questions before choosing an embedding model. |
 | Gemini contextual art tags, GM media search (`2mfw.7`, `2mfw.11`) | Iterate on GM-reviewed aliases. The GM accepted seven portrait tags and ten environment tags across two assets. | Compare search usefulness on additional owned art. Require GM approval before saving aliases. |
 | Speech-to-Text, GM rules cards (`2mfw.5`, `2mfw.10`) | Iterate. The streaming trial recognized the cue at 1.172 seconds and finalized all nine words at 2.878 seconds. Use interim text for candidate lookup and final text for the card. | Test corrections, interruptions and background noise with synthetic audio. Confirm consent and retention before using table recordings. |
-| Text-to-Speech, private read-aloud (`2mfw.4`) | Iterate on a short GM-selected excerpt. The operator preferred the neutral Kore voice in the comparison. | Check pronunciation, playback interruption and per-excerpt spend before accepting a provider. |
+| Text-to-Speech, private read-aloud (`2mfw.4`) | [Prepare one Ash Gate turn or cited Cover excerpt](gcp-private-read-aloud.md). The operator preferred the neutral Kore voice in the comparison. | Check pronunciation, playback interruption and per-excerpt spend before accepting a provider. |
 
 In the rules dialogue, both GenerateContent and Interactions withdrew the
 half-cover bonus after the player clarified how much of the target was
