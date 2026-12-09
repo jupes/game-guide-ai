@@ -1,0 +1,160 @@
+"""Prepare one private Ash Gate or cited SRD request, or explicitly synthesize it in a development project."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+import wave
+from io import BytesIO
+from pathlib import Path
+
+import google.auth
+import httpx
+from google.auth.exceptions import GoogleAuthError
+
+from ingestion.live_session_corpus import CORPUS, Scene, Speech
+from scripts.gcp.map_review import SCOPE, ReplayError, post
+
+ENDPOINT = "https://texttospeech.googleapis.com/v1/text:synthesize"
+MODEL = "gemini-2.5-flash-tts"
+RATE = 24000
+# The workbook's reviewed public passage in c19 (file page 6, printed page 96).
+COVER = ("A target with half cover has a +2 bonus to AC and Dexterity saving throws. "
+         "A target has half cover if an obstacle blocks at least half of its body.")
+CITATION = {"book": "System Reference Document 5.1", "section": "Cover", "printed_page": 96,
+            "author": "Wizards of the Coast LLC", "source_url": "https://dnd.wizards.com/resources/systems-reference-document",
+            "license": "CC BY 4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/"}
+
+
+def sample(turn: int | None, voice: str) -> tuple[dict, dict]:
+    if turn is None:
+        text = COVER
+        prompt = "Read this rule in a neutral, clear voice."
+        origin = {"sample": "srd-cover", "citation": CITATION}
+    else:
+        scene = Scene.model_validate_json((CORPUS / "ash-gate.json").read_bytes())
+        turns = [event for event in scene.events if isinstance(event, Speech)]
+        if not 1 <= turn <= len(turns):
+            raise ReplayError(f"choose an Ash Gate turn between 1 and {len(turns)}")
+        line = turns[turn - 1]
+        text = line.text
+        prompt = ("Ask this question in a neutral, conversational voice." if text.endswith("?")
+                  else "Say this line in a neutral, conversational voice.")
+        origin = {"sample": "ash-gate", "turn": turn, "speaker": line.speaker,
+                  "planned_start_ms": line.start_ms, "planned_end_ms": line.end_ms, "citation": None}
+    body = {"input": {"text": text, "prompt": prompt},
+            "voice": {"languageCode": "en-US", "modelName": MODEL, "name": voice},
+            "audioConfig": {"audioEncoding": "LINEAR16", "sampleRateHertz": RATE}}
+    return body, origin
+
+
+def wav_content(response: dict) -> tuple[bytes, int]:
+    encoded = response.get("audioContent")
+    if "error" in response or not isinstance(encoded, str) or not 0 < len(encoded) <= 6 * 1024 * 1024:
+        raise ReplayError("expected a successful synthesis response with bounded audioContent")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise ReplayError("invalid base64-encoded PCM WAV") from None
+    try:
+        if data[:4] != b"RIFF" or int.from_bytes(data[4:8], "little") + 8 != len(data):
+            raise ReplayError("expected a complete RIFF WAV file")
+        with wave.open(BytesIO(data)) as audio:
+            frames = audio.getnframes()
+            if ((audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getcomptype())
+                    != (1, 2, RATE, "NONE") or frames <= 0 or len(audio.readframes(frames)) != frames * 2
+                    or audio.readframes(1)):
+                raise ReplayError("expected complete mono 24 kHz 16-bit PCM")
+    except (wave.Error, EOFError):
+        raise ReplayError("invalid base64-encoded PCM WAV") from None
+    return data, frames
+
+
+def write_private(path: Path, data: bytes) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def json_bytes(value: dict) -> bytes:
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def run(directory: Path, turn: int | None, voice: str, project: str | None) -> None:
+    if project is not None and not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
+        raise ReplayError("provide a valid development quota project ID")
+    request, origin = sample(turn, voice)
+    payload = json_bytes(request)
+    # Reserve this run's directory before any credentials are accessed or requests sent.
+    directory.mkdir(mode=0o700)
+    write_private(directory / "request.json", payload)
+    manifest = {**origin, "text": request["input"]["text"], "text_characters": len(request["input"]["text"]),
+                "prompt_characters": len(request["input"]["prompt"]), "voice": voice, "model": MODEL,
+                "request_sha256": hashlib.sha256(payload).hexdigest(), "development_project": project,
+                "status": "prepared", "request_seconds": None, "audio_seconds": None, "audio_sha256": None,
+                "actual_cost_usd": None, "listening_notes": None}
+
+    def save() -> None:
+        write_private(directory / "manifest.json", json_bytes(manifest))
+
+    save()
+    if project is None:
+        return
+    try:
+        credentials, _ = google.auth.default(scopes=[SCOPE], quota_project_id=project)
+        with httpx.Client(timeout=httpx.Timeout(120, connect=5), follow_redirects=False) as client:
+            manifest["status"] = "request_started"
+            save()
+            start = time.monotonic()
+            try:
+                response = post(client, credentials, project, ENDPOINT, payload, "Text-to-Speech")
+            finally:
+                manifest["request_seconds"] = round(time.monotonic() - start, 4)
+        data, frames = wav_content(response)
+        write_private(directory / "audio.wav", data)
+        manifest.update(status="complete", audio_seconds=frames / RATE, audio_sha256=hashlib.sha256(data).hexdigest())
+        save()
+    except (GoogleAuthError, OSError, ReplayError):
+        manifest["status"] = "failed"
+        save()
+        raise
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("prepare", "live"):
+        action = commands.add_parser(mode)
+        select = action.add_mutually_exclusive_group(required=True)
+        select.add_argument("--turn", type=int, help="one synthetic Ash Gate utterance (1 through 12)")
+        select.add_argument("--cover", action="store_true", help="private SRD 5.1 Cover excerpt, printed p. 96")
+        action.add_argument("--voice", choices=("Kore", "Charon"), default="Kore")
+        action.add_argument("--out", type=Path, required=True, help="a new directory under a private parent")
+        if mode == "live":
+            action.add_argument("--development-project", required=True, help="bill one request to this project via ADC")
+    args = parser.parse_args(argv)
+    try:
+        run(args.out, args.turn, args.voice, getattr(args, "development_project", None))
+    except FileExistsError:
+        parser.exit(1, "Output already exists. Choose a new run directory.\n")
+    except ReplayError as exc:
+        parser.exit(1, f"{exc}. Check the run before retrying.\n")
+    except GoogleAuthError:
+        parser.exit(1, "Development-project authentication failed. Check the run before retrying.\n")
+    except OSError:
+        parser.exit(1, "Could not read the fixture or save the private run. Check the directory before retrying.\n")
+    print("Private audio and manifest saved." if args.mode == "live" else "Private request and manifest prepared.")
+
+
+if __name__ == "__main__":
+    main()
