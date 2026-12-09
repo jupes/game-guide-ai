@@ -9,10 +9,10 @@ pilot uses a $30 monthly project budget with an automated billing shutoff.
 Charges can accrue before Google sends the notification.
 
 > **Licensing lock.** The pilot serves a **closed** tester group on the full corpus
-> (`x5bz.5`). `scripts/deploy.sh` can never open ingress — the flag does not appear
-> in it and `tests/test_deploy_contract.py` fails the build if it ever does.
-> **Public ingress opens only after invite auth (`x5bz.2`) ships**, as a separate
-> deliberate command — see [Open ingress](#9-open-ingress-deferred--x5bz16).
+> (`x5bz.5`). `scripts/deploy.sh` never grants unauthenticated invocation.
+> The Realm Tavern pilot uses owner-only browser access through IAP. The final
+> cutover restricts Cloud Run ingress to internal traffic and Cloud Load Balancing.
+> Follow the [domain runbook](deploy-custom-domain.md) for this pilot.
 >
 > Deploys default to `ACCESS=preserve`, which sends **no IAM flag at all** — not
 > "figure out the current mode and re-send it", which would re-lock a live public
