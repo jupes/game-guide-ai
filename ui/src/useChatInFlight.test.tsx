@@ -2,8 +2,7 @@
  * useChat's `inFlight` (1kg.3.5, I-14): whether the hook has a request out,
  * in ANY conversation. `pending` is the visible conversation's alone, so after
  * a switch it reads false while `send` would still refuse; `inFlight` is what
- * a composer asks before offering Send. It is additive: nothing else the hook
- * returns changes (useChat.test.tsx stays as it was).
+ * a composer asks before offering Send.
  */
 
 import { describe, it, expect } from 'vitest'
@@ -37,12 +36,12 @@ function renderChat(post: PostFn, initial: Props = { conversationId: 'cnv_1', mo
 }
 
 describe('useChat — inFlight (1kg.3.5)', () => {
-  it('is false at rest, and every other return value is as it was', async () => {
+  it('is false at rest and exposed alongside the scoped message list', async () => {
     const { result } = renderChat(heldPost().post)
     await waitFor(() => expect(result.current.loadingHistory).toBe(false))
     expect(result.current.inFlight).toBe(false)
     expect(Object.keys(result.current).sort()).toEqual(
-      ['exchanges', 'historyError', 'inFlight', 'loadingHistory', 'pending', 'send'].sort(),
+      ['branches', 'chooseVariant', 'historyError', 'inFlight', 'loadingHistory', 'messages', 'pending', 'send'],
     )
   })
 
@@ -54,7 +53,7 @@ describe('useChat — inFlight (1kg.3.5)', () => {
     expect(result.current.pending).toBe(true)
     await act(async () => held.calls[0].resolve(ANSWER))
     expect(result.current.inFlight).toBe(false)
-    expect(result.current.exchanges.at(-1)?.status).toBe('done')
+    expect(result.current.messages.at(-1)?.status).toBe('done')
   })
 
   it('is cleared by a failed answer', async () => {
@@ -64,7 +63,7 @@ describe('useChat — inFlight (1kg.3.5)', () => {
     expect(result.current.inFlight).toBe(true)
     await act(async () => held.calls[0].resolve({ kind: 'error', message: 'Service unavailable' }))
     expect(result.current.inFlight).toBe(false)
-    expect(result.current.exchanges.at(-1)?.status).toBe('error')
+    expect(result.current.messages.at(-1)?.status).toBe('error')
   })
 
   it('is cleared by a rejected post, an aborted one included', async () => {
@@ -92,15 +91,33 @@ describe('useChat — inFlight (1kg.3.5)', () => {
     // So a send from cnv_2 is refused, and nothing changes.
     act(() => result.current.send('asked in cnv_2'))
     expect(held.calls).toHaveLength(1)
-    expect(result.current.exchanges).toEqual([])
+    expect(result.current.messages).toEqual([])
     // cnv_1's turn settles off screen: the flag clears all the same.
     await act(async () => held.calls[0].resolve(ANSWER))
     expect(result.current.inFlight).toBe(false)
-    expect(result.current.exchanges).toEqual([])
+    expect(result.current.messages).toEqual([])
     // And cnv_2 can now send.
     act(() => result.current.send('asked in cnv_2'))
     expect(held.calls.map((call) => call.prompt)).toEqual(['asked in cnv_1', 'asked in cnv_2'])
     expect(result.current.inFlight).toBe(true)
+  })
+
+  it('hides the old mode immediately even when the conversation id stays the same', async () => {
+    const held = heldPost()
+    const { result, rerender } = renderChat(held.post)
+    await waitFor(() => expect(result.current.loadingHistory).toBe(false))
+    act(() => result.current.send('GM question'))
+    expect(result.current.messages[0]).toMatchObject({ role: 'user', submittedAt: expect.any(Number) })
+
+    rerender({ conversationId: 'cnv_1', mode: 'sage' })
+    expect(result.current.messages).toEqual([])
+    expect(result.current.pending).toBe(false)
+    expect(result.current.inFlight).toBe(true)
+    expect(result.current.loadingHistory).toBe(true)
+    await waitFor(() => expect(result.current.loadingHistory).toBe(false))
+    await act(async () => held.calls[0].resolve(ANSWER))
+    expect(result.current.inFlight).toBe(false)
+    expect(result.current.messages).toEqual([])
   })
 
   it('never flips for a send it refuses: an empty prompt, or one while a turn is out', async () => {

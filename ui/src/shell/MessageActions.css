@@ -1,0 +1,79 @@
+/* Keep the same gaps between the answer's cards, citations and dice as in
+   the reading column. The action row sits directly under its message. */
+.chat-action-host:not(.gm-thread__exchange) {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  gap: var(--aether-space-4);
+}
+
+.chat-action-host > .chat-message:has(+ .message-actions) { margin-block-end: 0; }
+.chat-action-host > .message-actions { margin-block-start: calc(-1 * var(--aether-space-4)); }
+.gm-thread__exchange.chat-action-host > .message-actions { margin-block-start: calc(-1 * var(--aether-space-2)); }
+
+.message-actions,
+.message-actions__editor,
+.message-actions__variants {
+  display: flex;
+  align-items: center;
+  gap: var(--aether-space-1);
+}
+
+.message-actions {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  font: 500 0.8125rem/1.4 var(--aether-font-ui);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.chat-message--player + .message-actions { justify-content: flex-end; }
+.message-actions .aether-btn[data-size="small"] { padding-inline: var(--aether-space-2); }
+.message-actions__variants { font-variant-numeric: tabular-nums; }
+.message-actions__variants .aether-btn { gap: 0; }
+.message-actions__variants [aria-disabled="true"] { opacity: 0.45; cursor: default; }
+
+/* Keep touch controls, branch navigation and open panels visible. A fine
+   pointer reveals secondary actions without changing the scroll height. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .chat-action-host:not(:hover, :focus-within) > .message-actions:not(:has(textarea)) > .aether-btn {
+    opacity: 0;
+  }
+}
+
+.message-actions__editor,
+.message-actions__fallback {
+  min-inline-size: 0;
+  flex-basis: 100%;
+  gap: var(--aether-space-2);
+  padding-block: var(--aether-space-1);
+}
+
+.message-actions__editor { flex-wrap: wrap; justify-content: flex-end; }
+.message-actions__fallback { display: grid; }
+.message-actions__error { color: var(--md-sys-color-error); }
+
+.message-actions textarea {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  inline-size: 100%;
+  min-block-size: var(--aether-touch-min);
+  resize: vertical;
+  padding: var(--aether-space-2);
+  border-radius: var(--aether-radius-field);
+  border: 1px solid var(--md-sys-color-outline);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font: 400 1rem/1.45 var(--aether-font-ui);
+}
+
+.message-actions textarea:focus-visible {
+  outline: 3px solid var(--md-sys-color-secondary);
+  outline-offset: 2px;
+}
+
+.message-actions__notice {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: 400 0.8125rem/1.5 var(--aether-font-ui);
+  text-align: center;
+}

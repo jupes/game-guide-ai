@@ -29,7 +29,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getTimelinePage } from '../api'
 import type { ChatMode, ChatResponse, TimelinePageResult } from '../api'
-import type { Exchange } from '../useChat'
+import type { Exchange } from '../chatMessages'
 import { TIMELINE_PAGE_MAX_ITEMS } from './contracts'
 import type { AttachedCueEntry, AttachedImageEntry, ChatAnswer, DocumentLink, EditInstruction, EditInvocation,
   ImageUse, TimelineEntry, TimelineItem, ToolInvocation } from './contracts'
@@ -236,7 +236,7 @@ export function turnFromExchange(exchange: Exchange): GmTurn {
 /**
  * The stored plain turns in the shape chat export writes today, so exporting a
  * GM thread still carries its history. What a turn never recorded is written as
- * today's recall writes it (`useChat`'s `toExchanges`). EXPORT-12 also writes
+ * today's recall writes it (`messagesFromHistory`). EXPORT-12 also writes
  * the separate typed entries, with documents as links.
  */
 export function exchangesForExport(items: readonly TimelineItem[]): Exchange[] {

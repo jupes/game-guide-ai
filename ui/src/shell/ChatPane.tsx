@@ -2,7 +2,7 @@
  * ChatPane — Mode-aware chat interface.
  *
  * Integrates useChat with the AppNav context to provide a fully-connected
- * conversation UI. Renders exchange history, a composer, and an export button.
+ * conversation UI. Renders message history, a composer, and an export button.
  */
 
 import * as React from 'react'
@@ -19,6 +19,9 @@ import { SuggestionCards } from '../components/SuggestionCards'
 import { Markdown } from '../components/Markdown'
 import { CHAT_TEXT_MAX_CHARS, CONTRACT_VERSION, codePointLength, type DocumentLink } from '../gm/contracts'
 import { useChat } from '../useChat'
+import { toExchanges } from '../chatMessages'
+import { messageTurns, visibleTurns, type VariantKind } from '../chatBranches'
+import { MessageActions } from './MessageActions'
 import { preferredStatBlockDensity } from '../responsePreferences'
 import { exportChat } from '../exportChat'
 import { toSpellCardProps, toStatBlockCardProps } from '../gm/adapters'
@@ -42,7 +45,7 @@ import {
   turnsFromTimeline,
   useGmTimeline,
 } from '../gm/gmTimeline'
-import type { LoadTimelinePageFn } from '../gm/gmTimeline'
+import type { GmTurn, LoadTimelinePageFn } from '../gm/gmTimeline'
 import { useAppNav } from './AppNav'
 import { useShellLayout } from './breakpoints'
 import type { ChatMode } from '../api'
@@ -68,7 +71,7 @@ import type {
   AttachmentsResult,
   UploadAttachmentResult,
 } from '../api'
-import type { LoadHistoryFn, PostFn } from '../useChat'
+import type { LoadHistoryFn, PostFn, SendOptions } from '../useChat'
 import './ChatPane.css'
 
 // ── Autoscroll (pp6q.1.3) ────────────────────────────────────────────────────
@@ -302,8 +305,8 @@ function ChatPaneBody({
       // never remounted on a conversation switch (see the comment on the
       // transcript region below), so a turn can settle after the user left
       // its conversation — or left and came back, by which time a recall has
-      // replaced the exchange it would have filled. Announce an outcome only
-      // when useChat reports the settle as SHOWN: applied to the exchanges on
+      // replaced the pending reply. Announce an outcome only
+      // when useChat reports the settle as SHOWN: applied to the messages on
       // screen and drawn there. Comparing conversation ids is not enough.
       if (shown) {
         setArrival(outcome === 'done' ? 'Answer received' : 'Answer failed')
@@ -359,7 +362,7 @@ function ChatPaneBody({
     }
     return result
   }, [campaignPost, post, index, conversationStore, selectionAtSend])
-  const { exchanges, send, pending, inFlight, historyError, loadingHistory } = useChat({
+  const { messages, branches, chooseVariant, send, pending, inFlight, historyError, loadingHistory } = useChat({
     post: postInChannel,
     loadHistory: gm ? SKIP_RECALL : loadHistory,
     mode,
@@ -400,7 +403,7 @@ function ChatPaneBody({
       if (thread === conversationId) addAttachment(entry)
     })
   }, [gm, conversationId, onCueAttachment, addAttachment])
-  const gmTurns = React.useMemo(() => {
+  const allGmTurns = React.useMemo(() => {
     if (!gm) return []
     const savedEdits = new Set<string>()
     const stored = turnsFromTimeline(timeline.items).map((turn) => {
@@ -426,16 +429,33 @@ function ChatPaneBody({
       ? { turns: stored, liveTools: [] }
       : turnsWithPendingWork(stored, tools.work, conversationId)
     const live = [
-      ...exchanges.map((exchange) => ({ turn: turnFromExchange(exchange), submittedAt: exchange.submittedAt ?? 0 })),
+      ...toExchanges(messages).map((exchange) => ({ turn: turnFromExchange(exchange), submittedAt: exchange.submittedAt ?? 0 })),
       ...liveTools,
       ...liveEdits,
       ...timeline.recentAttachments.map(({ entry, receivedAt }) => ({ turn: attachmentTurn(entry), submittedAt: receivedAt })),
     ].sort((a, b) => a.submittedAt - b.submittedAt)
     return collapseSessionSpans([...turns, ...live.map(({ turn }) => turn)])
-  }, [gm, timeline.items, timeline.recentAttachments, exchanges, conversationId, tools.work, documentEdits])
+  }, [gm, timeline.items, timeline.recentAttachments, messages, conversationId, tools.work, documentEdits])
+  const chat = React.useMemo(() => messageTurns(messages), [messages])
+  const { visible, gmTurns } = React.useMemo(() => {
+    const saved = new Map(allGmTurns.filter(t => t.kind === 'chat').map(t => [t.key, t]))
+    const visible = visibleTurns([...(gm ? saved : chat).keys()], branches)
+    const gmTurns: GmTurn[] = []
+    for (const turn of allGmTurns) {
+      if (turn.kind !== 'chat') {
+        gmTurns.push(turn)
+        continue
+      }
+      const choice = visible.get(turn.key)
+      const selected = choice && saved.get(choice.key)
+      if (selected) gmTurns.push({ ...selected, key: turn.key })
+    }
+    return { visible, gmTurns }
+  }, [allGmTurns, branches, chat, gm])
+  const lastChoice = branches.choices.size ? [...visible.values()].at(-1)?.key : undefined
   const threadError = gm ? timeline.error : historyError
   const threadLoading = gm ? timeline.loading : loadingHistory
-  const threadLength = gm ? gmTurns.length : exchanges.length
+  const threadLength = gm ? gmTurns.length : visible.size
   // 1kg.3.8 L3: a first window of nothing but empty pages can still leave a
   // cursor behind it, and the thread (with its Load earlier control) is then
   // what to draw, not the empty label.
@@ -509,6 +529,7 @@ function ChatPaneBody({
   const shownExport = exportStatus?.selection === selectionAtSend ? exportStatus : null
 
   async function exportConversation(): Promise<void> {
+    const exchanges = toExchanges(messages)
     if (!gmLive || campaignId === null || conversationId === null || scope === null) {
       exportChat(gm ? [...exchangesForExport(timeline.items), ...exchanges] : exchanges)
       return
@@ -650,6 +671,7 @@ function ChatPaneBody({
     if (result?.kind === 'refused' && result.error.code === 'cap_reached') drafts.restoreDraft(drafts.draft, thread)
   }
   const gate = composerGate(tools.work, { chatInFlight: sendBlocked, now: tools.now })
+  const chatBlocked = sendBlocked || (showTools && gate.workbenchBusy)
 
   // Autoscroll (pp6q.1.3). A fresh thread starts at the bottom by definition.
   const feedRef = React.useRef<HTMLDivElement>(null)
@@ -808,19 +830,19 @@ function ChatPaneBody({
   }, [pinToLatest, restoreAfterPrepend])
 
   // Follow new content only when the reader is already at the bottom. Keyed on
-  // exchanges (new turn, or a pending turn resolving into a longer answer) and
+  // messages (new turn, or a pending turn resolving into a longer answer) and
   // on the scope, so opening a conversation lands at its newest message.
   React.useEffect(() => {
     if (!followingLatest.current) return
     const feed = feedRef.current
     if (!feed) return
     pinToLatest(feed)
-  }, [exchanges, conversationId, timeline.items, tools.work, pinToLatest])
+  }, [messages, conversationId, timeline.items, tools.work, pinToLatest])
 
-  const sendText = React.useCallback((trimmed: string) => {
+  const sendText = React.useCallback((trimmed: string, action?: SendOptions) => {
     // The same gate as Send's `disabled`, so Enter never clears a draft that
     // `send` would refuse (1kg.3.5, I-14).
-    if (!trimmed || sendBlocked || codePointLength(trimmed) > CHAT_TEXT_MAX_CHARS) return
+    if (!trimmed || chatBlocked || codePointLength(trimmed) > CHAT_TEXT_MAX_CHARS) return
     if (conversationId !== null && campaignPost === undefined) {
       // bta: record what this first turn binds the conversation to — the same
       // value `send` posts below, both read from this render. Never for a
@@ -833,8 +855,38 @@ function ChatPaneBody({
     // SAME already-mounted node (never a fresh node mounted with its text
     // already inside it — that shape is the defect 4oz fixed).
     setArrival(PENDING_ANNOUNCEMENT)
-    send(trimmed)
-  }, [campaignPost, conversationId, conversationStore, modelPreference, sendBlocked, send])
+    send(trimmed, action ?? (lastChoice ? { kind: 'continue', after: lastChoice } : undefined))
+  }, [campaignPost, conversationId, conversationStore, modelPreference, chatBlocked, send, lastChoice])
+
+  function actions(slot: string, kind: VariantKind, prompt: string | null, answer: string, sourceMode: ChatMode = mode) {
+    const choice = visible.get(slot)
+    if (!choice || (kind === 'prompt' && prompt === null)) return null
+    const versions = choice[kind]
+    const original = chat.get(choice.key)?.prompt
+    // A cross-channel entry can be read and copied, never silently replayed in this channel.
+    const canSubmit = sourceMode === mode && prompt !== null && (kind === 'prompt' ||
+      (prompt.trim() !== '' && (prompt.length <= CHAT_TEXT_MAX_CHARS || codePointLength(prompt.trim()) <= CHAT_TEXT_MAX_CHARS)))
+    return (
+      <MessageActions
+        kind={kind}
+        messageKey={choice.key}
+        text={kind === 'prompt' ? prompt ?? '' : answer}
+        blocked={chatBlocked}
+        onAnnounce={setArrival}
+        onSubmit={canSubmit ? (text) => {
+          if (prompt !== null) sendText(kind === 'prompt' ? text : prompt.trim(), { kind, slot, original })
+        } : undefined}
+        variants={{
+          index: versions.index, count: versions.items.length,
+          select(index) {
+            if (chatBlocked) return
+            chooseVariant(slot, kind, index)
+            setArrival(`${kind === 'prompt' ? 'Prompt' : 'Answer'} ${index + 1} of ${versions.items.length}.`)
+          },
+        }}
+      />
+    )
+  }
   const handleSend = React.useCallback(() => {
     if (sendBlocked || overLength || draft.trim() === '') return
     sendText(draft.trim())
@@ -937,7 +989,7 @@ function ChatPaneBody({
 
   return (
     <div className="chat-pane">
-      {/* Exchange list. The scroller carries the parchment ground (the DS ships
+      {/* Message list. The scroller carries the parchment ground (the DS ships
           .aether-parchment and its own ChatView mock applies it to the feed);
           the inner __column is the centered reading measure, so prose does not
           run the full width of a wide viewport. */}
@@ -957,7 +1009,7 @@ function ChatPaneBody({
           the defect. `log` carries an implicit `aria-live="polite"` over
           EVERYTHING inside it, the user's own prompts included; and
           WorkspaceShell mounts ChatPane with no `key` while useChat replaces
-          `exchanges` in place (its effect keys on `conversationId`), so
+          `messages` in place (its effect keys on `conversationId`), so
           switching conversations mutates the live region rather than
           remounting it — a recalled 40-turn history arriving as "new" content.
           Both the pending state AND the resolution of a turn are announced
@@ -1000,6 +1052,8 @@ function ChatPaneBody({
           !threadError && <p className="chat-pane__empty">{EMPTY_LABELS[mode]}</p>
         ) : gm ? (
           <GmThread
+            chatActions={(turn, kind) => actions(turn.key, kind, turn.prompt,
+              turn.answer.state === 'answered' ? turn.answer.answer.text : '', turn.mode)}
             onEditStatus={onEditStatus}
             editAgain={editAgain}
             onRetryEdit={retryEdit}
@@ -1014,90 +1068,101 @@ function ChatPaneBody({
             toolLaneProps={toolLaneProps}
           />
         ) : (
-          exchanges.map((exchange) => (
-            <React.Fragment key={exchange.id}>
-              {/* Player prompt */}
-              <ChatMessage role="player">{exchange.prompt}</ChatMessage>
-
-              {/* DM response */}
-              {exchange.status === 'pending' && (
-                <ChatMessage role="dm">
-                  {/* Purely decorative (aria-hidden) — the pending state is
-                      announced once for the whole pane, by the single
-                      `.chat-pane__arrival` live region below, not by a node
-                      here. A second, per-exchange `role="status"` span used
-                      to live in this spot; keeping it would be the
-                      two-live-regions-in-one-pane defect
-                      agent-forge-harness-4oz exists to fix (swapping the
-                      announcement for a silent animation would, in turn, be
-                      an a11y regression dressed as polish — pp6q.1.5 — which
-                      is why the arrival node below carries it instead). */}
-                  <span className="chat-pane__typing" aria-hidden="true">
-                    <i className="chat-pane__dot" />
-                    <i className="chat-pane__dot" />
-                    <i className="chat-pane__dot" />
-                  </span>
-                </ChatMessage>
-              )}
-
-              {exchange.status === 'done' && exchange.response && (
-                <>
-                  <ChatMessage role="dm">
-                    {/* Model output — rendered through DOMPurify, never raw
-                        (pp6q.1.1). See components/Markdown.tsx. */}
-                    <Markdown source={exchange.response.answer} />
-                  </ChatMessage>
-
-                  {/* Structured content (z7fl.4) is additive, alongside the
-                      prose — NOT a replacement (PR #46 review). The
-                      structuring call is a separate, schema-constrained LLM
-                      extraction: its prompt guarantees it won't invent facts,
-                      but nothing guarantees it captures every fact in the
-                      answer. Hiding the prose risked silently dropping
-                      content the fixed SpellContent/StatBlockContent schema
-                      has no field for. */}
-                  {exchange.response.spell_content && (
-                    <SpellCard {...toSpellCardProps(exchange.response.spell_content)} density="default" />
-                  )}
-                  {exchange.response.stat_block && (
-                    <StatBlockCard
-                      {...toStatBlockCardProps(exchange.response.stat_block)}
-                      density={preferredStatBlockDensity('default')}
-                    />
+          [...visible].map(([slot, choice]) => {
+            const turn = chat.get(choice.key)
+            if (!turn) return null
+            const { prompt, reply: message } = turn
+            return (
+              <React.Fragment key={slot}>
+                <div className="chat-action-host">
+                  <ChatMessage role="player">{prompt.content}</ChatMessage>
+                  {actions(slot, 'prompt', prompt.content, '', prompt.mode)}
+                </div>
+                {message && <div className="chat-action-host">
+                  {(message.status === 'pending' || message.status === 'streaming') && (
+                    <ChatMessage role="dm">
+                      {/* Purely decorative (aria-hidden) — the pending state is
+                          announced once for the whole pane, by the single
+                          `.chat-pane__arrival` live region below, not by a node
+                          here. A second, per-exchange `role="status"` span used
+                          to live in this spot; keeping it would be the
+                          two-live-regions-in-one-pane defect
+                          agent-forge-harness-4oz exists to fix (swapping the
+                          announcement for a silent animation would, in turn, be
+                          an a11y regression dressed as polish — pp6q.1.5 — which
+                          is why the arrival node below carries it instead). */}
+                      <span className="chat-pane__typing" aria-hidden="true">
+                        <i className="chat-pane__dot" />
+                        <i className="chat-pane__dot" />
+                        <i className="chat-pane__dot" />
+                      </span>
+                    </ChatMessage>
                   )}
 
-                  {/* Dice roll — parse answer for dice notation */}
-                  {(() => {
-                    const dice = parseDiceNotation(exchange.response.answer)
-                    if (!dice || !exchange.response.answerable) return null
-                    return (
-                      <div className="chat-pane__dice">
-                        <DiceRoll
-                          die={dice.die}
-                          value={dice.value}
-                          modifier={dice.modifier}
+                  {message.status === 'done' && (
+                    <>
+                      <ChatMessage role="dm">
+                        {/* Model output — rendered through DOMPurify, never raw
+                            (pp6q.1.1). See components/Markdown.tsx. */}
+                        <Markdown source={message.content} />
+                      </ChatMessage>
+
+                      {/* Structured content (z7fl.4) is additive, alongside the
+                          prose. The
+                          structuring call is a separate, schema-constrained LLM
+                          extraction: its prompt guarantees it won't invent facts,
+                          but nothing guarantees it captures every fact in the
+                          answer. Hiding the prose risked silently dropping
+                          content the fixed SpellContent/StatBlockContent schema
+                          has no field for. */}
+                      {message.metadata.spell_content && (
+                        <SpellCard {...toSpellCardProps(message.metadata.spell_content)} density="default" />
+                      )}
+                      {message.metadata.stat_block && (
+                        <StatBlockCard
+                          {...toStatBlockCardProps(message.metadata.stat_block)}
+                          density={preferredStatBlockDensity('default')}
                         />
-                      </div>
-                    )
-                  })()}
+                      )}
 
-                  {/* Spell-usage suggestions — rendered apart from the answer */}
-                  <SuggestionCards suggestions={exchange.response.suggestions} className="chat-pane__suggestions" />
+                      {/* Dice roll — parse answer for dice notation */}
+                      {(() => {
+                        const dice = parseDiceNotation(message.content)
+                        if (!dice || !message.metadata.answerable) return null
+                        return (
+                          <div className="chat-pane__dice">
+                            <DiceRoll
+                              die={dice.die}
+                              value={dice.value}
+                              modifier={dice.modifier}
+                            />
+                          </div>
+                        )
+                      })()}
 
-                  {/* Sources */}
-                  {exchange.response.answerable && exchange.response.sources.length > 0 && (
-                    <Card variant="outlined" padded={false} className="chat-pane__sources">
-                      <SourceList sources={exchange.response.sources} />
-                    </Card>
+                      {/* Spell-usage suggestions — rendered apart from the answer */}
+                      <SuggestionCards suggestions={message.metadata.suggestions} className="chat-pane__suggestions" />
+
+                      {/* Sources */}
+                      {message.metadata.answerable && message.metadata.sources.length > 0 && (
+                        <Card variant="outlined" padded={false} className="chat-pane__sources">
+                          <SourceList sources={message.metadata.sources} />
+                        </Card>
+                      )}
+                    </>
                   )}
-                </>
-              )}
 
-              {exchange.status === 'error' && (
-                <ChatMessage role="system">{exchange.error}</ChatMessage>
-              )}
-            </React.Fragment>
-          ))
+                  {message.status === 'error' && (
+                    <ChatMessage role="system">{message.error}</ChatMessage>
+                  )}
+                  {actions(slot, 'answer', prompt.content, message.status === 'done' ? message.content : '', prompt.mode)}
+                </div>}
+              </React.Fragment>
+            )
+          })
+        )}
+        {branches.choices.size > 0 && (
+          <p className="message-actions__notice">Switching versions only changes this view. Reopening the chat shows saved turns in order.</p>
         )}
         </div>
       </div>

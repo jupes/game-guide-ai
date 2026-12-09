@@ -60,7 +60,7 @@ describe('useChat', () => {
     )
 
     act(() => { result.current.send('and its damage?') })
-    await waitFor(() => expect(result.current.exchanges[0].status).toBe('done'))
+    await waitFor(() => expect(result.current.messages[1].status).toBe('done'))
     expect(adopted).toEqual([])
   })
 
@@ -106,7 +106,7 @@ describe('useChat', () => {
     )
 
     act(() => { result.current.send('again') })
-    await waitFor(() => expect(result.current.exchanges[0].status).toBe('done'))
+    await waitFor(() => expect(result.current.messages[1].status).toBe('done'))
     expect(rebound).toEqual([])
   })
 
@@ -132,7 +132,7 @@ describe('useChat', () => {
     const { result } = renderHook(() => useChat({ post, mode: 'sage', conversationId: 'conv-heal' }))
 
     act(() => { result.current.send('again') })
-    await waitFor(() => expect(result.current.exchanges[0].status).toBe('done'))
+    await waitFor(() => expect(result.current.messages[1].status).toBe('done'))
   })
 
   // pr156 H-1: the real shape of a heal to 'auto', which is every heal while
@@ -190,20 +190,26 @@ describe('useChat', () => {
     expect(calls[0][3]).toBe('auto')
   })
 
-  it('appends a pending exchange then resolves it to done', async () => {
+  it('appends a user message and settles its pending reply in place', async () => {
     const { post, resolve } = deferredPost()
     const { result } = renderHook(() => useChat({ post, mode: 'sage', conversationId: null }))
 
     act(() => {
       result.current.send('What is a Basilisk?')
     })
-    expect(result.current.exchanges).toHaveLength(1)
-    expect(result.current.exchanges[0].status).toBe('pending')
+    expect(result.current.messages).toHaveLength(2)
+    const [question, pending] = result.current.messages
+    expect(question).toMatchObject({ role: 'user', status: 'done', content: 'What is a Basilisk?' })
+    expect(pending).toMatchObject({ role: 'assistant', status: 'pending', parentId: question.id, content: '' })
+    expect(pending.id).not.toBe(question.id)
     expect(result.current.pending).toBe(true)
 
     act(() => resolve(GROUNDED))
-    await waitFor(() => expect(result.current.exchanges[0].status).toBe('done'))
-    expect(result.current.exchanges[0].response?.answer).toMatch(/basilisk/i)
+    await waitFor(() => expect(result.current.messages[1].status).toBe('done'))
+    expect(result.current.messages).toMatchObject([
+      question,
+      { id: pending.id, parentId: question.id, role: 'assistant', content: expect.stringMatching(/basilisk/i) },
+    ])
     expect(result.current.pending).toBe(false)
   })
 
@@ -241,25 +247,28 @@ describe('useChat', () => {
     act(() => {
       result.current.send('Q')
     })
-    await waitFor(() => expect(result.current.exchanges[0].status).toBe('error'))
-    expect(result.current.exchanges[0].error).toMatch(/unavailable/i)
+    await waitFor(() => expect(result.current.messages[1].status).toBe('error'))
+    expect(result.current.messages).toMatchObject([
+      { role: 'user', status: 'done', content: 'Q' },
+      { role: 'assistant', status: 'error', content: '', error: expect.stringMatching(/unavailable/i) },
+    ])
   })
 
-  it('marks the exchange errored (and unlocks) if post() rejects', async () => {
+  it('marks the assistant reply errored (and unlocks) if post() rejects', async () => {
     const post: PostFn = () => Promise.reject(new Error('boom'))
     const { result } = renderHook(() => useChat({ post, mode: 'sage', conversationId: null }))
 
     act(() => {
       result.current.send('Q')
     })
-    await waitFor(() => expect(result.current.exchanges[0].status).toBe('error'))
+    await waitFor(() => expect(result.current.messages[1].status).toBe('error'))
     expect(result.current.pending).toBe(false)
 
     // Composer must accept a follow-up send after the rejection.
     act(() => {
       result.current.send('second')
     })
-    expect(result.current.exchanges).toHaveLength(2)
+    expect(result.current.messages).toHaveLength(4)
   })
 
   // ── Announcing arrival (agent-forge-harness-ekf) — additive option ────────
@@ -275,21 +284,21 @@ describe('useChat', () => {
       useChat({ post: okPost, mode: 'sage', conversationId: null, onTurnSettled }),
     )
     act(() => { okResult.current.send('What is a Basilisk?') })
-    await waitFor(() => expect(okResult.current.exchanges[0].status).toBe('done'))
+    await waitFor(() => expect(okResult.current.messages[1].status).toBe('done'))
 
     const errorPost: PostFn = async () => ({ kind: 'error', message: 'Service unavailable' })
     const { result: errorResult } = renderHook(() =>
       useChat({ post: errorPost, mode: 'sage', conversationId: null, onTurnSettled }),
     )
     act(() => { errorResult.current.send('Q') })
-    await waitFor(() => expect(errorResult.current.exchanges[0].status).toBe('error'))
+    await waitFor(() => expect(errorResult.current.messages[1].status).toBe('error'))
 
     const rejectingPost: PostFn = () => Promise.reject(new Error('boom'))
     const { result: rejectingResult } = renderHook(() =>
       useChat({ post: rejectingPost, mode: 'sage', conversationId: null, onTurnSettled }),
     )
     act(() => { rejectingResult.current.send('Q') })
-    await waitFor(() => expect(rejectingResult.current.exchanges[0].status).toBe('error'))
+    await waitFor(() => expect(rejectingResult.current.messages[1].status).toBe('error'))
 
     expect(settled).toEqual(['done', 'error', 'error'])
   })
@@ -302,7 +311,7 @@ describe('useChat', () => {
       result.current.send('first')
       result.current.send('second — must be ignored')
     })
-    expect(result.current.exchanges).toHaveLength(1)
+    expect(result.current.messages).toHaveLength(2)
 
     act(() => resolve(GROUNDED))
     await waitFor(() => expect(result.current.pending).toBe(false))
@@ -314,7 +323,7 @@ describe('useChat', () => {
     act(() => {
       result.current.send('   ')
     })
-    expect(result.current.exchanges).toHaveLength(0)
+    expect(result.current.messages).toHaveLength(0)
   })
 
   // ── channel-chats CP-B — history recall ────────────────────────────────────
@@ -340,10 +349,89 @@ describe('useChat', () => {
       useChat({ post, loadHistory, mode: 'sage', conversationId: 'conv-1' }),
     )
 
-    await waitFor(() => expect(result.current.exchanges).toHaveLength(1))
-    expect(result.current.exchanges[0].prompt).toBe('First question')
-    expect(result.current.exchanges[0].status).toBe('done')
-    expect(result.current.exchanges[0].response?.answer).toBe('First answer')
+    await waitFor(() => expect(result.current.messages).toHaveLength(2))
+    expect(result.current.messages).toMatchObject([
+      { role: 'user', status: 'done', content: 'First question' },
+      { role: 'assistant', status: 'done', content: 'First answer', parentId: result.current.messages[0].id },
+    ])
+  })
+
+  it('keeps unanswered prompts and links a stored answer to the most recent user message', async () => {
+    const loadHistory = historyOf({
+      'conv-1': [
+        stored(1, 'user', 'Unanswered'),
+        stored(2, 'user', 'Answered'),
+        stored(3, 'assistant', 'Reply'),
+        stored(4, 'user', 'Trailing'),
+      ],
+    })
+    const { result } = renderHook(() => useChat({ loadHistory, mode: 'sage', conversationId: 'conv-1' }))
+    await waitFor(() => expect(result.current.loadingHistory).toBe(false))
+    expect(result.current.messages).toMatchObject([
+      { role: 'user', content: 'Unanswered' },
+      { role: 'user', content: 'Answered' },
+      { role: 'assistant', content: 'Reply', parentId: result.current.messages[1].id },
+      { role: 'user', content: 'Trailing' },
+    ])
+    expect(result.current.pending).toBe(false)
+  })
+
+  it('retains the adopted reply and its metadata when recall races a second identical prompt', async () => {
+    const second = deferredPost()
+    const post: PostFn = async (prompt, mode, id, preference) => id === null
+      ? {
+          kind: 'ok',
+          response: {
+            conversation_id: 'new',
+            answer: 'First reply',
+            answerable: true,
+            sources: [],
+            stat_block: { name: 'Basilisk', ac: 15, hp: 52 },
+            routing: { requested: 'auto', effective: 'traveller', strategy: 'auto' },
+          },
+        }
+      : second.post(prompt, mode, id, preference)
+    let resolveHistory!: (r: MessagesResult) => void
+    const loadHistory: LoadHistoryFn = () => new Promise((resolve) => { resolveHistory = resolve })
+    const { result } = renderHook(() => {
+      const [conversationId, onConversationAdopted] = useState<string | null>(null)
+      return useChat({ post, loadHistory, mode: 'sage', conversationId, onConversationAdopted })
+    })
+
+    await act(async () => { result.current.send('Again') })
+    const first = result.current.messages
+    expect(first[1]).toMatchObject({
+      content: 'First reply',
+      metadata: { stat_block: { name: 'Basilisk' }, routing: { effective: 'traveller' } },
+    })
+    act(() => { result.current.send('Again') })
+    const [, , repeated, pending] = result.current.messages
+    expect(repeated.id).not.toBe(first[0].id)
+    expect(pending).toMatchObject({ role: 'assistant', parentId: repeated.id, status: 'pending' })
+    await act(async () => resolveHistory({
+      kind: 'ok',
+      messages: [stored(1, 'user', 'Again'), stored(2, 'assistant', 'First reply')],
+    }))
+    expect(result.current.messages).toEqual([...first, repeated, pending])
+    expect(result.current.pending).toBe(true)
+    await act(async () => second.resolve(GROUNDED))
+    expect(result.current.messages[3]).toMatchObject({ id: pending.id, status: 'done' })
+    expect(result.current.messages[1]).toEqual(first[1])
+  })
+
+  it.each([null, 'slow'])('drops old history even when returning before %s loads', async (intermediate) => {
+    const history = historyOf({ 'conv-1': [stored(1, 'user', 'First'), stored(2, 'assistant', 'Reply')] })
+    const loadHistory: LoadHistoryFn = id => id === 'slow' ? new Promise(() => {}) : history(id)
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string | null }) => useChat({ mode: 'sage', conversationId: id, loadHistory }),
+      { initialProps: { id: 'conv-1' as string | null } },
+    )
+    await waitFor(() => expect(result.current.messages).toHaveLength(2))
+    rerender({ id: intermediate })
+    rerender({ id: 'conv-1' })
+    expect(result.current.messages).toEqual([])
+    await waitFor(() => expect(result.current.loadingHistory).toBe(false))
+    expect(result.current.messages.map(m => m.content)).toEqual(['First', 'Reply'])
   })
 
   it('swaps history when conversationId changes', async () => {
@@ -358,11 +446,13 @@ describe('useChat', () => {
       { initialProps: { convId: 'conv-1' as string | null } },
     )
 
-    await waitFor(() => expect(result.current.exchanges[0]?.prompt).toBe('About goblins'))
+    await waitFor(() => expect(result.current.messages[0]?.content).toBe('About goblins'))
 
     rerender({ convId: 'conv-2' })
-    await waitFor(() => expect(result.current.exchanges[0]?.prompt).toBe('About dragons'))
-    expect(result.current.exchanges).toHaveLength(1)
+    expect(result.current.messages).toEqual([])
+    expect(result.current.loadingHistory).toBe(true)
+    await waitFor(() => expect(result.current.messages[0]?.content).toBe('About dragons'))
+    expect(result.current.messages).toHaveLength(2)
   })
 
   // ── settle() must not re-scope to a conversation the user left (agent-forge-harness-4pg) ──
@@ -392,7 +482,7 @@ describe('useChat', () => {
     act(() => {
       result.current.send('About goblins')
     })
-    expect(result.current.exchanges).toHaveLength(1)
+    expect(result.current.messages).toHaveLength(2)
 
     // Switch to conv-2 before the goblins turn settles, then let its recall land.
     rerender({ convId: 'conv-2' })
@@ -404,15 +494,15 @@ describe('useChat', () => {
       })
     })
     await waitFor(() => expect(result.current.loadingHistory).toBe(false))
-    expect(result.current.exchanges[0]?.prompt).toBe('About dragons')
+    expect(result.current.messages[0]?.content).toBe('About dragons')
 
     // NOW the stale conv-1 turn settles — conv-2 must stay put, not strand.
     await act(async () => {
       resolvePost(GROUNDED)
     })
     expect(result.current.loadingHistory).toBe(false)
-    expect(result.current.exchanges).toHaveLength(1)
-    expect(result.current.exchanges[0]?.prompt).toBe('About dragons')
+    expect(result.current.messages).toHaveLength(2)
+    expect(result.current.messages[0]?.content).toBe('About dragons')
   })
 
   // ── onTurnSettled reports the SEND-TIME conversation (agent-forge-harness-swg) ──
@@ -458,10 +548,10 @@ describe('useChat', () => {
 
   // ── onTurnSettled says whether the settle was SHOWN (pr129 M-1) ───────────
   // Comparing ids is not enough: after A -> B -> A the ids match again, but
-  // A's recall has replaced the exchange list, so the settle writes nothing
+  // A's recall has replaced the message list, so the settle writes nothing
   // and no answer is drawn. `shown` is decided by the settle's own state
-  // update (did it find and write its exchange?) and by the commit that
-  // follows (is that exchange on screen?).
+  // update (did it find and write its reply?) and by the commit that
+  // follows (is that reply on screen?).
 
   it('reports shown=true for a settle drawn in the conversation on screen, and shown=false for one that is not (A -> B, A -> B -> A)', async () => {
     const shownFlags: boolean[] = []
@@ -487,32 +577,32 @@ describe('useChat', () => {
     // 1. A current settle: drawn, shown.
     act(() => { result.current.send('first') })
     await act(async () => { resolvers[0](GROUNDED) })
-    expect(result.current.exchanges.at(-1)?.status).toBe('done')
+    expect(result.current.messages.at(-1)?.status).toBe('done')
     expect(shownFlags).toEqual([true])
 
     // 2. A -> B, then the A turn settles: not shown.
     act(() => { result.current.send('second') })
     rerender({ convId: 'conv-2' })
-    await waitFor(() => expect(result.current.exchanges[0]?.prompt).toBe('Question conv-2'))
+    await waitFor(() => expect(result.current.messages[0]?.content).toBe('Question conv-2'))
     await act(async () => { resolvers[1](GROUNDED) })
     expect(shownFlags).toEqual([true, false])
 
     // 3. A -> B -> A, both recalls landed, then the A turn settles: the ids
-    // match again, but the exchange it was sent for is gone — not shown.
+    // match again, but the pending reply is gone — not shown.
     rerender({ convId: 'conv-1' })
-    await waitFor(() => expect(result.current.exchanges[0]?.prompt).toBe('Question conv-1'))
+    await waitFor(() => expect(result.current.messages[0]?.content).toBe('Question conv-1'))
     act(() => { result.current.send('third') })
     rerender({ convId: 'conv-2' })
-    await waitFor(() => expect(result.current.exchanges[0]?.prompt).toBe('Question conv-2'))
+    await waitFor(() => expect(result.current.messages[0]?.content).toBe('Question conv-2'))
     rerender({ convId: 'conv-1' })
-    await waitFor(() => expect(result.current.exchanges[0]?.prompt).toBe('Question conv-1'))
+    await waitFor(() => expect(result.current.messages[0]?.content).toBe('Question conv-1'))
     await act(async () => { resolvers[2](GROUNDED) })
-    expect(result.current.exchanges.some((e) => e.prompt === 'third')).toBe(false)
+    expect(result.current.messages.some((e) => e.content === 'third')).toBe(false)
     expect(shownFlags).toEqual([true, false, false])
   })
 
   it('reports shown=false for a settle that lands after A -> B while B is still recalling (applied to A, drawn nowhere)', async () => {
-    // The settle still finds its exchange (state has not left A yet — B's
+    // The settle still finds its reply (state has not left A yet — B's
     // recall is in flight), so it is APPLIED; but the hook already returns
     // B's empty, loading view, so it is not DRAWN. Applied alone is not shown.
     const settled: Array<[string | null, boolean]> = []
@@ -536,7 +626,7 @@ describe('useChat', () => {
     rerender({ convId: 'conv-2' })
     expect(result.current.loadingHistory).toBe(true)
     await act(async () => { resolvePost(GROUNDED) })
-    expect(result.current.exchanges).toEqual([])
+    expect(result.current.messages).toEqual([])
     expect(settled).toEqual([['conv-1', false]])
 
     // B's recall landing afterwards reports nothing further.
@@ -575,28 +665,40 @@ describe('useChat', () => {
     await waitFor(() => expect(settled).toEqual([['done', true]]))
   })
 
-  it('degrades to an empty thread with a notice when the history fetch fails', async () => {
-    const post: PostFn = async () => GROUNDED
-    const loadHistory: LoadHistoryFn = async () => ({
-      kind: 'error',
-      message: 'Message history unavailable',
-    })
-    const { result } = renderHook(() =>
-      useChat({ post, loadHistory, mode: 'sage', conversationId: 'conv-1' }),
-    )
+  it.each(['returns an error', 'rejects'])(
+    'degrades to an empty thread with a notice when the history fetch %s',
+    async (failure) => {
+      const { post, resolve } = deferredPost()
+      const message = 'Message history unavailable'
+      let failHistory!: () => void
+      const loadHistory: LoadHistoryFn = () => new Promise((finish, reject) => {
+        failHistory = () => failure === 'rejects'
+          ? reject(new Error(message))
+          : finish({ kind: 'error', message })
+      })
+      const { result } = renderHook(() =>
+        useChat({ post, loadHistory, mode: 'sage', conversationId: 'conv-1' }),
+      )
 
-    await waitFor(() => expect(result.current.historyError).toMatch(/unavailable/i))
-    expect(result.current.exchanges).toHaveLength(0)
+      expect(result.current.loadingHistory).toBe(true)
+      await act(async () => failHistory())
+      expect(result.current.loadingHistory).toBe(false)
+      expect(result.current.historyError).toBe(message)
+      expect(result.current.messages).toEqual([])
 
-    // Composer still works: a send goes through as usual.
-    act(() => {
-      result.current.send('Still works?')
-    })
-    await waitFor(() => expect(result.current.exchanges[0]?.status).toBe('done'))
-    expect(result.current.exchanges).toHaveLength(1)
-  })
+      act(() => { result.current.send('Still works?') })
+      expect(result.current.pending).toBe(true)
+      expect(result.current.messages[1]).toMatchObject({ role: 'assistant', status: 'pending' })
+      await act(async () => resolve(GROUNDED))
+      expect(result.current.pending).toBe(false)
+      expect(result.current.messages).toMatchObject([
+        { role: 'user', content: 'Still works?' },
+        { role: 'assistant', status: 'done', content: expect.stringMatching(/basilisk/i) },
+      ])
+    },
+  )
 
-  it('does not clobber a live exchange sent while history is loading', async () => {
+  it('does not clobber a live turn sent while history is loading', async () => {
     const post: PostFn = async () => GROUNDED
     let resolveHistory!: (r: MessagesResult) => void
     const loadHistory: LoadHistoryFn = () =>
@@ -610,7 +712,7 @@ describe('useChat', () => {
     act(() => {
       result.current.send('Live question')
     })
-    await waitFor(() => expect(result.current.exchanges).toHaveLength(1))
+    await waitFor(() => expect(result.current.messages).toHaveLength(2))
 
     act(() =>
       resolveHistory({
@@ -618,10 +720,10 @@ describe('useChat', () => {
         messages: [stored(1, 'user', 'Old question'), stored(2, 'assistant', 'Old answer')],
       }),
     )
-    // Seeded history lands BEFORE the live exchange; nothing is lost.
-    await waitFor(() => expect(result.current.exchanges).toHaveLength(2))
-    expect(result.current.exchanges[0].prompt).toBe('Old question')
-    expect(result.current.exchanges[1].prompt).toBe('Live question')
+    // Seeded history lands BEFORE the live turn; nothing is lost.
+    await waitFor(() => expect(result.current.messages).toHaveLength(4))
+    expect(result.current.messages[0].content).toBe('Old question')
+    expect(result.current.messages[2].content).toBe('Live question')
   })
 
   it('skips an orphan assistant row (user turn cut off by the load limit)', async () => {
@@ -637,8 +739,8 @@ describe('useChat', () => {
       useChat({ post, loadHistory, mode: 'sage', conversationId: 'conv-1' }),
     )
 
-    await waitFor(() => expect(result.current.exchanges).toHaveLength(1))
-    expect(result.current.exchanges[0].prompt).toBe('Question')
+    await waitFor(() => expect(result.current.messages).toHaveLength(2))
+    expect(result.current.messages.map((message) => message.content)).toEqual(['Question', 'Answer'])
   })
 
   it('calls post with the correct mode and conversationId', async () => {
