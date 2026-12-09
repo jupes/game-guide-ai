@@ -23,6 +23,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from _bash import bash_or_skip
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -152,6 +153,40 @@ def test_the_image_installs_from_the_lock_not_a_fresh_resolve(dockerfile: Path) 
             assert "--no-deps" in command, (
                 f"project install must be --no-deps (deps come from the lock): {command!r}"
             )
+
+
+@pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.e2e.yml"])
+def test_compose_passes_the_revision_to_the_service_build(filename: str) -> None:
+    service = yaml.safe_load(_read(REPO_ROOT / filename))["services"]["service"]
+    assert service["build"]["dockerfile"] == "Dockerfile.service"
+    assert service["build"]["args"]["SERVICE_VERSION"] == "${SERVICE_VERSION:-unknown}"
+    # A runtime override would mask a missing image tag in the E2E probe.
+    assert "SERVICE_VERSION" not in service["environment"]
+
+
+@pytest.mark.parametrize("override", [None, "release-candidate"])
+def test_up_exports_the_checkout_revision_unless_overridden(override: str | None) -> None:
+    # Source the launcher with a shell function that always shadows Docker.
+    # printenv verifies that the version reaches child processes.
+    probe = """
+        docker() {
+            if [[ "$2" == up ]]; then printenv SERVICE_VERSION; fi
+        }
+        source "$0"
+    """
+    expected = override or subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, text=True, timeout=10,
+    ).strip()
+    env = os.environ.copy()
+    if override is None:
+        env.pop("SERVICE_VERSION", None)
+    else:
+        env["SERVICE_VERSION"] = override
+    result = subprocess.run(
+        [_bash_or_skip(), "-c", probe, "scripts/up.sh"], cwd=REPO_ROOT, check=True,
+        capture_output=True, text=True, timeout=15, env=env,
+    )
+    assert expected in result.stdout.splitlines()
 
 
 # ── Checkpoint B: scripts/deploy.sh ───────────────────────────────────────────
