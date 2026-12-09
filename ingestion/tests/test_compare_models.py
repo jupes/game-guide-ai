@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from ingestion.compare_models import build_generator, compare, gate, known_models, scorecard
+from ingestion.compare_models import build_generator, build_services, compare, gate, known_models, scorecard
 from ingestion.eval_answers import AnswerCase
 
 
@@ -76,6 +76,35 @@ def test_known_models_includes_the_first_ab_pair():
     labels = known_models()
     assert "gpt-4o-mini" in labels
     assert "gemma4:12b" in labels
+
+
+def test_baseline_generator_and_eval_service_use_production_attempt_limits(monkeypatch):
+    import config
+    from service import rag
+    from service.model_catalog import DEFAULT_ALIAS
+    from service.provider_deadline import AttemptDeadlineTransport
+
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-fixture")
+    monkeypatch.setattr(rag, "RagRetriever", lambda *args, **kwargs: object())
+    baseline = build_services([DEFAULT_ALIAS])[DEFAULT_ALIAS]
+    for client in (build_generator(DEFAULT_ALIAS), baseline.factory.client_for(baseline.model)):
+        assert client.max_retries == 0
+        assert client.max_tokens == config.LLM_MAX_OUTPUT_TOKENS
+        assert isinstance(client.http_client._transport, AttemptDeadlineTransport)
+
+
+def test_experimental_services_keep_their_selected_generator(monkeypatch):
+    from ingestion import compare_models
+    from service import rag
+
+    clients = {label: object() for label in ("gemma4:12b", "llama3.2:latest", "gpt-4.1-nano")}
+    monkeypatch.setattr(rag, "RagRetriever", lambda *args, **kwargs: object())
+    monkeypatch.setattr(compare_models, "build_generator", clients.__getitem__)
+    services = build_services(clients)
+    for label, client in clients.items():
+        service = services[label]
+        assert service.model == label
+        assert service.factory.client_for(label) is client
 
 
 def test_build_generator_constructs_and_resolves_by_convention(monkeypatch):

@@ -3,8 +3,9 @@
 //   a. its own ids (the first cell of a table row) are defined once, and every citation of a family it defines resolves;
 //   b. each threat's "Verified by" and each obligation's "Proves" name each other;
 //   c. every rule is cited by some threat's controls, and every threat has a verifier and an owner;
-//   d. every threat whose residual is Medium or Low-Medium is named by a residual-risk row;
+//   d. every threat whose residual rating includes Medium or High is named by a residual-risk row;
 //   e. every obligation has an owning bead, and the ranges the record states match the rows it has.
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT } from './tracker.ts'
@@ -94,15 +95,38 @@ export function checkThreatModel(text: string): string[] {
     if (!/`[^`]+`/.test(r.Owners ?? '')) p(`${first(r)} has no owning bead`)
   }
 
-  // d. A Medium or Low-Medium residual is named by a residual-risk row, so the owner's acceptance covers it.
+  // d. Inspect the rating at the start of the cell, which can be bold or a range like Low–Medium.
   const named = new Set(rowsOf('RR').flatMap((r) => [...idsIn(r.Threats ?? '', 'TM')]))
-  for (const r of live) if (/Medium/.test(r.Residual ?? '') && !named.has(first(r))) p(`${first(r)}'s residual is ${r.Residual.split(/[ :(]/)[0]} and no RR row names it`)
+  for (const r of live) {
+    const rating = (r.Residual ?? '').replaceAll('**', '').split(/[ :(]/)[0]
+    if (/\b(?:Medium|High)\b/.test(rating) && !named.has(first(r))) {
+      p(`${first(r)}'s residual is ${rating} and no RR row names it`)
+    }
+  }
 
   // e. Obligations are owned, and the stated ranges match the rows.
   for (const r of lv) if (!/`[^`]+`/.test(r.Owners ?? '')) p(`${first(r)} has no owning bead`)
-  for (const family of ['LV', 'RR', 'LQ', 'CQ']) {
+  for (const family of ['LV', 'LQ', 'CQ']) {
     const n = rowsOf(family).length
     if (n && !text.includes(`${family}-1 to ${family}-${n}`)) p(`no statement names the range ${family}-1 to ${family}-${n}`)
+  }
+  const riskIds = rowsOf('RR').map(first).sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))
+  if (riskIds.length) {
+    const gap = riskIds.findIndex((id, i) => id !== `RR-${i + 1}`)
+    if (gap >= 0) p(`residual risk IDs must be consecutive: expected RR-${gap + 1}, found ${riskIds[gap]}`)
+    // Other checklist items and historical tables can cite subsets. Only the owner's acceptance covers all risks.
+    const expected = `RR-1 to ${riskIds.at(-1)}`
+    const acceptance = text.split(/^## +/m).find((s) => /^(?:\d+\. +)?Acceptance[ \t]*\r?\n/i.test(s)) ?? ''
+    const ownerRows = tables(acceptance).flat().filter((r) =>
+      'State' in r && /\bowner\b/i.test(r.Item ?? '') && /\bresidual risks?\b/i.test(r.Item))
+    if (!ownerRows.length) p('acceptance checklist has no owner row for residual risks')
+    for (const row of ownerRows) {
+      const ranges = row.Item.match(/\bRR-\d+ to RR-\d+\b/g) ?? []
+      if (!ranges.includes(expected)) p(`acceptance does not name the full range ${expected}`)
+      for (const range of ranges) {
+        if (range !== expected) p(`acceptance states ${range}, expected ${expected}`)
+      }
+    }
   }
   return [...problems]
 }
@@ -111,15 +135,50 @@ export function checkThreatModelFile(root: string): string[] {
   return checkThreatModel(readFileSync(join(root, THREAT_MODEL_ADR), 'utf8'))
 }
 
-// Run alone (CI does: it needs no tracker and no other document), after a self-test, so that a checker gone blind
-// fails instead of passing: the review's surviving mutant, a threat citing a verification row that does not exist.
-if (import.meta.main) {
-  const text = readFileSync(join(REPO_ROOT, THREAT_MODEL_ADR), 'utf8')
-  const mutant = text.replace(/^(\| TM-\d+ \|.*?)LV-\d+/m, '$1LV-999')
-  if (idsIn('LS-23 to LS-25; LV-4', 'LS').size !== 3 || mutant === text || !checkThreatModel(mutant).length) {
-    process.stdout.write('self-test failed: the checker no longer sees a threat citing an undefined LV row\n')
-    process.exit(1)
+function selfTest(): void {
+  const fixture = [
+    '| ID | Rule |', '| --- | --- |', '| LS-1 | Example rule |', '',
+    '| ID | Threat | Controls | Verified by | Owners | Residual |', '| --- | --- | --- | --- | --- | --- |',
+    '| TM-01 | First | LS-1 | LV-1 | `example` | Low–Medium |',
+    '| TM-02 | Second | — | T-1 | `example` | Low |', '',
+    '| ID | Proves | Owners |', '| --- | --- | --- |', '| LV-1 | TM-01 | `example` |', '',
+    '| ID | Threats |', '| --- | --- |', '| RR-1 | TM-01 |', '| RR-2 | — |', '| RR-3 | — |', '',
+    '## 13. Acceptance', '',
+    '| Item | State |', '| --- | --- |', "| The owner's written answer on each residual risk RR-1 to RR-3 | Pending |",
+    '| Independent review of RR-1 to RR-2 | Done |', '',
+    '## 14. Review log', '',
+    '| Item | State |', '| --- | --- |', "| The owner's written answer on each residual risk RR-1 to RR-2 | Prior |",
+    "| The owner's signed review of residual risks RR-1 to RR-3 | Done |", '', 'LV-1 to LV-1.',
+  ].join('\n')
+  assert.deepEqual([...idsIn('LS-23 to LS-25; LV-4', 'LS')], ['LS-23', 'LS-24', 'LS-25'])
+  assert.deepEqual(checkThreatModel(fixture), [], 'valid example register')
+  function mustReport(before: string, after: string, diagnostic: string): void {
+    const changed = fixture.replace(before, after)
+    assert.notEqual(changed, fixture, `self-test did not change ${before}`)
+    assert.ok(checkThreatModel(changed).includes(`${THREAT_MODEL_ADR}: ${diagnostic}`), `self-test missed: ${diagnostic}`)
   }
+  mustReport('LS-1 | LV-1', 'LS-1 | LV-999', 'cites LV-999, which it does not define')
+  mustReport('LV-1 | TM-01', 'LV-1 | TM-01, TM-02', 'LV-1 proves TM-02, whose Verified by omits it')
+  mustReport('Second | — | T-1', 'Second | — | LV-1', 'TM-02 is verified by LV-1, whose Proves omits it')
+  mustReport('First | LS-1', 'First | —', "LS-1 is cited by no threat's controls")
+  mustReport('— | T-1', '— | —', 'TM-02 has no verifier')
+  mustReport('T-1 | `example`', 'T-1 | —', 'TM-02 has no owning bead')
+  mustReport('RR-1 | TM-01', 'RR-1 | —', "TM-01's residual is Low–Medium and no RR row names it")
+  mustReport('| Low |', '| High |', "TM-02's residual is High and no RR row names it")
+  mustReport('LV-1 | TM-01 | `example`', 'LV-1 | TM-01 | —', 'LV-1 has no owning bead')
+  mustReport('LV-1 to LV-1.', '', 'no statement names the range LV-1 to LV-1')
+  mustReport('| RR-2 | — |\n', '', 'residual risk IDs must be consecutive: expected RR-2, found RR-3')
+  mustReport('each residual risk RR-1 to RR-3', 'each residual risk RR-1 to RR-2',
+    'acceptance does not name the full range RR-1 to RR-3')
+  mustReport("The owner's written answer on each residual risk RR-1 to RR-3", 'Independent review of RR-1 to RR-3',
+    'acceptance checklist has no owner row for residual risks')
+  mustReport('RR-1 to RR-3 | Pending', 'RR-1 to RR-3 and RR-1 to RR-2 | Pending',
+    'acceptance states RR-1 to RR-2, expected RR-1 to RR-3')
+}
+
+if (import.meta.main) {
+  selfTest()
+  const text = readFileSync(join(REPO_ROOT, THREAT_MODEL_ADR), 'utf8')
   const problems = checkThreatModel(text)
   for (const s of problems) process.stdout.write(` - ${s}\n`)
   process.stdout.write(problems.length ? `${problems.length} problem(s)\n` : `OK: ${THREAT_MODEL_ADR} has no problems\n`)

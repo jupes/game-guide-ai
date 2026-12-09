@@ -51,6 +51,7 @@ from . import (
     tool_invocations_api,
 )
 from .auth_store import AuthStore
+from .metrics import record_workbench_rollout
 from .platform_api import ChatMetricsMiddleware, get_metrics_sink
 from .route_errors import RouteErrors, require_json
 from .security_headers import SecurityHeadersMiddleware
@@ -70,6 +71,11 @@ service_runtime.bind_providers(lambda: _state)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with service_runtime.lifespan(app, _state):
+        record_workbench_rollout(
+            app.state.metrics_sink, tool_invocations_api.get_tool_settings(),
+            ai_edits=document_edits_api.get_edit_settings(), media=_media_enabled(),
+            table_streams=config.TABLE_STREAMS_ENABLED,
+        )
         yield
 
 # /docs, /redoc and /openapi.json exist only for a local run that asks for them

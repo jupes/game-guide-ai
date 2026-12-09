@@ -21,13 +21,15 @@ documents the same trap for a different field.
 Usage:
     python scripts/verify_deploy.py <service> <region> <project> <expected-image> [<expected-digest>]
     python scripts/verify_deploy.py --health <service-url>
+    python scripts/verify_deploy.py --document-policy <service-url>
 
-CI runs both commands. The first exports the verified service's URL in GitHub
-Actions. The second reads CLOUD_RUN_ID_TOKEN and waits for application readiness.
+CI exports the verified service URL, waits for application readiness, then checks
+the default microphone denial on the deployed documents using CLOUD_RUN_ID_TOKEN.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -39,6 +41,7 @@ from typing import Any
 #: Cloud Run splits traffic in whole percent, so this is exact, not a tolerance.
 ALL_TRAFFIC = 100
 HEALTH_WAIT_SECONDS = 90
+DOCUMENT_POLICY = "camera=(), microphone=(), geolocation=(), payment=()"
 
 
 def _service_url(value: Any) -> bool:
@@ -72,10 +75,46 @@ def _probe_health(url: str, token: str, timeout: float) -> tuple[bool, str]:
     return ready and migrations == "current", f"ready={ready}, migrations={migrations}"
 
 
-def verify_health(url: str) -> int:
+def _deploy_token(url: str) -> str | None:
     token = os.environ.get("CLOUD_RUN_ID_TOKEN", "")
     if not _service_url(url) or not token or any(ch.isspace() for ch in token):
         print("A canonical Cloud Run service URL and an identity token are required.", file=sys.stderr)
+        return None
+    return token
+
+
+def verify_document_policy(url: str) -> int:
+    token = _deploy_token(url)
+    if token is None:
+        return 1
+    for path, marker in (("/", b'id="root"'), ("/workspace", b'id="root"'), ("/table", b'id="player-table"')):
+        # Connect directly to the verified origin. HTTPConnection never follows
+        # redirects, and the bearer token stays out of process arguments and logs.
+        connection = http.client.HTTPSConnection(url.removeprefix("https://"), timeout=10)
+        try:
+            connection.request("GET", path, headers={"Authorization": f"Bearer {token}"})
+            response = connection.getresponse()
+            if response.status != 200:
+                error = f"HTTP {response.status}"
+            elif response.headers.get_content_type() != "text/html" or marker not in response.read(65536):
+                error = "expected app document missing"
+            elif response.headers.get_all("Permissions-Policy") != [DOCUMENT_POLICY]:
+                error = "expected a single default-deny Permissions-Policy"
+            else:
+                continue
+        except (OSError, http.client.HTTPException):
+            error = "document request failed"
+        finally:
+            connection.close()
+        print(f"Document policy verification failed on {path} ({error}).", file=sys.stderr)
+        return 1
+    print("OK — /, /workspace and /table serve HTML with the default microphone denial")
+    return 0
+
+
+def verify_health(url: str) -> int:
+    token = _deploy_token(url)
+    if token is None:
         return 1
     deadline = time.monotonic() + HEALTH_WAIT_SECONDS
     detail = "no response"
@@ -226,6 +265,8 @@ def _gcloud_json(*args: str) -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "--document-policy":
+        return verify_document_policy(argv[2])
     if len(argv) == 3 and argv[1] == "--health":
         return verify_health(argv[2])
     if len(argv) not in (5, 6):

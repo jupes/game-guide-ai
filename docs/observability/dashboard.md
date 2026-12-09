@@ -52,6 +52,7 @@ grouping dimension matters** (discovered live):
 | AI document edit outcomes | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.document_edit_outcome`. Compare `conflict`, `no_change` and `changed` when checking edit outcomes. |
 | GM tool attempt outcomes | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.tool_attempt_outcome`. Inspect the bounded `tool_id` metadata when investigating `schema_refused`. |
 | GM tool execution latency | scores-numeric | `value` / avg or p95 | time | filter to `service.workbench.tool_attempt_duration_ms`. Compare with provider attempt latency to distinguish slow execution from repeated calls. |
+| Workbench switches at startup | scores-boolean | `count` / count | time | Filter to `service.workbench.rollout_flag` or `service.workbench.tool_allowlisted`. Inspect each observation's boolean and its `rollout_flag` or `tool_id` metadata. |
 | Table lifecycle and reveals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.table_transition` for counts by committed action. Traffic and reconnect health use separate measures. |
 | Stream opens and reconnect signals | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.stream_action` by audience and action. Reconnect signals include planned connection rollover. |
 | Shared listener health | scores-categorical | `count` / count | `stringValue` + time | filter to `service.workbench.stream_listener_state` for listener availability and recovery while streams are open. |
@@ -99,6 +100,16 @@ better, **or** quality is clearly higher at acceptable cost/latency. This mirror
 it in CI.
 
 ## Workbench incident triage
+
+For a rollout, inspect the startup observations in the deployment's UTC time
+window. Each service process emits one boolean per switch and per registered
+tool ID, including disabled values. Restarts and scaling repeat the snapshot.
+The count for one switch measures observed process starts. User exposure
+depends on traffic routing and access policy.
+A tool on the allowlist still needs its required capability and an executor.
+The `media` switch controls media routes, while `audio_cues` and
+`image_generation` reflect the tool capability configuration. Missing
+observations can mean no process started in the window or collection was unavailable.
 
 Start with the affected surface and a UTC time window. Record whether a signed player, a shared
 screen, or the GM saw the problem. Use a disposable signed table for reproduction. Keep cookies,
