@@ -1,0 +1,66 @@
+name: Realm Tavern public readiness
+on:
+  push:
+    branches: ["ops/realmtavern-remote-readiness-20261210"]
+    paths: [".github/workflows/realmtavern-public-readiness.yml"]
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - name: Verify public DNS, trusted HTTPS and the IAP sign-in gate
+        shell: python
+        run: |
+          import http.client
+          import os
+          import socket
+          import ssl
+          import time
+          from urllib.parse import urlsplit
+
+          host = "realmtavern.com"
+          expected_ip = "34.8.39.99"
+          deadline = time.monotonic() + 90 * 60
+
+          def request(path, headers=None):
+              connection = http.client.HTTPSConnection(host, timeout=10)
+              try:
+                  connection.request("GET", path, headers=headers or {})
+                  response = connection.getresponse()
+                  return response.status, response.headers
+              finally:
+                  connection.close()
+
+          while time.monotonic() < deadline:
+              try:
+                  addresses = {record[4][0] for record in socket.getaddrinfo(
+                      host, 443, type=socket.SOCK_STREAM)}
+                  if addresses != {expected_ip}:
+                      raise ValueError("Waiting for the public DNS address")
+                  status, headers = request("/health/ready", {"X-Requested-With": "XMLHttpRequest"})
+                  marker = "X-Goog-IAP-Generated-Response" in headers
+                  print(f"DNS and trusted TLS passed. Anonymous readiness HTTP {status}, IAP marker {marker}.", flush=True)
+                  root_status, root_headers = request("/")
+                  sign_in = urlsplit(root_headers.get("Location", ""))
+                  google_login = sign_in.scheme == "https" and sign_in.hostname in {
+                      "accounts.google.com", "iap.googleapis.com"}
+                  print(f"Root HTTP {root_status}, Google sign-in redirect {google_login}.", flush=True)
+                  internal_ok = True
+                  for path in ("/internal?probe=ci", "/internal/ci-probe?probe=ci"):
+                      code, result_headers = request(path)
+                      canonical = result_headers.get_all("Location") in (
+                          ["https://realmtavern.com/"], ["https://realmtavern.com:443/"])
+                      internal_ok = internal_ok and code == 303 and canonical
+                  print(f"Both internal paths redirect to the canonical root with queries stripped: {internal_ok}.", flush=True)
+                  if status == 401 and marker and root_status in (302, 303, 307) and google_login and internal_ok:
+                      with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                          summary.write("Public DNS resolves to 34.8.39.99. Trusted HTTPS, anonymous IAP denial, the Google sign-in redirect and both internal route redirects passed. Owner sign-in requires the owner's browser.\n")
+                      break
+              except (OSError, http.client.HTTPException, ValueError) as error:
+                  print(f"Public readiness pending ({type(error).__name__}).", flush=True)
+              time.sleep(60)
+          else:
+              raise SystemExit("Public readiness checks did not all pass within 90 minutes. Review the latest observations.")
