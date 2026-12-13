@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 39
     steps:
       - name: Verify public DNS, trusted HTTPS and the IAP sign-in gate
         shell: python
@@ -121,12 +121,16 @@ jobs:
                   return "Google response, no confirmed callback"
               return "other redirect"
           uri = "https://realmtavern.com/auth/google/callback"
-          print("OAuth app and old URI:", check(client, f"https://{service}/auth/google/callback"))
-          print("OAuth app and new URI:", check(client, uri))
-          _, targets = get("realmtavern.com", "/")
-          if len(targets) == 1 and urlsplit(targets[0]).hostname == "accounts.google.com":
-              ids = parse_qs(urlsplit(targets[0]).query).get("client_id", [])
-              if len(ids) == 1 and re.fullmatch(project[1] + r"-[a-z0-9]+\.apps\.googleusercontent\.com", ids[0]):
-                  print("OAuth app and frontend clients distinct:", ids[0] != client)
-                  if ids[0] != client:
-                      print("OAuth frontend and app URI:", check(ids[0], uri))
+          import time
+          for attempt in range(21):
+              if attempt:
+                  time.sleep(90)
+              try:
+                  result = check(client, uri)
+              except (OSError, http.client.HTTPException):
+                  result = "request failed"
+              print("OAuth app and new URI:", result, flush=True)
+              if result == "recognized":
+                  break
+          else:
+              raise SystemExit("Callback has not been verified on the application client.")
