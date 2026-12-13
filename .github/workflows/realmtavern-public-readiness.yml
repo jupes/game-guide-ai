@@ -68,3 +68,43 @@ jobs:
               time.sleep(12)
           else:
               raise SystemExit("Public readiness checks did not all pass within 90 seconds. Review the latest observations.")
+      - name: Check the app callback from a signed-out client
+        env:
+          PUBLIC_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        shell: python
+        run: |
+          import http.client
+          import os
+          import re
+          from urllib.parse import parse_qs, urlencode, urlsplit
+
+          client = os.environ["PUBLIC_CLIENT_ID"]
+          project = re.fullmatch(r"([0-9]+)-[a-z0-9]+\.apps\.googleusercontent\.com", client)
+          if not project:
+              raise SystemExit("No app client configured.")
+          service = f"game-guide-ai-{project[1]}.us-central1.run.app"
+          def get(host, path):
+              conn = http.client.HTTPSConnection(host, timeout=10)
+              try:
+                  conn.request("GET", path)
+                  response = conn.getresponse()
+                  return response.status, response.headers.get_all("Location", [])
+              finally:
+                  conn.close()
+
+          for probe in ("/health/ready", "/"):
+              status, _ = get(service, probe)
+              print(f"Direct {probe} HTTP {status}.")
+          for label, host in (("apex", "realmtavern.com"), ("prior", service)):
+              uri = f"https://{host}/auth/google/callback"
+              query = urlencode({"client_id": client, "redirect_uri": uri, "response_type": "code",
+                                 "scope": "openid email", "prompt": "none"})
+              status, locations = get("accounts.google.com", f"/o/oauth2/v2/auth?{query}")
+              recognized = False
+              if status in (302, 303) and len(locations) == 1:
+                  target = urlsplit(locations[0])
+                  args = parse_qs(target.query)
+                  recognized = (target._replace(query="", fragment="").geturl() == uri
+                                and "code" not in args and args.get("error") in
+                                (["interaction_required"], ["login_required"], ["account_selection_required"]))
+              print(f"OAuth {label} HTTP {status}. Signed-out callback recognized: {recognized}.")
