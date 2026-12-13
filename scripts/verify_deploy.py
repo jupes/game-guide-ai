@@ -376,9 +376,18 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
+    route = os.environ.get("DEPLOY_PROBE_ROUTE")
+    if route == "apex":
+        # IAP checks the load balancer. A successful request there says nothing
+        # about direct service access. During reconciliation the requested and
+        # active ingress can differ, even when the revision is already serving.
+        for key in ("run.googleapis.com/ingress", "run.googleapis.com/ingress-status"):
+            if _dig(service, "metadata", "annotations", key) != "internal-and-cloud-load-balancing":
+                print(f"Apex cutover unverified. Check {key} on the Cloud Run service.", file=sys.stderr)
+                return 1
+
     output = os.getenv("GITHUB_OUTPUT")
     if output:
-        route = os.environ.get("DEPLOY_PROBE_ROUTE")
         fields = {}
         if route != "apex":
             url = _dig(service, "status", "url")

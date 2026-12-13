@@ -234,7 +234,12 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
    variable `DEPLOY_APEX_PROXY_HOPS` to the verified count for the route
    (`1` or `2`). The next deploy sets **internal and Cloud Load Balancing**
    ingress and the app's trusted proxy count together. An unset count keeps
-   the normal one-hop setting and leaves ingress alone. Verify the rate
+   the normal one-hop setting and leaves ingress alone. In `apex` mode CI
+   requires both the requested and active Cloud Run ingress to be
+   `internal-and-cloud-load-balancing`. If either is missing or different,
+   inspect the [service annotations](https://docs.cloud.google.com/run/docs/reference/rest/v1/namespaces.services)
+   and confirm that Google applied the restriction. Keep the external tests
+   of both direct addresses below. Verify the rate
    limiter from two independent client addresses. Test the exact OAuth
    callback `https://realmtavern.com/auth/google/callback` if enabled. Complete
    the [launch rehearsal](forge/plans/mobile-web-launch.md#rehearse-cutover-and-rollback)
