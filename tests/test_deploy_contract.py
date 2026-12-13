@@ -405,7 +405,7 @@ def test_domain_deploy_refuses_cross_host_google_callback(route, host):
 
 
 @pytest.mark.parametrize("route", ["run", "dual", "apex"])
-def test_domain_callback_works_during_rehearsal_and_after_cutover(route):
+def test_deploy_accepts_the_domain_callback_on_each_probe_route(route):
     uri = "https://realmtavern.com/auth/google/callback"
     result = _dry_run(DEPLOY_PROBE_ROUTE=route, GOOGLE_OAUTH_CLIENT_ID=GOOGLE_ID,
                       GOOGLE_OAUTH_REDIRECT_URI=uri)

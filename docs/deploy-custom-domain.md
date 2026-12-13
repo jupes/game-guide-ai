@@ -201,8 +201,10 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
      client's redirect URI and both secrets unchanged. The app's sign-in
      cookie belongs to the host where the flow starts. A callback on another
      host loses the cookie. Domain releases (`dual` and `apex`) refuse that
-     mismatch when app sign-in is enabled. After release, start a fresh
-     sign-in at the apex with an account already linked in the app.
+     mismatch when app sign-in is enabled. CI may still probe `run.app`
+     during rehearsal. Once the new callback is deployed, always start
+     browser sign-in at the apex, including during rehearsal. Test with an
+     account already linked in the app.
    - Have the owner approve an OAuth client for IAP programmatic access.
      Allowlist its client ID in this backend's IAP **Programmatic access**
      settings, preserving the existing settings. The default Google-managed
