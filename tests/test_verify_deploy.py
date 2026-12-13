@@ -250,12 +250,37 @@ def test_only_direct_probes_require_the_revision_to_export_a_service_url(monkeyp
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("DEPLOY_PROBE_ROUTE", route)
-    monkeypatch.setattr(V, "_gcloud_json", lambda *args: service() if "services" in args else revision())
+    description = service()
+    description["metadata"]["annotations"] = {
+        "run.googleapis.com/ingress": "internal-and-cloud-load-balancing",
+        "run.googleapis.com/ingress-status": "internal-and-cloud-load-balancing",
+    }
+    monkeypatch.setattr(V, "_gcloud_json", lambda *args: description if "services" in args else revision())
     assert V.main(["verify", "svc", "region", "project", IMAGE]) == expected
     if route == "apex":
         assert output.read_text().splitlines() == [f"expected_revision={REVISION}"]
     else:
         assert not output.exists()
+
+
+@pytest.mark.parametrize("requested,active", [
+    (None, None), ("all", "all"), ("internal", "internal"),
+    ("internal-and-cloud-load-balancing", None), ("internal-and-cloud-load-balancing", "all"),
+    ("all", "internal-and-cloud-load-balancing"),
+])
+def test_apex_requires_confirmed_ingress_before_exporting_a_revision(monkeypatch, tmp_path, requested, active):
+    description = service()
+    description["metadata"]["annotations"] = {
+        key: value for key, value in (
+            ("run.googleapis.com/ingress", requested), ("run.googleapis.com/ingress-status", active),
+        ) if value is not None
+    }
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("DEPLOY_PROBE_ROUTE", "apex")
+    monkeypatch.setattr(V, "_gcloud_json", lambda *args: description if "services" in args else revision())
+    assert V.main(["verify", "svc", "region", "project", IMAGE]) == 1
+    assert not output.exists()
 
 
 @pytest.mark.parametrize(("code", "body", "healthy"), [

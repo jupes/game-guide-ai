@@ -1028,12 +1028,14 @@ drawn, so merging the code changes nothing a tester can see. Google sign-in is f
 Set the shell up as in §10 (`$PROJECT`, `$REGION`, `$PROXY`, `$SVC_URL`). Placeholders
 below are in angle brackets; no real value belongs in a command you save or paste.
 
-**1. Prerequisite: the service must be reachable by a browser (§9, open ingress).**
-While the service is IAM-locked, Google's redirect back lands on Google's own 403 and
-the flow cannot finish. The flow cookie lives on the origin the tester browses, so the
-redirect URI in steps 3 and 5 must be **exactly that origin**. Cloud Run gives a
-service more than one URL; a tester who browses one and a redirect URI that names the
-other will always end at `expired` (the server log's `reason=no_cookie` says so).
+**1. Use the same host throughout sign-in.** The browser must be able to reach the
+callback on the host where sign-in began. The flow cookie is host-only. A callback
+to another Cloud Run alias or from the domain to `run.app` can result in `expired`
+with `reason=no_cookie` in the app log. For the [private domain
+pilot](deploy-custom-domain.md#frontend-configuration-and-final-cutover), use
+`https://realmtavern.com/auth/google/callback` in steps 3 and 5. The IAP service
+agent can invoke private Cloud Run on behalf of admitted users. Keep this web
+client separate from the IAP client. Public Cloud Run access is unnecessary.
 
 **2. Consent screen** (Google Cloud Console, Google Auth Platform):
 

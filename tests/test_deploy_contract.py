@@ -393,6 +393,28 @@ def test_apex_proxy_count_is_only_deployed_with_restricted_ingress(hops):
     assert "AUTH_TRUSTED_PROXY_HOPS=1" in _flag(default.stdout, "--set-env-vars")
 
 
+@pytest.mark.parametrize("route", ["dual", "apex"])
+@pytest.mark.parametrize("host", ["example.run.app", "www.realmtavern.com", "realmtavern.com.example.org"])
+def test_domain_deploy_refuses_cross_host_google_callback(route, host):
+    uri = f"https://{host}/auth/google/callback"
+    result = _dry_run(DEPLOY_PROBE_ROUTE=route, GOOGLE_OAUTH_CLIENT_ID=GOOGLE_ID,
+                      GOOGLE_OAUTH_REDIRECT_URI=uri)
+    assert result.returncode == 2 and "GOOGLE_OAUTH_REDIRECT_URI" in result.stderr
+    assert uri not in result.stderr + result.stdout
+    assert "gcloud run deploy" not in result.stdout
+
+
+@pytest.mark.parametrize("route", ["run", "dual", "apex"])
+def test_deploy_accepts_the_domain_callback_on_each_probe_route(route):
+    uri = "https://realmtavern.com/auth/google/callback"
+    result = _dry_run(DEPLOY_PROBE_ROUTE=route, GOOGLE_OAUTH_CLIENT_ID=GOOGLE_ID,
+                      GOOGLE_OAUTH_REDIRECT_URI=uri)
+    assert result.returncode == 0, result.stderr
+    assert f"GOOGLE_OAUTH_REDIRECT_URI={uri}" in _flag(result.stdout, "--set-env-vars")
+    off = _dry_run(DEPLOY_PROBE_ROUTE=route)
+    assert off.returncode == 0 and "google=off" in off.stdout
+
+
 def test_google_on_carries_the_secret_by_reference_and_the_id_and_uri_as_env() -> None:
     """The secret is a --set-secrets reference, never a value and never an env var;
     both flags REPLACE the service's whole set on every deploy, so they live HERE."""
