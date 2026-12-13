@@ -75,6 +75,15 @@ if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ] || [ -n "$GOOGLE_OAUTH_REDIRECT_URI" ]; then
     echo "GOOGLE_OAUTH_REDIRECT_URI is missing or is not https://<host>/auth/google/callback" >&2
     exit 2
   fi
+  # The sign-in cookie is host-only. A callback on a run.app alias loses it.
+  case "${DEPLOY_PROBE_ROUTE:-run}" in
+    dual|apex)
+      if [[ "$GOOGLE_OAUTH_REDIRECT_URI" != "https://realmtavern.com/auth/google/callback" ]]; then
+        echo "GOOGLE_OAUTH_REDIRECT_URI must be https://realmtavern.com/auth/google/callback for a Realm Tavern release." >&2
+        exit 2
+      fi
+      ;;
+  esac
   if [[ ! "$GOOGLE_OAUTH_CLIENT_SECRET_SECRET" =~ ^[A-Za-z][A-Za-z0-9_-]{0,254}$ ]] \
      || [[ "$GOOGLE_OAUTH_CLIENT_SECRET_SECRET" == GOCSPX-* ]]; then
     echo "GOOGLE_OAUTH_CLIENT_SECRET_SECRET must be a Secret Manager secret NAME, never a client secret" >&2

@@ -193,6 +193,16 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
    uses the verified Cloud Run service URL and its own audience-bound token.
    Every mode first verifies the serving revision, traffic and image.
 
+   - If the app offers **Sign in with Google**, find the web client named by
+     `GOOGLE_OAUTH_CLIENT_ID` in Google Auth Platform. Add
+     `https://realmtavern.com/auth/google/callback` to its authorized redirect
+     URIs, keeping the previous URI for rollback. Set the GitHub Actions
+     variable `GOOGLE_OAUTH_REDIRECT_URI` to that exact URL. Keep the IAP
+     client's redirect URI and both secrets unchanged. The app's sign-in
+     cookie belongs to the host where the flow starts. A callback on another
+     host loses the cookie. Domain releases (`dual` and `apex`) refuse that
+     mismatch when app sign-in is enabled. After release, start a fresh
+     sign-in at the apex with an account already linked in the app.
    - Have the owner approve an OAuth client for IAP programmatic access.
      Allowlist its client ID in this backend's IAP **Programmatic access**
      settings, preserving the existing settings. The default Google-managed
