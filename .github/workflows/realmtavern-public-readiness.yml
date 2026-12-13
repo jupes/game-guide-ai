@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 16
     steps:
       - name: Verify public DNS, trusted HTTPS and the IAP sign-in gate
         shell: python
@@ -92,19 +92,23 @@ jobs:
               finally:
                   conn.close()
 
-          for probe in ("/health/ready", "/"):
-              status, _ = get(service, probe)
-              print(f"Direct {probe} HTTP {status}.")
-          for label, host in (("apex", "realmtavern.com"), ("prior", service)):
-              uri = f"https://{host}/auth/google/callback"
-              query = urlencode({"client_id": client, "redirect_uri": uri, "response_type": "code",
-                                 "scope": "openid email", "prompt": "none"})
+          import time
+          uri = "https://realmtavern.com/auth/google/callback"
+          query = urlencode({"client_id": client, "redirect_uri": uri, "response_type": "code",
+                             "scope": "openid email", "prompt": "none"})
+          for i in range(7):
+              if i:
+                  time.sleep(110)
               status, locations = get("accounts.google.com", f"/o/oauth2/v2/auth?{query}")
-              recognized = False
+              accepted = False
               if status in (302, 303) and len(locations) == 1:
                   target = urlsplit(locations[0])
                   args = parse_qs(target.query)
-                  recognized = (target._replace(query="", fragment="").geturl() == uri
-                                and "code" not in args and args.get("error") in
-                                (["interaction_required"], ["login_required"], ["account_selection_required"]))
-              print(f"OAuth {label} HTTP {status}. Signed-out callback recognized: {recognized}.")
+                  accepted = (target._replace(query="", fragment="").geturl() == uri
+                              and "code" not in args and args.get("error") in
+                              (["interaction_required"], ["login_required"], ["account_selection_required"]))
+              print(f"OAuth apex callback recognized by Google: {accepted}.", flush=True)
+              if accepted:
+                  break
+          else:
+              raise SystemExit("Google has not confirmed the domain callback. Keep the release setting unchanged.")
