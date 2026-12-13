@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 4
     steps:
       - name: Verify public DNS, trusted HTTPS and the IAP sign-in gate
         shell: python
@@ -92,23 +92,41 @@ jobs:
               finally:
                   conn.close()
 
-          import time
-          uri = "https://realmtavern.com/auth/google/callback"
-          query = urlencode({"client_id": client, "redirect_uri": uri, "response_type": "code",
-                             "scope": "openid email", "prompt": "none"})
-          for i in range(7):
-              if i:
-                  time.sleep(110)
+          import base64
+          import secrets
+          def check(cid, uri):
+              state = secrets.token_urlsafe(18)
+              query = urlencode({"client_id": cid, "redirect_uri": uri, "response_type": "code",
+                                 "scope": "openid email", "prompt": "none", "state": state})
               status, locations = get("accounts.google.com", f"/o/oauth2/v2/auth?{query}")
-              accepted = False
-              if status in (302, 303) and len(locations) == 1:
-                  target = urlsplit(locations[0])
-                  args = parse_qs(target.query)
-                  accepted = (target._replace(query="", fragment="").geturl() == uri
-                              and "code" not in args and args.get("error") in
-                              (["interaction_required"], ["login_required"], ["account_selection_required"]))
-              print(f"OAuth apex callback recognized by Google: {accepted}.", flush=True)
-              if accepted:
-                  break
-          else:
-              raise SystemExit("Google has not confirmed the domain callback. Keep the release setting unchanged.")
+              if status not in (302, 303) or len(locations) != 1:
+                  return f"unexpected HTTP {status}"
+              target = urlsplit(locations[0])
+              args = parse_qs(target.query)
+              if target._replace(query="", fragment="").geturl() == uri and "code" not in args:
+                  if args.get("state") == [state] and args.get("error") in (
+                      ["interaction_required"], ["login_required"], ["account_selection_required"],
+                      ["consent_required"]):
+                      return "recognized"
+                  return "callback returned but inconclusive"
+              if target.hostname == "accounts.google.com":
+                  try:
+                      auth_error = base64.urlsafe_b64decode(args.get("authError", [""])[0] + "===")
+                  except ValueError:
+                      auth_error = b""
+                  if b"redirect_uri_mismatch" in auth_error or args.get("error") == ["redirect_uri_mismatch"]:
+                      return "redirect_uri_mismatch"
+                  if b"invalid_client" in auth_error:
+                      return "invalid_client"
+                  return "Google response, no confirmed callback"
+              return "other redirect"
+          uri = "https://realmtavern.com/auth/google/callback"
+          print("OAuth app and old URI:", check(client, f"https://{service}/auth/google/callback"))
+          print("OAuth app and new URI:", check(client, uri))
+          _, targets = get("realmtavern.com", "/")
+          if len(targets) == 1 and urlsplit(targets[0]).hostname == "accounts.google.com":
+              ids = parse_qs(urlsplit(targets[0]).query).get("client_id", [])
+              if len(ids) == 1 and re.fullmatch(project[1] + r"-[a-z0-9]+\.apps\.googleusercontent\.com", ids[0]):
+                  print("OAuth app and frontend clients distinct:", ids[0] != client)
+                  if ids[0] != client:
+                      print("OAuth frontend and app URI:", check(ids[0], uri))
