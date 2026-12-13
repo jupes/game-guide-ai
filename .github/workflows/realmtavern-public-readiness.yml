@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 95
+    timeout-minutes: 3
     steps:
       - name: Verify public DNS, trusted HTTPS and the IAP sign-in gate
         shell: python
@@ -23,7 +23,7 @@ jobs:
 
           host = "realmtavern.com"
           expected_ip = "34.8.39.99"
-          deadline = time.monotonic() + 90 * 60
+          deadline = time.monotonic() + 90
 
           def request(path, headers=None):
               connection = http.client.HTTPSConnection(host, timeout=10)
@@ -53,6 +53,10 @@ jobs:
                       code, result_headers = request(path)
                       canonical = result_headers.get_all("Location") in (
                           ["https://realmtavern.com/"], ["https://realmtavern.com:443/"])
+                      style = "unexpected"
+                      if canonical:
+                          style = "explicit HTTPS port" if ":443/" in result_headers["Location"] else "implicit HTTPS port"
+                      print(f"Internal redirect HTTP {code}, {style}.", flush=True)
                       internal_ok = internal_ok and code == 303 and canonical
                   print(f"Both internal paths redirect to the canonical root with queries stripped: {internal_ok}.", flush=True)
                   if status == 401 and marker and root_status in (302, 303, 307) and google_login and internal_ok:
@@ -61,6 +65,6 @@ jobs:
                       break
               except (OSError, http.client.HTTPException, ValueError) as error:
                   print(f"Public readiness pending ({type(error).__name__}).", flush=True)
-              time.sleep(60)
+              time.sleep(12)
           else:
-              raise SystemExit("Public readiness checks did not all pass within 90 minutes. Review the latest observations.")
+              raise SystemExit("Public readiness checks did not all pass within 90 seconds. Review the latest observations.")
