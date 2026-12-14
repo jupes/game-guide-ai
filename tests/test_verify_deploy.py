@@ -321,6 +321,49 @@ def test_healthy_apex_must_serve_the_verified_revision(monkeypatch, revision_fie
     assert V._probe_health(V.IAP_ORIGIN, "fixture-token", 10, REVISION)[0] is healthy
 
 
+@pytest.mark.parametrize(("route", "report", "passed"), [
+    ("apex", {"hops": 1, "selected": True}, True),
+    ("apex", {"hops": 2, "selected": True}, True),
+    ("apex", {"hops": 2, "selected": False}, False),
+    ("apex", {"hops": True, "selected": True}, False),
+    ("apex", {"hops": 3, "selected": True}, False),
+    ("apex", {"hops": 1, "selected": "secret"}, False),
+    ("apex", None, False), ("dual", None, True),
+    ("dual", {"hops": 2, "selected": False}, True),
+])
+def test_domain_proxy_measurement_is_required_at_cutover(monkeypatch, capsys, route, report, passed):
+    def curl(args, *, input, **kwargs):
+        assert input == b"Authorization: Bearer secret\nX-Forwarded-For: 192.0.2.81, 198.51.100.82\n"
+        data = {"ready": True, "migrations": "current", "revision": REVISION, "proxy_probe": report}
+        return subprocess.CompletedProcess(args, 0, json.dumps(data).encode() + b"\n200")
+    monkeypatch.setenv("DEPLOY_PROBE_ROUTE", route)
+    monkeypatch.setattr(V.subprocess, "run", curl)
+    assert V._probe_health(V.IAP_ORIGIN, "secret", 10, REVISION)[0] is passed
+    assert "secret" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("status", "marker", "expected"), [
+    (403, True, 0), (403, False, 1), (200, True, 1), (302, True, 1), (401, True, 1),
+])
+def test_machine_access_requires_an_iap_denial(monkeypatch, capsys, status, marker, expected):
+    class Frontend:
+        def __init__(self, host, timeout):
+            assert host == "realmtavern.com"
+        def request(self, method, path, headers):
+            assert method == "GET" and path == "/auth/google/available"
+            assert headers["Authorization"] == "Bearer secret"
+        def getresponse(self):
+            self.status = status
+            self.headers = {"X-Goog-IAP-Generated-Response": "true"} if marker else {}
+            return self
+        def close(self):
+            pass
+    monkeypatch.setattr(V.http.client, "HTTPSConnection", Frontend)
+    assert V.verify_release_scope("secret") == expected
+    stdout, stderr = capsys.readouterr()
+    assert "secret" not in stdout + stderr
+
+
 @pytest.mark.parametrize(("replies", "expected", "elapsed"), [
     ([(False, "ready=False"), (True, "ready=True")], 0, 5),
     ([(False, "migrations=unavailable"), (False, "migrations=failed")], 1, 8),
@@ -472,9 +515,10 @@ def test_iap_checks_url_map_and_anonymous_access_before_bearer_probes(monkeypatc
     monkeypatch.setattr(V.http.client, "HTTPSConnection", Frontend)
     monkeypatch.setattr(V, "verify_health", lambda origin: calls.append(("health", origin)) or 0)
     monkeypatch.setattr(V, "verify_document_policy", lambda origin: calls.append(("docs", origin)) or 0)
+    monkeypatch.setattr(V, "verify_release_scope", lambda token: calls.append("denial") or 0)
     assert V.main(["verify", "--iap"]) == int(index is not None)
     if index is None:
-        assert calls == [*paths, ("health", "https://realmtavern.com"), ("docs", "https://realmtavern.com")]
+        assert calls == [*paths, ("health", "https://realmtavern.com"), ("docs", "https://realmtavern.com"), "denial"]
     else:
         assert calls == paths[:index + 1]
 

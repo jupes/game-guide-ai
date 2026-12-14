@@ -155,6 +155,35 @@ def test_deploy_readiness_identifies_the_cloud_run_revision(monkeypatch):
     assert "revision" not in client.get("/healthz").json()
 
 
+def test_readiness_proxy_probe_counts_only_the_suffix_and_never_returns_an_ip(monkeypatch):
+    import config
+
+    monkeypatch.setenv("K_REVISION", "svc-00042-abc")
+    monkeypatch.setattr(config, "AUTH_TRUSTED_PROXY_HOPS", 1)
+    client = TestClient(app)
+    marker = "192.0.2.81, 198.51.100.82"
+    single = marker + ", 1.1.1.1"
+    double = single + ", 8.8.4.4"
+
+    def observe(chain):
+        response = client.get("/health/ready", headers={"X-Forwarded-For": chain})
+        assert response.headers["cache-control"] == "no-store"
+        assert "1.1.1.1" not in response.text and "8.8.4.4" not in response.text
+        return response.json().get("proxy_probe")
+
+    assert observe(single) == {"hops": 1, "selected": True}
+    assert observe(double) == {"hops": 2, "selected": False}
+    monkeypatch.setattr(config, "AUTH_TRUSTED_PROXY_HOPS", 2)
+    assert observe(double) == {"hops": 2, "selected": True}
+    for chain in ("1.1.1.1, 8.8.4.4", marker, marker + ", bad", single + ", 1.1.1.1",
+                  single + ", 10.1.1.1", double + ", 8.8.8.8", double + " " * 256):
+        assert observe(chain) is None
+    duplicate = client.get("/health/ready", headers=[("X-Forwarded-For", double), ("X-Forwarded-For", single)])
+    assert "proxy_probe" not in duplicate.json()
+    monkeypatch.delenv("K_REVISION")
+    assert observe(double) is None
+
+
 def test_healthz_includes_gm_only_activity_and_listener_outage(monkeypatch):
     from unittest.mock import Mock
 

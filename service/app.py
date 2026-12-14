@@ -43,6 +43,7 @@ from . import (
     groups_api,
     job_driver,
     platform_api,
+    ratelimit,
     reveals_api,
     seats_api,
     service_runtime,
@@ -150,11 +151,13 @@ def healthz() -> dict[str, object]:
 
 
 @app.get("/health/ready")
-def readiness(response: Response) -> dict[str, object]:
+def readiness(response: Response, request: Request) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store"
     payload = platform_api.readiness_payload(_state)
     if revision := os.environ.get("K_REVISION"):
         payload["revision"] = revision
+        if report := ratelimit.release_proxy_observation(request):
+            payload["proxy_probe"] = report
     return payload
 
 

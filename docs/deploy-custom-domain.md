@@ -210,8 +210,20 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
      settings, preserving the existing settings. The default Google-managed
      client alone cannot support this ID-token flow. Grant the service account
      named by `GCP_DEPLOY_SA` the **IAP-secured Web App User**
-     (`roles/iap.httpsResourceAccessor`) role on this backend. Preserve the IAP
-     service agent's existing Cloud Run Invoker binding. [Google’s IAP service-account authentication](https://docs.cloud.google.com/iap/docs/authentication-howto) · [IAP programmatic client settings](https://docs.cloud.google.com/iap/docs/sharing-oauth-clients#programmatic_access)
+     (`roles/iap.httpsResourceAccessor`) role on this backend using the
+     following [IAM condition](https://docs.cloud.google.com/iap/docs/cloud-iap-context-aware-access-howto).
+     Review inherited grants too. An unconditional grant would allow the
+     deployer to bypass this condition. Preserve the owner's browser access
+     and the IAP service agent's Cloud Run Invoker binding.
+
+     ```cel
+     request.host == 'realmtavern.com' &&
+       (request.path == '/' || request.path == '/workspace' ||
+        request.path == '/table' || request.path == '/health/ready')
+     ```
+
+     The condition limits the host and paths. It imposes no method or query
+     restriction. The checks use GET and the app retains its own authorization. [Google’s IAP service-account authentication](https://docs.cloud.google.com/iap/docs/authentication-howto) · [IAP programmatic client settings](https://docs.cloud.google.com/iap/docs/sharing-oauth-clients#programmatic_access)
    - Set the GitHub Actions repository variable `DEPLOY_IAP_CLIENT_ID` to the
      approved client ID, then set `DEPLOY_PROBE_ROUTE=dual`. Use a normal
      release from master and confirm both HTTP verification steps pass. WIF
@@ -226,10 +238,20 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
      holds all traffic for the built image. Cloud Run supplies the revision
      name in `K_REVISION`. [IAP response headers](https://docs.cloud.google.com/iap/docs/query-parameters-and-headers-howto#detecting_responses_from_iap) · [Cloud Run runtime contract](https://docs.cloud.google.com/run/docs/container-contract#env-vars)
      The authenticated `/`, `/workspace` and `/table` must serve their expected
-     documents with the default permissions policy. The probe never follows a
-     redirect. Verify the same internal-path exclusion for an admitted tester.
+     documents with the default permissions policy. The same credential must
+     get an IAP-generated 403 at `/auth/google/available`. This checks one
+     excluded path. Review the policy for the complete access list. The probe
+     never follows a redirect. Verify the same internal-path exclusion for an admitted tester.
      If Scheduler is active, verify its OIDC call to the service URL still
      works from its configured project. [IAP AJAX responses](https://docs.cloud.google.com/iap/docs/sessions-howto#understanding_the_iap_response)
+   - The CI readiness request through IAP supplies two documentation addresses
+     in `X-Forwarded-For`. For this marker, the Cloud Run app reports how many
+     distinct public IPs followed it and whether the rate limiter selected the
+     first one. It returns no addresses. Check the count against the
+     [load balancer's header behavior](https://docs.cloud.google.com/load-balancing/docs/https#x-forwarded-for_header).
+     A missing or unexpected observation means stop before cutover. Arbitrary
+     callers can write a prefix, so only interpret a report for a known probe.
+     The application never uses the report to set its trust policy.
 6. After the dual rehearsal, set `DEPLOY_PROBE_ROUTE=apex` and the production
    variable `DEPLOY_APEX_PROXY_HOPS` to the verified count for the route
    (`1` or `2`). The next deploy sets **internal and Cloud Load Balancing**
@@ -239,7 +261,8 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
    `internal-and-cloud-load-balancing`. If either is missing or different,
    inspect the [service annotations](https://docs.cloud.google.com/run/docs/reference/rest/v1/namespaces.services)
    and confirm that Google applied the restriction. Keep the external tests
-   of both direct addresses below. Verify the rate
+   of both direct addresses below. The authenticated apex probe also requires
+   a measurable proxy chain and selection of the first added address. Verify the rate
    limiter from two independent client addresses. Test the exact OAuth
    callback `https://realmtavern.com/auth/google/callback` if enabled. Complete
    the [launch rehearsal](forge/plans/mobile-web-launch.md#rehearse-cutover-and-rollback)
