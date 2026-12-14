@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 39
+    timeout-minutes: 4
     steps:
       - name: Verify public DNS, trusted HTTPS and the IAP sign-in gate
         shell: python
@@ -121,16 +121,30 @@ jobs:
                   return "Google response, no confirmed callback"
               return "other redirect"
           uri = "https://realmtavern.com/auth/google/callback"
-          import time
-          for attempt in range(21):
-              if attempt:
-                  time.sleep(90)
-              try:
-                  result = check(client, uri)
-              except (OSError, http.client.HTTPException):
-                  result = "request failed"
-              print("OAuth app and new URI:", result, flush=True)
-              if result == "recognized":
-                  break
+          result = check(client, uri)
+          print("OAuth app and new URI:", result)
+          if result != "recognized":
+              raise SystemExit("Google callback registration not verified.")
+          status, locations = get(service, "/auth/google/start")
+          if status == 303 and len(locations) == 1:
+              target = urlsplit(locations[0])
+              args = parse_qs(target.query)
+              matched = (target.scheme == "https" and target.netloc == "accounts.google.com"
+                         and args.get("client_id") == [client] and args.get("redirect_uri") == [uri])
+              print("OAuth deployed sign-in starts with the approved client and domain callback:", matched)
+              if not matched:
+                  raise SystemExit("Application callback not verified.")
           else:
-              raise SystemExit("Callback has not been verified on the application client.")
+              print(f"Direct sign-in HTTP {status}. Verify sign-in through the owner's browser.")
+          import json
+          conn = http.client.HTTPSConnection(service, timeout=10)
+          try:
+              conn.request("GET", "/health/ready", headers={"X-Forwarded-For": "192.0.2.81, 198.51.100.82"})
+              resp = conn.getresponse()
+              print(f"Direct readiness HTTP {resp.status}.")
+              if resp.status == 200:
+                  report = json.loads(resp.read(4096)).get("proxy_probe")
+                  print("Direct source count and limiter selection match one hop:",
+                        report == {"hops": 1, "selected": True})
+          finally:
+              conn.close()
