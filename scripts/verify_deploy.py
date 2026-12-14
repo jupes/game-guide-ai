@@ -70,13 +70,16 @@ def verify_probe_configuration() -> int:
 
 
 def _probe_health(url: str, token: str, timeout: float, expected_revision: str | None = None) -> tuple[bool, str]:
-    # Read the header from stdin. Keep it out of argv, logs and redirect requests.
+    # Read headers from stdin. Keep the token out of argv, logs and redirect requests.
+    headers = f"Authorization: Bearer {token}\n"
+    if url == IAP_ORIGIN:
+        headers += "X-Forwarded-For: 192.0.2.81, 198.51.100.82\n"
     try:
         response = subprocess.run(
             ["curl", "--disable", "--silent", "--max-time", str(timeout),
              "--max-filesize", "16384", "--max-redirs", "0", "--header", "@-",
              "--write-out", "\\n%{http_code}", f"{url}/health/ready"],
-            input=f"Authorization: Bearer {token}\n".encode(), capture_output=True, timeout=timeout, check=True,
+            input=headers.encode(), capture_output=True, timeout=timeout, check=True,
         ).stdout
     except (subprocess.SubprocessError, OSError):
         return False, "health request failed"
@@ -95,6 +98,17 @@ def _probe_health(url: str, token: str, timeout: float, expected_revision: str |
     migrations = payload.get("migrations")
     if migrations not in ("current", "unavailable", "unchecked", "failed", "ahead"):
         migrations = "unknown"
+    if url == IAP_ORIGIN and ready and migrations == "current":
+        report = payload.get("proxy_probe")
+        hops = _dig(report, "hops")
+        selected = _dig(report, "selected")
+        if type(hops) is int and hops in (1, 2) and isinstance(selected, bool):
+            print(f"Frontend appended {hops} addresses. Limiter selects first appended address: {selected}.")
+        else:
+            selected = False
+            print("Proxy chain could not be measured.")
+        if os.environ.get("DEPLOY_PROBE_ROUTE") == "apex" and not selected:
+            return False, "limiter source unverified"
     return ready and migrations == "current", f"ready={ready}, migrations={migrations}"
 
 
@@ -167,15 +181,35 @@ def verify_health(url: str) -> int:
             suffix = " on the verified revision" if expected_revision is not None else ""
             print(f"OK — /health/ready reports ready=true and migrations=current{suffix}")
             return 0
-        if detail in ("HTTP 401", "HTTP 403"):
+        if detail in ("HTTP 401", "HTTP 403", "limiter source unverified"):
             break
         time.sleep(max(0, min(5, deadline - time.monotonic())))
     print(f"Application readiness verification failed ({detail}).", file=sys.stderr)
     return 1
 
 
+def verify_release_scope(token: str) -> int:
+    """Check IAP rejects the same credential on an API outside the four probe paths."""
+    connection = http.client.HTTPSConnection(IAP_ORIGIN.removeprefix("https://"), timeout=10)
+    try:
+        connection.request("GET", "/auth/google/available", headers={
+            "Authorization": f"Bearer {token}", "X-Requested-With": "XMLHttpRequest",
+        })
+        response = connection.getresponse()
+        if response.status == 403 and "X-Goog-IAP-Generated-Response" in response.headers:
+            print("OK — IAP denied the release identity access to the Google availability API")
+            return 0
+        print(f"Expected IAP denial on the Google availability API. Got HTTP {response.status}.", file=sys.stderr)
+    except (OSError, http.client.HTTPException):
+        print("Could not confirm the release identity's access boundary.", file=sys.stderr)
+    finally:
+        connection.close()
+    return 1
+
+
 def verify_iap() -> int:
-    if _deploy_token(IAP_ORIGIN) is None:
+    token = _deploy_token(IAP_ORIGIN)
+    if token is None:
         return 1
     # These anonymous requests test the URL map and access gate before any token is sent.
     # HTTPSConnection neither follows Location nor retains cookies between requests.
@@ -200,7 +234,7 @@ def verify_iap() -> int:
             return 1
         finally:
             connection.close()
-    return verify_health(IAP_ORIGIN) or verify_document_policy(IAP_ORIGIN)
+    return verify_health(IAP_ORIGIN) or verify_document_policy(IAP_ORIGIN) or verify_release_scope(token)
 
 
 def _dig(payload: Any, *path: str) -> Any:

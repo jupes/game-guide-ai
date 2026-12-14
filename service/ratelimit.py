@@ -233,6 +233,30 @@ def _parse_ip(raw: str) -> str | None:
         return None
 
 
+def release_proxy_observation(request) -> dict[str, int | bool] | None:
+    """Count entries added to CI's two documentation addresses.
+
+    This diagnostic never changes the trusted hop setting or returns addresses.
+    Only a sender that knows the exact prefix it sent can interpret the count.
+    Unexpected or ambiguous chains provide no evidence.
+    """
+    fields = request.headers.getlist("x-forwarded-for")
+    if len(fields) != 1 or len(fields[0]) > 256:
+        return None
+    parts = [p.strip() for p in fields[0].split(",")]
+    if len(parts) not in (3, 4) or parts[:2] != ["192.0.2.81", "198.51.100.82"]:
+        return None
+    try:
+        appended = [ipaddress.ip_address(p) for p in parts[2:]]
+    except ValueError:
+        return None
+    if any(not ip.is_global or ip.is_multicast for ip in appended) or len(set(appended)) != len(appended):
+        return None
+    hops = len(appended)
+    selected = config.AUTH_TRUSTED_PROXY_HOPS == hops and client_source(request) == appended[0].compressed
+    return {"hops": hops, "selected": selected}
+
+
 def client_source(request) -> str:
     """Caller identity for throttling, taken only from a **trusted** hop.
 
