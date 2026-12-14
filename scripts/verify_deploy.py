@@ -181,7 +181,7 @@ def verify_health(url: str) -> int:
             suffix = " on the verified revision" if expected_revision is not None else ""
             print(f"OK — /health/ready reports ready=true and migrations=current{suffix}")
             return 0
-        if detail in ("HTTP 401", "HTTP 403"):
+        if detail in ("HTTP 401", "HTTP 403", "limiter source unverified"):
             break
         time.sleep(max(0, min(5, deadline - time.monotonic())))
     print(f"Application readiness verification failed ({detail}).", file=sys.stderr)

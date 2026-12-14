@@ -344,20 +344,27 @@ def test_domain_proxy_measurement_is_required_at_cutover(monkeypatch, capsys, ro
 
 @pytest.mark.parametrize(("status", "marker", "expected"), [
     (403, True, 0), (403, False, 1), (200, True, 1), (302, True, 1), (401, True, 1),
+    (OSError, False, 1), (V.http.client.HTTPException, False, 1),
 ])
 def test_machine_access_requires_an_iap_denial(monkeypatch, capsys, status, marker, expected):
     class Frontend:
         def __init__(self, host, timeout):
             assert host == "realmtavern.com"
+
         def request(self, method, path, headers):
             assert method == "GET" and path == "/auth/google/available"
             assert headers["Authorization"] == "Bearer secret"
+
         def getresponse(self):
+            if isinstance(status, type):
+                raise status("secret")
             self.status = status
             self.headers = {"X-Goog-IAP-Generated-Response": "true"} if marker else {}
             return self
+
         def close(self):
             pass
+
     monkeypatch.setattr(V.http.client, "HTTPSConnection", Frontend)
     assert V.verify_release_scope("secret") == expected
     stdout, stderr = capsys.readouterr()
@@ -483,6 +490,7 @@ def test_deployed_document_policy(
     (1, 303, ["https://realmtavern.com/?probe=ci"]),
     (1, 303, ["https://realmtavern.com/", "https://example.org/"]),
     (2, 200, []), (2, 503, []), (2, 401, []),  # an ordinary application's 401
+    (3, 0, []), (4, 0, []), (5, 0, []),  # stop at each failing authenticated check
 ])
 def test_iap_checks_url_map_and_anonymous_access_before_bearer_probes(monkeypatch, index, status, locations):
     calls = []
@@ -513,14 +521,12 @@ def test_iap_checks_url_map_and_anonymous_access_before_bearer_probes(monkeypatc
     monkeypatch.setenv("DEPLOY_IAP_CLIENT_ID", CLIENT)
     monkeypatch.setenv("IAP_ID_TOKEN", fixture_token(CLIENT))
     monkeypatch.setattr(V.http.client, "HTTPSConnection", Frontend)
-    monkeypatch.setattr(V, "verify_health", lambda origin: calls.append(("health", origin)) or 0)
-    monkeypatch.setattr(V, "verify_document_policy", lambda origin: calls.append(("docs", origin)) or 0)
-    monkeypatch.setattr(V, "verify_release_scope", lambda token: calls.append("denial") or 0)
+    monkeypatch.setattr(V, "verify_health", lambda origin: calls.append(("health", origin)) or int(index == 3))
+    monkeypatch.setattr(V, "verify_document_policy", lambda origin: calls.append(("docs", origin)) or int(index == 4))
+    monkeypatch.setattr(V, "verify_release_scope", lambda token: calls.append("denial") or int(index == 5))
     assert V.main(["verify", "--iap"]) == int(index is not None)
-    if index is None:
-        assert calls == [*paths, ("health", "https://realmtavern.com"), ("docs", "https://realmtavern.com"), "denial"]
-    else:
-        assert calls == paths[:index + 1]
+    order = [*paths, ("health", "https://realmtavern.com"), ("docs", "https://realmtavern.com"), "denial"]
+    assert calls == (order if index is None else order[:index + 1])
 
 
 def test_each_route_requires_its_own_token(monkeypatch):

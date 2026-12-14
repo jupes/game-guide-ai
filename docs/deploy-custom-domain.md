@@ -212,8 +212,11 @@ The CI readiness path, Scheduler checks and final ingress cutover are below.
      named by `GCP_DEPLOY_SA` the **IAP-secured Web App User**
      (`roles/iap.httpsResourceAccessor`) role on this backend using the
      following [IAM condition](https://docs.cloud.google.com/iap/docs/cloud-iap-context-aware-access-howto).
-     Review inherited grants too. An unconditional grant would allow the
-     deployer to bypass this condition. Preserve the owner's browser access
+     In the IAP console select the backend and inspect the access panel,
+     including inherited grants. Check which principals, groups and custom
+     roles can access this backend. Expand the deployer's binding and compare
+     the entire condition below. An unconditional grant on this backend or
+     an ancestor would allow the deployer to bypass this condition. Preserve the owner's browser access
      and the IAP service agent's Cloud Run Invoker binding.
 
      ```cel
