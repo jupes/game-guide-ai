@@ -150,8 +150,14 @@ prose categories. Default mode is pure filtered vector.
 - **`generate.py`** — per-channel persona prompts; grounded generation over **full** chunk
   texts; spell-usage suggestions (best-effort second LLM call); deduped `Source` citations.
 - **`history.py`** — server-side conversation persistence (best-effort writes: history failure
-  never fails an answer). **`attachments.py`** — upload text extraction + caps; attachment text
-  is injected as a sibling context source and cited.
+  never fails an answer). **`memory.py`** — pure helpers that reconstruct complete recent turns
+  for the current conversation and request mode, budget them by turn window and estimated
+  tokens, escape and render them as untrusted context, and build a bounded follow-up retrieval
+  hint. When `RAG_HISTORY_WINDOW` > 0, `/chat` reads only the authorized conversation's recent
+  turns, passes the budgeted memory to generation, and uses the follow-up query in retrieval;
+  the default window of 0 keeps the request byte-identical and stateless.
+  **`attachments.py`** — upload text extraction + caps; attachment text is injected as a
+  sibling context source and cited.
 - **`tracing.py`** keeps authenticated graph inputs and outputs private. With `RAG_TRACING=1`,
   `metrics.py` sends bounded measurements to Langfuse. Local answer evals can explicitly enable
   full graph spans for synthetic data. See [the observability overview](observability/OVERVIEW.md).

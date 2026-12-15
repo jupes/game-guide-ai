@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Protocol, overload
+from typing import Any, Protocol
 
 from ingestion.retrieval import RagRetriever, RetrievalResult, RetrievedChunk
 
@@ -126,22 +126,6 @@ class RagService:
             matched_entities=primary.matched_entities,
             matched_content_types=primary.matched_content_types,
         )
-
-    @overload
-    def answer(
-        self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
-        attachment_context: str | None = None, attachment_label: str | None = None,
-        *, preferences: ResponsePreferences | None = None,
-    ) -> ChatResponse: ...
-
-    @overload
-    def answer(
-        self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
-        attachment_context: str | None = None, attachment_label: str | None = None,
-        *, preferences: ResponsePreferences | None = None,
-        memory: MemoryEnvelope | None = None,
-        retrieval_query: str | None = None,
-    ) -> ChatResponse: ...
 
     def answer(
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
