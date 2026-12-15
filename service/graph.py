@@ -31,6 +31,11 @@ generation and citation assembly trace separately. The LLM flows through
 `generate_answer` (`langchain-openai` `ChatOpenAI` or an injected fake);
 The evaluation-only Langfuse callback attaches via the run config passed to
 `invoke`. Authenticated chat uses bounded metrics and provider-attempt accounting.
+Retrieval stages read `state["retrieval_query"]` when set (a follow-up's query
+enriched with a bounded prior-turn hint) and fall back to `state["prompt"]`;
+generation and the empty-prompt check always use the raw prompt. `state["memory"]`
+carries the budgeted recent-turn envelope into answer generation only — never into
+spell suggestions, structuring calls, or retrieval evidence.
 """
 
 from __future__ import annotations
@@ -76,6 +81,7 @@ from .generate import (
     generate_stat_block,
     generate_suggestions,
 )
+from .memory import MemoryEnvelope
 from .models import REFUSAL, ChatMode, ResponsePreferences, Source, SpellContent, StatBlockContent, Suggestion
 
 log = logging.getLogger(__name__)
@@ -92,6 +98,8 @@ if TYPE_CHECKING:
 class GraphState(TypedDict, total=False):
     """State threaded through the graph (last-value-wins per key)."""
     prompt: str
+    retrieval_query: str | None
+    memory: MemoryEnvelope | None
     mode: str
     additive_evidence: bool
     preferences: ResponsePreferences | None
@@ -137,6 +145,11 @@ def build_rag_graph(svc: RagService) -> Any:
             raise RetrievalStageError.from_attempt(attempt) from exc
         return attempt
 
+    def retrieval_text(state: GraphState) -> str:
+        # Follow-up retrieval uses the hint-enriched query; every other stage
+        # (empty-prompt check, generation question, suggestions) keeps the raw prompt.
+        return state.get("retrieval_query") or state["prompt"]
+
     def preflight_node(state: GraphState) -> GraphState:
         # Unknown mode fails fast with a clear error (direct callers only; the
         # API layer already 422s real users via the ChatMode enum).
@@ -159,7 +172,7 @@ def build_rag_graph(svc: RagService) -> Any:
         # in every fake in the suite.
         token = usage_capture.begin_embedding_scope(config)
         try:
-            return {"emb": svc.retriever.embed(state["prompt"])}
+            return {"emb": svc.retriever.embed(retrieval_text(state))}
         except EMBED_FAULTS as exc:
             # xiu.2.3: an embeddings fault is a retrieval-stage fault, never
             # the generation branch's D4 category.
@@ -168,7 +181,7 @@ def build_rag_graph(svc: RagService) -> Any:
             usage_capture.end_embedding_scope(token)
 
     def extract_hints_node(state: GraphState) -> GraphState:
-        classes, entities, ctypes = svc.retriever.analyze(state["prompt"])
+        classes, entities, ctypes = svc.retriever.analyze(retrieval_text(state))
         return {"classes": classes, "entities": entities, "ctypes": ctypes}
 
     def scope_node(state: GraphState) -> GraphState:
@@ -187,7 +200,7 @@ def build_rag_graph(svc: RagService) -> Any:
 
     def secondary_node(state: GraphState) -> GraphState:
         try:
-            return {"secondary_result": svc.secondary.retrieve(state["prompt"])}
+            return {"secondary_result": svc.secondary.retrieve(retrieval_text(state))}
         except SECONDARY_NEVER_TYPED:
             raise  # an authorization denial is never an outage (see evidence.py)
         except SECONDARY_FAULTS as exc:
@@ -198,7 +211,7 @@ def build_rag_graph(svc: RagService) -> Any:
             return {"chunks": []}
         try:
             chunks = svc.retriever.search(
-                state["emb"], state["prompt"], TOP_K,
+                state["emb"], retrieval_text(state), TOP_K,
                 state["classes"], state["entities"],
                 state["effective_ctypes"], state["allowed_books"],
             )
@@ -242,7 +255,7 @@ def build_rag_graph(svc: RagService) -> Any:
         result = state["result"]
         texts = [result.text_for(c) for c in result.chunks]
         try:
-            order = list(svc.reranker.rerank(state["prompt"], texts))
+            order = list(svc.reranker.rerank(retrieval_text(state), texts))
             if sorted(order) != list(range(len(texts))):
                 raise RerankOrderInvalid("the reranker did not return a permutation of the texts")
         except Exception as exc:
@@ -321,6 +334,7 @@ def build_rag_graph(svc: RagService) -> Any:
             state["prompt"], context, mode=state["mode"],
             model=svc.model, client=svc.factory.client_for(svc.model), config=config,
             observer=observer, preferences=state.get("preferences"),
+            memory=state.get("memory"),
         )
         # An attachment can ground an answer the corpus alone couldn't — treat
         # the response as answerable even when corpus retrieval wasn't.

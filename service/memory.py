@@ -22,7 +22,7 @@ from .models import StoredMessage
 
 # Leading words that mark a prompt as continuing the previous exchange.
 _CONTINUATION_LEAD_RE = re.compile(
-    r"^(?:and|but|or|so|then|also|why|what about|how about|what if|how so)\b",
+    r"^(?:and|but|or|so|then|also|what about|how about|what if|how so)\b",
     re.IGNORECASE,
 )
 
@@ -149,10 +149,11 @@ def budget_memory(
 def is_follow_up(prompt: str) -> bool:
     """Conservative deterministic heuristic for whether a prompt relies on context.
 
-    Short prompts, leading continuation words, and unresolved pronouns within a
-    dozen words are follow-ups. Standalone wh-questions are excluded from the
-    length rule because they name their own topic. Empty prompts are never
-    follow-ups.
+    Very short prompts (one or two words: "Why?", "What range?") always rely on
+    context, and longer short prompts (three or four words) are follow-ups unless
+    they begin with a wh-word naming their own topic ("What does Fireball do?").
+    Leading continuation words and unresolved pronouns within a dozen words are
+    follow-ups too. Empty prompts are never follow-ups.
     """
     stripped = prompt.strip()
     if not stripped:
@@ -163,6 +164,8 @@ def is_follow_up(prompt: str) -> bool:
     if _CONTINUATION_LEAD_RE.match(lower):
         return True
 
+    if len(words) <= 2:
+        return True
     if len(words) <= 4 and words[0].rstrip("?!.,;:").lower() not in _INTERROGATIVE_STARTS:
         return True
 

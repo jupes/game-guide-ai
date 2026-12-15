@@ -16,7 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 import openai
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 # Env-overridable tuning knobs live in the single top-level config module.
 # DEFAULT_MODEL is re-exported here for `from .generate import DEFAULT_MODEL`.
@@ -25,6 +25,7 @@ from ingestion.retrieval import RetrievalResult, RetrievedChunk
 
 from . import provider_deadline
 from .attachments import cap_text
+from .memory import MEMORY_POLICY, MemoryEnvelope, render_memory_block
 from .models import ResponsePreferences, Source, SpellContent, StatBlockContent, Suggestion, SuggestionStyle
 from .response_preferences import prompt_suffix
 
@@ -622,11 +623,36 @@ def generate_stat_block(
     return parse_stat_block(result.text)
 
 
+def assemble_generation_prompt(
+    question: str, context: str, *, mode: str = "sage",
+    preferences: ResponsePreferences | None = None,
+    memory: MemoryEnvelope | None = None,
+) -> list[BaseMessage]:
+    """Build the exact messages sent to the answer model.
+
+    Pure so callers can inspect what the model saw. With no memory (or an empty
+    envelope) this returns the original two messages byte-for-byte; with memory
+    it adds the untrusted-memory block between the policy-bearing system prompt
+    and the unchanged grounded question, so the current question stays last and
+    authoritative. Memory is never added to the persona when disabled.
+    """
+    system = PERSONA_PROMPTS.get(mode, PERSONA_PROMPTS["sage"]) + prompt_suffix(preferences)
+    user_content = GROUNDED_TEMPLATE.format(context=context, question=question)
+    if memory is None or not memory.recent_turns:
+        return [SystemMessage(content=system), HumanMessage(content=user_content)]
+    return [
+        SystemMessage(content=system + MEMORY_POLICY),
+        HumanMessage(content=render_memory_block(memory)),
+        HumanMessage(content=user_content),
+    ]
+
+
 def generate_answer(
     question: str, context: str, *, mode: str = "sage",
     model: str = DEFAULT_MODEL, client: LLMClient,
     config: Any | None = None, observer: AttemptObserver | None = None,
     preferences: ResponsePreferences | None = None,
+    memory: MemoryEnvelope | None = None,
 ) -> str:
     """Call gpt-4o-mini with a per-mode system prompt + grounded user message.
 
@@ -636,15 +662,18 @@ def generate_answer(
     which would skip the factory's timeouts, attempt deadline and retry
     settings (agent-forge-harness-7gf). The model receives the graph's
     RunnableConfig, which can include a Langfuse callback for a local synthetic eval.
+    `memory` is optional recent-turn continuity context; when absent the
+    prompt assembly is byte-identical to the stateless call.
     """
     # Defensive: callers reach here only past the grounding gate (non-empty
     # context). An empty context or question is a programming error, not input.
     if not context.strip() or not question.strip():
         raise ValueError("generate_answer requires non-empty question and context")
-    system = PERSONA_PROMPTS.get(mode, PERSONA_PROMPTS["sage"]) + prompt_suffix(preferences)
-    user_content = GROUNDED_TEMPLATE.format(context=context, question=question)
+    messages = assemble_generation_prompt(
+        question, context, mode=mode, preferences=preferences, memory=memory,
+    )
     result = generate_result(
-        [SystemMessage(content=system), HumanMessage(content=user_content)],
+        messages,
         alias=model, client=client, config=config, observer=observer,
     )
     return result.text

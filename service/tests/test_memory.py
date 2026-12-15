@@ -230,6 +230,8 @@ def test_budget_memory_property_suffix_bounded_and_fits(
         "And at 5th level?",
         "What about its range?",
         "Why?",
+        "How so?",
+        "What range?",
         "Fireball",
         "Then what happens",
     ],
@@ -242,6 +244,8 @@ def test_is_follow_up_true_for_context_dependent_prompts(prompt: str) -> None:
     "prompt",
     [
         "What does Fireball do?",
+        "Why can't wizards wear armor?",
+        "Which classes get Extra Attack and at what level?",
         "Explain how grappling works when the target is two sizes larger than the attacker in detail",
         "",
         "   ",

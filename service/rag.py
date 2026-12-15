@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, overload
 
 from ingestion.retrieval import RagRetriever, RetrievalResult, RetrievedChunk
 
 from .evidence import EvidenceAttempt
 from .generate import DEFAULT_MODEL, LLMClient
+from .memory import MemoryEnvelope
 
 # Canonical home is service/models.py (response-contract constant); re-exported
 # here so existing importers (ingestion/eval_answers.py, tests) keep resolving.
@@ -126,10 +127,28 @@ class RagService:
             matched_content_types=primary.matched_content_types,
         )
 
+    @overload
     def answer(
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
         attachment_context: str | None = None, attachment_label: str | None = None,
         *, preferences: ResponsePreferences | None = None,
+    ) -> ChatResponse: ...
+
+    @overload
+    def answer(
+        self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
+        attachment_context: str | None = None, attachment_label: str | None = None,
+        *, preferences: ResponsePreferences | None = None,
+        memory: MemoryEnvelope | None = None,
+        retrieval_query: str | None = None,
+    ) -> ChatResponse: ...
+
+    def answer(
+        self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
+        attachment_context: str | None = None, attachment_label: str | None = None,
+        *, preferences: ResponsePreferences | None = None,
+        memory: MemoryEnvelope | None = None,
+        retrieval_query: str | None = None,
     ) -> ChatResponse:
         from .tracing import local_evaluation_tracing
 
@@ -139,6 +158,7 @@ class RagService:
                 prompt, mode=mode, conversation_id=conversation_id,
                 attachment_context=attachment_context, attachment_label=attachment_label,
                 preferences=preferences,
+                memory=memory, retrieval_query=retrieval_query,
             )
         return resp
 
@@ -146,12 +166,15 @@ class RagService:
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
         attachment_context: str | None = None, attachment_label: str | None = None,
         *, preferences: ResponsePreferences | None = None,
+        memory: MemoryEnvelope | None = None,
+        retrieval_query: str | None = None,
     ) -> tuple[ChatResponse, list[str]]:
         """`answer_with_evidence`'s response and contexts (the eval consumers' pair)."""
         outcome = self.answer_with_evidence(
             prompt, mode=mode, conversation_id=conversation_id,
             attachment_context=attachment_context, attachment_label=attachment_label,
             preferences=preferences,
+            memory=memory, retrieval_query=retrieval_query,
         )
         return outcome.response, outcome.contexts
 
@@ -159,6 +182,8 @@ class RagService:
         self, prompt: str, mode: str = "sage", conversation_id: str | None = None,
         attachment_context: str | None = None, attachment_label: str | None = None,
         *, preferences: ResponsePreferences | None = None,
+        memory: MemoryEnvelope | None = None,
+        retrieval_query: str | None = None,
     ) -> AnswerOutcome:
         """Like `answer`, but also returns the full retrieved chunk texts the
         generation context was built from (empty on any refuse path — the LLM
@@ -186,16 +211,20 @@ class RagService:
         # untouched when no turn is in flight, so an untraced direct call still
         # invokes with `config=None` exactly as before.
         config = usage_capture.run_config_with_operation(config)
+        graph_input: dict[str, Any] = {
+            "prompt": prompt, "mode": mode,
+            "attachment_context": attachment_context, "attachment_label": attachment_label,
+            "additive_evidence": self.additive_evidence,
+            "preferences": preferences,
+        }
+        # Only set when present so the default stateless invoke dict (and every
+        # fake graph that asserts on it) stays byte-identical.
+        if memory is not None:
+            graph_input["memory"] = memory
+        if retrieval_query is not None:
+            graph_input["retrieval_query"] = retrieval_query
         with private_model_tracing():
-            final = self._compiled_graph().invoke(
-                {
-                    "prompt": prompt, "mode": mode,
-                    "attachment_context": attachment_context, "attachment_label": attachment_label,
-                    "additive_evidence": self.additive_evidence,
-                    "preferences": preferences,
-                },
-                config=config,
-            )
+            final = self._compiled_graph().invoke(graph_input, config=config)
         # Past a successful invoke the mode is guaranteed valid.
         resp = ChatResponse(
             answer=final["answer"], sources=final["sources"],
