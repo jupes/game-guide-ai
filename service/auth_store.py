@@ -200,14 +200,14 @@ class AuthStore(Protocol):
 
 @dataclass
 class InMemoryAuthStore:
-    """Fake with the real store's semantics (single-threaded tests/dev)."""
+    """Fake with the real store's semantics, thread-safe for tests/dev."""
 
     _users: list[User] = field(default_factory=list)
     _hashes: dict[int, str] = field(default_factory=dict)
     _invites: dict[str, Invite] = field(default_factory=dict)
-    # Sign in with Google (lvs7). `_lock` makes the check-then-mutate of the new
-    # methods atomic: routes run in a threadpool, and the deterministic E2E stack
-    # serves this twin for real (Critic C-12).
+    # Sign in with Google (lvs7). `_lock` makes the check-then-mutate of the
+    # invite and Google methods atomic: routes run in a threadpool, and the
+    # deterministic E2E stack serves this twin for real (Critic C-12).
     # `init=False`: the class itself is used as a FastAPI dependency in tests
     # (`dependency_overrides[get_auth_store] = InMemoryAuthStore`), and FastAPI
     # reads every `__init__` parameter as a request field; a lock is not one.
@@ -224,7 +224,8 @@ class InMemoryAuthStore:
             token=new_invite_token(), role=role, expires_at=expires_at,
             created_at=datetime.now(UTC),
         )
-        self._invites[invite.token] = invite
+        with self._lock:
+            self._invites[invite.token] = invite
         return invite
 
     def seed_invite(
@@ -237,7 +238,8 @@ class InMemoryAuthStore:
             expires_at=expires_at or (datetime.now(UTC) + timedelta(days=365)),
             created_at=datetime.now(UTC),
         )
-        self._invites[token] = invite
+        with self._lock:
+            self._invites[token] = invite
         return invite
 
     def get_invite(self, token: str) -> Invite | None:
@@ -250,11 +252,12 @@ class InMemoryAuthStore:
         )
 
     def revoke_invite(self, token: str) -> bool:
-        invite = self._invites.get(token)
-        if invite is None or invite.is_revoked or invite.is_used:
-            return False
-        invite.revoked_at = datetime.now(UTC)
-        return True
+        with self._lock:
+            invite = self._invites.get(token)
+            if invite is None or invite.is_revoked or invite.is_used:
+                return False
+            invite.revoked_at = datetime.now(UTC)
+            return True
 
     def get_user_by_email(self, email: str) -> User | None:
         folded = email.lower()
@@ -273,20 +276,21 @@ class InMemoryAuthStore:
     def redeem_invite(
         self, token: str, email: str, password_hash: str, now: datetime | None = None,
     ) -> User:
-        invite = self._invites.get(token)
-        if invite is None:
-            raise InviteNotFound("Unknown invite link.")
-        invite.check_redeemable(now)
-        if self.get_user_by_email(email) is not None:
-            raise EmailTaken("An account already exists for this email.")
-        user = User(
-            id=len(self._users) + 1, email=email, role=invite.role, created_at=_now(now),
-        )
-        self._users.append(user)
-        self._hashes[user.id] = password_hash
-        invite.used_at = _now(now)
-        invite.used_by = user.id
-        return user
+        with self._lock:
+            invite = self._invites.get(token)
+            if invite is None:
+                raise InviteNotFound("Unknown invite link.")
+            invite.check_redeemable(now)
+            if self.get_user_by_email(email) is not None:
+                raise EmailTaken("An account already exists for this email.")
+            user = User(
+                id=len(self._users) + 1, email=email, role=invite.role, created_at=_now(now),
+            )
+            self._users.append(user)
+            self._hashes[user.id] = password_hash
+            invite.used_at = _now(now)
+            invite.used_by = user.id
+            return user
 
     # ── Sign in with Google (lvs7) ──────────────────────────────────────────
     # Every method holds `_lock` across its checks AND its writes, and performs
