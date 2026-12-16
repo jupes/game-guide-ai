@@ -1,0 +1,68 @@
+name: Disposable Cloud Shell onboarding check
+on:
+  push:
+    branches: ["ops/realm-tavern-onboarding-check-20261216"]
+    paths: [".github/workflows/check-private-onboarding.yml"]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: test-only-value
+          POSTGRES_DB: game_guide_ai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pilot -d game_guide_ai"
+          --health-interval 3s --health-timeout 3s --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: e87b2b84bf011a40ca7811f241e3f9d3eb3609ae
+          persist-credentials: false
+      - name: Verify operator script and pinned Cloud SQL proxy download
+        run: |
+          sha256sum scripts/gcp/domain/owner_invite.py
+          python3 - <<'PY'
+          import hashlib
+          import urllib.request
+          from scripts.gcp.domain import owner_invite as helper
+          with urllib.request.urlopen(helper.PROXY, timeout=45) as res:
+              proxy = res.read(80 * 1024 * 1024)
+          assert hashlib.sha256(proxy).hexdigest() == helper.DIGEST
+          print("Cloud SQL Auth Proxy download verified")
+          PY
+      - name: Check psql password handoff and output without real credentials or invitations
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, os, re, subprocess
+          from pathlib import Path
+          from scripts.gcp.domain import owner_invite as helper
+          user = "pilot"
+          password = "test-only-value"
+          def psql(statement):
+              return subprocess.run(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
+                  "-U", user, "-d", "game_guide_ai"], env=dict(os.environ, PGPASSWORD=password),
+                  input=statement, capture_output=True, text=True, check=True).stdout.strip()
+          for migration in ("0002_auth_schema.sql", "0023_google_identities.sql"):
+              psql(Path("service/sql/migrations", migration).read_text())
+          def run(_):
+              return helper.query(Path("127.0.0.1"), "pilot@example.org", user, password)
+          with concurrent.futures.ThreadPoolExecutor(2) as workers:
+              results = list(workers.map(run, range(2)))
+          assert results.count("RECENT_INVITE") == 1
+          assert sum(bool(re.fullmatch(r"[a-zA-Z0-9_-]{43}", value)) for value in results) == 1
+          assert psql("SELECT count(*) FROM auth.invites WHERE role='dm' AND expires_at-created_at=interval '15 minutes';") == "1"
+          psql("INSERT INTO auth.users(email, password_hash,role) VALUES ('PILOT@example.org','dummy','dm');")
+          assert run(0) == "PASSWORD_ACCOUNT"
+          psql("INSERT INTO auth.identities(provider, subject, user_id,email_at_link) SELECT 'google','subject',id,'pilot@example.org' FROM auth.users;")
+          assert run(0) == "GOOGLE_LINKED"
+          print("Concurrent issue, recent invite, existing password, linked account and psql handoff passed")
+          PY
