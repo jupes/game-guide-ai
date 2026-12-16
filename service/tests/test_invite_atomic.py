@@ -204,3 +204,45 @@ def test_redeeming_creates_the_account_and_marks_the_invite_spent(
         assert store.get_credentials(f"absent-{marker}@example.com") is None
     finally:
         _cleanup(store, invite.token, [email])
+
+
+@needs_db
+def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthStore) -> None:
+    """Execute the operator's SQL on the migrated schema, then redeem through the normal store."""
+    import re
+
+    import psycopg
+    from psycopg import sql
+
+    from scripts.gcp.domain.owner_invite import SQL
+
+    def run_for(address: str) -> str:
+        with psycopg.connect(store._dsn, autocommit=True) as conn:
+            statement = SQL.replace(":'owner'", sql.Literal(address).as_string(conn))
+            cursor = conn.execute(statement)
+            while cursor.description is None:
+                assert cursor.nextset()
+            result = cursor.fetchone()[0]
+            while cursor.nextset():
+                pass
+            return result
+
+    marker = uuid.uuid4().hex
+    email = f"owner-{marker}@example.org"
+    other = f"linked-{marker}@example.org"
+    token = run_for(email)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
+    try:
+        invitation = store.get_invite(token)
+        assert invitation and invitation.role == "dm"
+        assert invitation.expires_at - invitation.created_at == timedelta(minutes=15)
+        assert run_for(email) == "RECENT_INVITE"
+        user = store.redeem_invite(token, email, "fake-" + marker)
+        assert user.role == "dm" and run_for(email.upper()) == "PASSWORD_ACCOUNT"
+        assert store.link_google(user.id, marker, other)
+        assert run_for(other.upper()) == run_for(email) == "GOOGLE_LINKED"
+        assert store.get_user_by_email(email) == user
+        with pytest.raises(InviteError):
+            store.redeem_invite(token, other, "fake-" + marker)
+    finally:
+        _cleanup(store, token, [email, other])

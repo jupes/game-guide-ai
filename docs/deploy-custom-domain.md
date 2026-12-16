@@ -301,3 +301,40 @@ terraform -chdir=scripts/gcp/domain init -input=false -lockfile=readonly -reconf
 
 Once you have verified the resources scheduled for removal, `terraform
 -chdir=scripts/gcp/domain destroy` displays the plan and asks for confirmation.
+
+## Owner's first sign-in
+
+If the app reports no account for the Google identity, try the existing
+password first. A successful sign-in lets the owner link Google under
+**Profile → Google account**. The app deliberately requires proof of the
+existing account before linking it.
+
+For the single-owner pilot, use a private Linux x86-64 Cloud Shell with
+`gcloud`, Python 3 and `psql`. From a reviewed checkout run
+
+```bash
+python3 -I scripts/gcp/domain/owner_invite.py --invite-if-missing
+```
+
+The helper checks that the active user has direct, unconditional project
+Owner and backend IAP access. It verifies the [Cloud SQL Auth Proxy
+binary](https://github.com/GoogleCloudPlatform/cloud-sql-proxy/releases/tag/v2.28.3)
+and connects to the pilot database through a temporary Unix socket using
+the existing `database-url` secret. No proxy port is opened. The check
+compares the active address with the login email and Google email at link
+time, ignoring case. Other email addresses and aliases can have separate
+accounts. Stop if you want to recover an account under a different address.
+
+- `PASSWORD_ACCOUNT` means sign in with the existing password and link Google.
+- `GOOGLE_LINKED` means check which Google identity the browser selected.
+- `ACCOUNT_EXISTS` means review sign-in options before trying again.
+- `RECENT_INVITE` means a live GM invite was issued in the last 15 minutes.
+  Use your own earlier link or wait for that window to pass. Existing invite
+  tokens are never returned.
+
+If no match or recent invite exists, the helper creates a single-use GM link
+valid for 15 minutes. Anyone with the link and app access can redeem it.
+Keep it out of chat, recordings and logs. Open it in the browser already
+admitted to the domain. Use the password form to create the GM account,
+then link Google from Profile so actions requiring a password stay available.
+The helper never changes an account, links an identity or changes permissions.
