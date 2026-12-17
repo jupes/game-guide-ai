@@ -35,6 +35,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import secrets
 import threading
@@ -318,6 +319,16 @@ class SpentStates:
         self, ttl_s: float = 600.0, max_entries: int = 10_000,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        # Refuse to construct a registry that cannot remember a state: this is
+        # the replay control, so a typo must fail loudly at startup rather than
+        # silently disable it. max_entries < 1 evicts each state right after
+        # insertion (every replay looks fresh), and a ttl <= 0 or nan/inf
+        # expires every entry at once. `isfinite` first: nan fails every
+        # comparison, so `<= 0` alone would wave it through.
+        if max_entries < 1:
+            raise ValueError(f"spent-state `max_entries` must be >= 1, got {max_entries!r}")
+        if not math.isfinite(ttl_s) or ttl_s <= 0:
+            raise ValueError(f"spent-state `ttl_s` must be a finite number > 0, got {ttl_s!r}")
         self._ttl = ttl_s
         self._max = max_entries
         self._clock = clock

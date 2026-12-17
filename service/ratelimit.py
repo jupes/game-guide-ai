@@ -87,17 +87,26 @@ class SlidingWindowLimiter:
                 self._hits[key] = hits
             self._hits.move_to_end(key)
 
-            cutoff = now - self._window
-            while hits and hits[0] <= cutoff:
+            while hits and self._expired(hits[0], now):
                 hits.popleft()
 
             if len(hits) >= self._limit:
-                # Free again once the oldest hit leaves the window.
+                # Free again once the oldest hit leaves the window. The float
+                # expiry test can disagree with the arithmetic estimate by one
+                # ulp (22.72 - 10 < 12.72), so nudge the estimate up until the
+                # same helper agrees. The ceiling stops the loop when adding a
+                # whole second no longer changes `now`.
                 retry_after = max(1, int(hits[0] + self._window - now) + 1)
+                ceiling = math.ceil(self._window) + 1
+                while retry_after < ceiling and not self._expired(hits[0], now + retry_after):
+                    retry_after += 1
                 raise RateLimited(retry_after)
 
             hits.append(now)
             self._evict_locked()
+
+    def _expired(self, hit: float, now: float) -> bool:
+        return hit <= now - self._window
 
     def _evict_locked(self) -> None:
         while len(self._hits) > self._max_keys:
