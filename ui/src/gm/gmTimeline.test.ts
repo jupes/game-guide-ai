@@ -6,7 +6,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ChatResponse, TimelinePageResult } from '../api'
-import type { Exchange } from '../useChat'
+import type { Exchange } from '../chatMessages'
 import {
   HYDRATE_TARGET,
   MAX_PAGES_PER_READ,

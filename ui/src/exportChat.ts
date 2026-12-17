@@ -1,4 +1,4 @@
-import type { Exchange } from './useChat'
+import type { Exchange } from './chatMessages'
 import { downloadText } from './downloadText'
 import type { DocumentLink, TimelineItem, ToolResult } from './gm/contracts'
 import { pathForScreen } from './shell/routes'

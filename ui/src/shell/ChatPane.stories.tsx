@@ -213,7 +213,7 @@ export const WithRecalledHistory: Story = {
  * It is NOT `role="log"`. `log` carries an implicit `aria-live="polite"` over
  * everything inside it, the user's own prompts included; and because
  * `WorkspaceShell` mounts `ChatPane` with no `key` while `useChat` swaps
- * `exchanges` in place, switching conversations would MUTATE that live region
+ * `messages` in place, switching conversations would MUTATE that live region
  * rather than remount it — a recalled history announced as though it had just
  * arrived. Axe has no rule for any of this in either direction, so the role is
  * pinned here by name: put `log` back and this story is the only thing in the

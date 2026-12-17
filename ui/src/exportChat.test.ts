@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { buildExportPayload, exportChat } from './exportChat'
-import type { Exchange } from './useChat'
+import type { Exchange } from './chatMessages'
 
 const DONE: Exchange = {
   id: 1,
