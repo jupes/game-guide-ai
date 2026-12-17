@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, within } from 'storybook/test'
+import { expect, fn, userEvent, within } from 'storybook/test'
 
+import { tabTo } from '../../.storybook/keyboard'
+import { expectTouchTargets } from '../../.storybook/touchTarget'
 import { Chip } from './Chip'
 
 const meta = {
@@ -82,6 +84,32 @@ export const InputWithRemove: Story = {
     type: 'input',
     onRemove: fn(),
   },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const remove = canvas.getByRole('button', { name: `Remove ${args.label}` })
+    await expect(canvas.getAllByRole('button')).toHaveLength(1)
+    await tabTo(remove)
+    await userEvent.keyboard('{Enter}')
+    await expect(args.onRemove).toHaveBeenCalledTimes(1)
+  },
+}
+
+/** Even a single letter and its close icon have separate 44px targets. */
+export const SelectAndRemove: Story = {
+  args: { label: 'A', type: 'input', onClick: fn(), onRemove: fn() },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expectTouchTargets(canvas, ['A', 'Remove A'])
+    await tabTo(canvas.getByRole('button', { name: 'A' }))
+    await userEvent.keyboard('{Enter}')
+    await expect(args.onClick).toHaveBeenCalledTimes(1)
+    await expect(args.onRemove).not.toHaveBeenCalled()
+    await userEvent.tab()
+    await expect(canvas.getByRole('button', { name: 'Remove A' })).toHaveFocus()
+    await userEvent.keyboard(' ')
+    await expect(args.onRemove).toHaveBeenCalledTimes(1)
+    await expect(args.onClick).toHaveBeenCalledTimes(1)
+  },
 }
 
 export const Disabled: Story = {
@@ -90,6 +118,7 @@ export const Disabled: Story = {
     type: 'assist',
     icon: 'lock',
     disabled: true,
+    onClick: fn(),
   },
 }
 
@@ -107,3 +136,5 @@ export const Dark: Story = { ...SelectedFilterIsPressed, globals: { theme: 'dark
 export const DarkModeFilters: Story = { ...ModeFilters, globals: { theme: 'dark' } }
 
 export const DarkInputWithRemove: Story = { ...InputWithRemove, globals: { theme: 'dark' } }
+
+export const DarkSelectAndRemove: Story = { ...SelectAndRemove, globals: { theme: 'dark' } }

@@ -113,18 +113,71 @@ describe('Chip — onClick', () => {
   it('does not fire onClick when disabled', async () => {
     const user = userEvent.setup()
     const onClick = vi.fn()
-    render(<Chip label="Disabled" disabled onClick={onClick} data-testid="chip" />)
-    // Clicking a disabled chip should not call onClick
-    await user.click(screen.getByTestId('chip'))
+    render(<Chip label="Disabled" type="filter" selected disabled onClick={onClick} />)
+    const chip = screen.getByRole('button', { name: 'Disabled', pressed: true })
+    expect(chip).toBeDisabled()
+    await user.click(chip)
     expect(onClick).not.toHaveBeenCalled()
   })
 })
 
 describe('Chip — input type remove affordance', () => {
-  it('renders remove button for input chip', () => {
-    render(<Chip label="Tag" type="input" onRemove={() => {}} />)
-    const removeBtn = screen.getByRole('button', { name: /remove/i })
-    expect(removeBtn).toBeInTheDocument()
+  it('omits removal when the input has no remove callback', () => {
+    render(<Chip label="Tag" type="input" />)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('offers only the named removal action for a passive label', async () => {
+    const user = userEvent.setup()
+    const onRemove = vi.fn()
+    render(<Chip label="Tag" type="input" onRemove={onRemove} />)
+    const remove = screen.getByRole('button')
+    expect(remove).toHaveAccessibleName('Remove Tag')
+    await user.tab()
+    expect(remove).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it('tabs between independent native buttons without submitting a surrounding form', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    const onRemove = vi.fn()
+    const submit = vi.fn((event: React.FormEvent) => event.preventDefault())
+    render(<form onSubmit={submit}><Chip label="Tag" type="input" onClick={onClick} onRemove={onRemove} /></form>)
+    const action = screen.getByRole('button', { name: 'Tag' })
+    const remove = screen.getByRole('button', { name: 'Remove Tag' })
+    expect(action.parentElement).toBe(remove.parentElement)
+    await user.tab()
+    expect(action).toHaveFocus()
+    await user.keyboard('{Enter} ')
+    expect(onClick).toHaveBeenCalledTimes(2)
+    expect(onRemove).not.toHaveBeenCalled()
+    await user.tab()
+    expect(remove).toHaveFocus()
+    await user.keyboard('{Enter} ')
+    expect(onRemove).toHaveBeenCalledTimes(2)
+    expect(onClick).toHaveBeenCalledTimes(2)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('disables both actions and skips them in the tab order', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    const onRemove = vi.fn()
+    render(<>
+      <Chip label="Tag" type="input" disabled onClick={onClick} onRemove={onRemove} />
+      <button type="button">Next</button>
+    </>)
+    for (const name of ['Tag', 'Remove Tag']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toBeDisabled()
+      await user.click(button)
+    }
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveFocus()
+    expect(onClick).not.toHaveBeenCalled()
+    expect(onRemove).not.toHaveBeenCalled()
   })
 
   it('fires onRemove when remove button is clicked', async () => {
@@ -134,7 +187,6 @@ describe('Chip — input type remove affordance', () => {
     render(<Chip label="Tag" type="input" onRemove={onRemove} onClick={onClick} />)
     await user.click(screen.getByRole('button', { name: /remove/i }))
     expect(onRemove).toHaveBeenCalledTimes(1)
-    // onClick should NOT fire (stopPropagation)
     expect(onClick).not.toHaveBeenCalled()
   })
 })

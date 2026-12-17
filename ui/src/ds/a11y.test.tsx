@@ -66,7 +66,7 @@ describe('44px touch floor', () => {
     render(<Chip label="Sage" type="filter" icon="auto_stories" onClick={onClick} />)
     const chip = screen.getByRole('button', { name: 'Sage' })
     expect(chip).toBeInTheDocument()
-    expect(chip).toHaveAttribute('tabindex', '0')
+    expect(chip.tabIndex).toBe(0)
   })
 
   it('Chip without onClick has no button role (static chip)', () => {

@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Card } from './Card'
 
@@ -86,6 +86,76 @@ describe('Card — interactive behaviour', () => {
     render(<Card interactive onClick={onClick} data-testid="card">content</Card>)
     await user.click(screen.getByTestId('card'))
     expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives a bare click handler the same button and touch semantics as a styled action', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    render(<Card onClick={onClick} padded={false}>Open quest</Card>)
+    const card = screen.getByRole('button', { name: 'Open quest' })
+    expect(card).toHaveAttribute('data-touch-target', 'true')
+    await user.tab()
+    expect(card).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(fireEvent.keyDown(card, { key: ' ' })).toBe(false)
+    fireEvent.keyDown(card, { key: ' ', repeat: true })
+    expect(onClick).toHaveBeenCalledTimes(1)
+    fireEvent.keyUp(card, { key: ' ' })
+    expect(onClick).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancels Space on blur and respects keyboard handlers that prevent activation', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    render(<>
+      <Card interactive onClick={onClick} onKeyDown={event => {
+        if (event.key === 'Enter') event.preventDefault()
+      }}>Quest</Card>
+      <button>Elsewhere</button>
+    </>)
+    await user.tab()
+    await user.keyboard('{Enter}[Space>]')
+    await user.tab()
+    await user.tab({ shift: true })
+    await user.keyboard('[/Space]')
+    expect(onClick).not.toHaveBeenCalled()
+    await user.keyboard(' ')
+    expect(onClick).toHaveBeenCalledOnce()
+  })
+
+  it('preserves a custom role, tab order and keyboard behavior', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    render(<Card role="link" tabIndex={-1} onClick={onClick} onKeyDown={event => {
+      if (event.key === 'Enter') event.currentTarget.click()
+    }}>Open quest</Card>)
+    const link = screen.getByRole('link', { name: 'Open quest' })
+    expect(link).toHaveAttribute('tabindex', '-1')
+    link.focus()
+    await user.keyboard('{Enter} ')
+    expect(onClick).toHaveBeenCalledOnce()
+  })
+
+  it('does not activate an aria-disabled card with a pointer or keyboard', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    render(<Card interactive aria-disabled onClick={onClick}>Quest</Card>)
+    await user.click(screen.getByRole('button'))
+    await user.keyboard('{Enter} ')
+    expect(onClick).not.toHaveBeenCalled()
+  })
+
+  it('leaves static groups and hover decoration out of the tab order', async () => {
+    const user = userEvent.setup()
+    render(<>
+      <Card interactive>Preview</Card>
+      <Card role="group" aria-label="Quests"><button>Open quest</button></Card>
+    </>)
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(screen.getByRole('group')).not.toHaveAttribute('data-touch-target')
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Open quest' })).toHaveFocus()
   })
 
   it('has cursor:pointer style when interactive', () => {

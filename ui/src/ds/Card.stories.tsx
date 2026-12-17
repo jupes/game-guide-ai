@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { fn } from 'storybook/test'
+import { expect, fn, userEvent, within } from 'storybook/test'
 
+import { tabTo } from '../../.storybook/keyboard'
 import { Card } from './Card'
 
 const meta = {
@@ -51,6 +52,12 @@ export const Interactive: Story = {
     interactive: true,
     onClick: fn(),
     children: sampleContent,
+  },
+  play: async ({ canvasElement, args }) => {
+    const card = within(canvasElement).getByRole('button', { name: /Quest Log/ })
+    await tabTo(card)
+    await userEvent.keyboard('{Enter} ')
+    await expect(args.onClick).toHaveBeenCalledTimes(2)
   },
 }
 
