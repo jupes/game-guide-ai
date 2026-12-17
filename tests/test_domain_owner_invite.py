@@ -108,6 +108,10 @@ def test_private_invitation_output(monkeypatch, capsys):
 def test_private_password_input_matches_the_app(monkeypatch):
     from service.hashing import verify_password
 
+    try:
+        owner.password_library()
+    except OSError:
+        pytest.skip("Cloud Shell test requires libargon2-1")
     sample = "test-only Çanary 123"
     monkeypatch.setattr(owner.getpass, "getpass", lambda *args: sample)
     statement = owner.replacement_sql("pilot@example.org")
@@ -125,6 +129,7 @@ def test_password_mistake_never_reaches_database(monkeypatch, answers, capsys):
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr(owner, "owner_email", lambda: "pilot@example.org")
     monkeypatch.setattr(owner, "onboard", lambda *a: pytest.fail("database called"))
+    monkeypatch.setattr(owner, "password_library", object)
     entries = iter(answers)
     monkeypatch.setattr(owner.getpass, "getpass", lambda *a: next(entries))
     assert owner.main() == 1
@@ -146,6 +151,16 @@ def test_reset_rejects_account_arguments_or_an_unprotected_terminal(monkeypatch)
     assert owner.main() == 2
 
 
+def test_missing_library_does_not_collect_a_password(monkeypatch):
+    def missing():
+        raise OSError("libargon2.so.1 unavailable")
+
+    monkeypatch.setattr(owner, "password_library", missing)
+    monkeypatch.setattr(owner.getpass, "getpass", lambda *a: pytest.fail("password requested"))
+    with pytest.raises(OSError):
+        owner.replacement_sql("pilot@example.org")
+
+
 def test_no_password_echo_fallback(monkeypatch):
     import warnings
 
@@ -153,6 +168,7 @@ def test_no_password_echo_fallback(monkeypatch):
         warnings.warn("Echo off unavailable", owner.getpass.GetPassWarning, stacklevel=1)
         pytest.fail("attempted to read with echo")
 
+    monkeypatch.setattr(owner, "password_library", object)
     monkeypatch.setattr(owner.getpass, "getpass", unavailable)
     with pytest.raises(owner.getpass.GetPassWarning):
         owner.replacement_sql("pilot@example.org")

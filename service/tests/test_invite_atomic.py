@@ -271,6 +271,13 @@ def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthSt
         assert reset_for(email, "unused") == "RESET_NOT_APPLIED"
         assert store.get_credentials(email) == recovered
         assert store.get_user_by_email(email) == user
+        # Another login may share the email captured when the owner linked Google.
+        # Recovery must touch neither account in this ambiguous case.
+        with psycopg.connect(store._dsn) as conn:
+            conn.execute("INSERT INTO auth.users(email,password_hash) VALUES (%s, 'unchanged')", (other,))
+        assert reset_for(other, digest) == "RESET_NOT_APPLIED"
+        unchanged = store.get_credentials(other)
+        assert unchanged and unchanged[1] == "unchanged"
         with pytest.raises(InviteError):
             store.redeem_invite(token, other, "fake-" + marker)
     finally:

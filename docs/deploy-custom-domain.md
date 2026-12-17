@@ -344,7 +344,9 @@ Invitation mode never changes an account, links an identity or changes permissio
 ## Owner password recovery
 
 Only for a forgotten Game Guide password, in the same private Cloud Shell
-with the same direct owner and IAP checks described above. In a reviewed
+with the same direct owner and IAP checks described above. If the helper
+reports `ARGON2_REQUIRED`, install `libargon2-1` in Cloud Shell before
+trying again. No password is collected if the library is missing. In a reviewed
 checkout, run
 
 ```bash

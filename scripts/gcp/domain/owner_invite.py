@@ -87,11 +87,10 @@ COMMIT;
 """
 
 
-def encoded_password(password: str) -> str:
+def encoded_password(password: str, lib) -> str:
     """Use the system Argon2 library with the app's Argon2id parameters."""
-    from ctypes import CDLL, c_char_p, c_int, c_size_t, c_uint32, create_string_buffer
+    from ctypes import c_char_p, c_int, c_size_t, c_uint32, create_string_buffer
 
-    lib = CDLL("libargon2.so.1")
     encode = lib.argon2id_hash_encoded
     encode.argtypes = [
         c_uint32, c_uint32, c_uint32, c_char_p, c_size_t, c_char_p, c_size_t,
@@ -111,7 +110,14 @@ def encoded_password(password: str) -> str:
     return out.value.decode("ascii")
 
 
+def password_library():
+    from ctypes import CDLL
+
+    return CDLL("libargon2.so.1")
+
+
 def replacement_sql(email: str) -> str:
+    lib = password_library()
     # Fail before reading a password if the terminal can't disable echo.
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -120,7 +126,7 @@ def replacement_sql(email: str) -> str:
             raise ValueError("invalid length or contents")
         if first != getpass.getpass("Repeat new Game Guide password: "):
             raise ValueError("passwords did not match")
-    value = encoded_password(first)
+    value = encoded_password(first, lib)
     if not re.fullmatch(r"\$argon2id\$v=19\$m=65536,t=3,p=4\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}", value):
         raise ValueError("unexpected hash format")
     return RESET_SQL.replace("__ENCODED__", value)
@@ -235,7 +241,13 @@ def main() -> int:
     try:
         email = owner_email()
         stage = "NEW_PASSWORD"
-        statement = replacement_sql(email) if reset else SQL
+        try:
+            statement = replacement_sql(email) if reset else SQL
+        except OSError as exc:
+            if "libargon2.so.1" in str(exc):
+                print("ARGON2_REQUIRED — install libargon2-1 in Cloud Shell before trying again.", file=sys.stderr)
+                return 1
+            raise
         stage = "CLOUD_SQL"
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             value = onboard(email, Path(directory), statement)
