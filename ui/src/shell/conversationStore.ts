@@ -30,8 +30,39 @@ export interface Conversation {
 
 const NEW_CONVERSATION_TITLE = 'New conversation'
 
+const TITLE_WHITESPACE_OR_CONTROL = /[\s\p{Cc}]+/gu
+const TITLE_LEADING_MARKER = /^[\s\p{Cc}]*(?:#{1,6}|>+)[\s\p{Cc}]*/u
+
+// Repeated until nothing changes: removing one marker can join the halves of
+// another ("~__~" would otherwise leave "~~"). A single underscore stays, so
+// snake_case survives.
+function stripEmphasisMarkers(text: string): string {
+  let current = text
+  for (;;) {
+    const next = current.replace(/[*`]|~~|_{2,}/g, '')
+    if (next === current) return current
+    current = next
+  }
+}
+
+function stripLeadingMarkers(text: string): string {
+  let current = text
+  for (;;) {
+    const next = current.replace(TITLE_LEADING_MARKER, '')
+    if (next === current) return current
+    current = next
+  }
+}
+
+/** The title is rendered as plain text in the left navigation, so markdown
+ * syntax would show literally; collapse whitespace and control characters onto
+ * one line and cut on code points so astral characters are never split. */
 export function deriveConversationTitle(prompt: string): string {
-  return prompt.slice(0, 40).trim() || NEW_CONVERSATION_TITLE
+  const singleLine = stripLeadingMarkers(stripEmphasisMarkers(prompt))
+    .replace(TITLE_WHITESPACE_OR_CONTROL, ' ')
+    .trim()
+  const truncated = Array.from(singleLine).slice(0, 40).join('').trim()
+  return truncated || NEW_CONVERSATION_TITLE
 }
 
 function isChatMode(value: unknown): value is ChatMode {

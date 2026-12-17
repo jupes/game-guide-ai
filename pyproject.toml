@@ -63,6 +63,9 @@ test = [
     "pytest",
     "httpx",
     "pytest-cov",
+    # Property-based tests (service/tests/test_*_properties.py and ingestion's):
+    # generated inputs with shrinking, beside the example-based tests.
+    "hypothesis>=6.100,<7",
     # The media Cloud Storage adapter's tests hold their fake to the real client.
     "game-guide-ai[gcs]",
 ]
@@ -76,6 +79,7 @@ dev = [
     # Parallel test workers for the CI unit/coverage step (agent-forge-harness-eddy):
     # `-n auto --dist loadfile` keeps each module's fixtures in one worker.
     "pytest-xdist",
+    "hypothesis>=6.100,<7",
     "ruff",
     "mypy",
     "game-guide-ai[gcs]",

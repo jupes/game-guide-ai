@@ -21,7 +21,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 # Env-overridable tuning knobs live in the single top-level config module.
 # DEFAULT_MODEL is re-exported here for `from .generate import DEFAULT_MODEL`.
 from config import ATTACHMENT_MAX_CHARS, CONTEXT_TOP_N, DEFAULT_MODEL, SNIPPET_MAX
-from ingestion.retrieval import RetrievalResult
+from ingestion.retrieval import RetrievalResult, RetrievedChunk
 
 from . import provider_deadline
 from .attachments import cap_text
@@ -304,17 +304,44 @@ def context_texts(result: RetrievalResult, top_n: int = CONTEXT_TOP_N) -> list[s
     return [result.text_for(c).strip() for c in result.chunks[:top_n]]
 
 
+def _source_key(c: RetrievedChunk) -> str:
+    return c.entity_name or c.section or c.chunk_id
+
+
+def _source_numbers(result: RetrievalResult, top_n: int) -> list[int]:
+    """The 1-based source number for each chunk in `result.chunks[:top_n]`.
+
+    Shared by `build_context` and `build_sources` (via `_source_key`) so the
+    numbers the model sees cannot drift from the reader's source list. Chunks
+    sharing a source reuse the number of the first one.
+    """
+    by_key: dict[str, int] = {}
+    numbers: list[int] = []
+    for c in result.chunks[:top_n]:
+        key = _source_key(c)
+        if key not in by_key:
+            by_key[key] = len(by_key) + 1
+        numbers.append(by_key[key])
+    return numbers
+
+
 def build_context(result: RetrievalResult, top_n: int = CONTEXT_TOP_N) -> str:
-    """Numbered source blocks with FULL chunk text, for the LLM context."""
+    """Numbered source blocks with FULL chunk text, for the LLM context. The
+    number is the 1-based position of the chunk's source in `build_sources`:
+    the reader's source list is deduplicated and numbered by position, so
+    numbering chunks instead would make inline citations point at nothing or
+    the wrong source. Chunks sharing a source share a number and all keep
+    their text."""
     blocks: list[str] = []
+    numbers = _source_numbers(result, top_n)
     # strict=False is the intent, not an oversight: context_texts() returns only
     # the first `top_n` chunks' text, so the zip truncates result.chunks to the
     # context window on purpose.
-    for i, (c, text) in enumerate(
-        zip(result.chunks, context_texts(result, top_n), strict=False), start=1,
+    for c, text, n in zip(
+        result.chunks, context_texts(result, top_n), numbers, strict=False,
     ):
         label = c.entity_name or c.section or c.chapter or c.content_type
-        blocks.append(f"[{i}] ({label}): {text}")
+        blocks.append(f"[{n}] ({label}): {text}")
     return "\n\n".join(blocks)
 
 
@@ -325,9 +352,10 @@ def assemble_context(
 ) -> str:
     """The exact string sent to the LLM as "Sources:" — corpus chunks via
     `build_context`, plus an uploaded attachment (if any) appended as its own
-    numbered source continuing the [1..N] sequence (swe1.6 / 08il). Extracted
-    (D2, agent-forge-harness-b8o.1) from `generate_node`'s inline block so both
-    the graph and the eval capture harness build the identical string the LLM
+    numbered source continuing the sequence of source numbers (swe1.6 / 08il):
+    one past the deduplicated sources, which is where `cite_node` lists it
+    for the reader. Extracted (D2, agent-forge-harness-b8o.1) from
+    `generate_node`'s inline block so both the graph and the eval capture harness build the identical string the LLM
     actually saw — see `service/tests/test_generate_context_assembly.py` for
     the characterization tests proving this is behavior-preserving.
 
@@ -339,7 +367,7 @@ def assemble_context(
         return context
     capped = cap_text(attachment_context, ATTACHMENT_MAX_CHARS)
     label = attachment_label or "your attachment"
-    n = len(context_texts(result, top_n)) + 1
+    n = len(build_sources(result, top_n)) + 1
     attachment_block = f"[{n}] (Attachment — {label}): {capped}"
     return f"{context}\n\n{attachment_block}" if context else attachment_block
 
@@ -363,7 +391,7 @@ def build_sources(result: RetrievalResult, top_n: int = CONTEXT_TOP_N) -> list[S
     seen: set[str] = set()
     sources: list[Source] = []
     for c in result.chunks[:top_n]:
-        key = c.entity_name or c.section or c.chunk_id
+        key = _source_key(c)
         if key in seen:
             continue
         seen.add(key)

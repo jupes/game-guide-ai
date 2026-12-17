@@ -212,17 +212,41 @@ def normalize_entity_name(caps: str) -> str:
     return cleaned.title().replace("'S", "'s")
 
 
+def _split_long_line(line: str, max_chars: int) -> list[str]:
+    """Break a line longer than max_chars into pieces of at most max_chars.
+
+    Prefer the last space at or before the cap so words stay whole; a run with
+    no space falls back to a hard cut at max_chars.
+    """
+    pieces: list[str] = []
+    rest = line
+    while len(rest) > max_chars:
+        cut = rest.rfind(" ", 0, max_chars + 1)
+        if cut <= 0:
+            cut = max_chars
+        pieces.append(rest[:cut])
+        rest = rest[cut + 1:] if rest[cut:cut + 1] == " " else rest[cut:]
+    if rest or not pieces:
+        pieces.append(rest)
+    return pieces
+
+
 def split_paragraph_chunks(lines: list[str], max_chars: int) -> list[str]:
-    """Greedy-pack body lines into chunks of <= max_chars (never splits a line)."""
+    """Greedy-pack body lines into chunks of <= max_chars.
+
+    Only a line that alone exceeds max_chars is split (_split_long_line).
+    """
     chunks: list[str] = []
     buf: list[str] = []
     n = 0
     for ln in lines:
-        if n + len(ln) > max_chars and buf:
-            chunks.append("\n".join(buf))
-            buf, n = [], 0
-        buf.append(ln)
-        n += len(ln) + 1
+        pieces = _split_long_line(ln, max_chars) if len(ln) > max_chars else [ln]
+        for piece in pieces:
+            if n + len(piece) > max_chars and buf:
+                chunks.append("\n".join(buf))
+                buf, n = [], 0
+            buf.append(piece)
+            n += len(piece) + 1
     if buf:
         chunks.append("\n".join(buf))
     return chunks
