@@ -1,12 +1,13 @@
 """One-time Realm Tavern owner onboarding from a private Google Cloud Shell.
 
-Run with --invite-if-missing in an interactive shell. Never run in CI, record
-the terminal or share the output link. No file outside the scratch directory
-is modified. The only database write possible is a new, expiring DM invite.
+Use --invite-if-missing for onboarding or --reset-my-password for the owner's
+existing unlinked password account. Never run in CI, record the terminal or
+share the output link. Neither mode can accept an arbitrary account address.
 """
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import warnings
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -57,6 +59,71 @@ SELECT CASE WHEN EXISTS (SELECT 1 FROM matched WHERE linked) THEN 'GOOGLE_LINKED
             ELSE COALESCE((SELECT token FROM issued), 'RECENT_INVITE') END;
 COMMIT;
 """
+
+
+# Keep the hash out of SQL text and command arguments. COPY uses the private
+# psql input stream. Only the password hash of the signed-in owner may change.
+RESET_SQL = r"""
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+SET LOCAL statement_timeout = '8s';
+SET LOCAL search_path = pg_catalog;
+CREATE TEMP TABLE owner_replacement (encoded text NOT NULL) ON COMMIT DROP;
+COPY owner_replacement FROM STDIN;
+__ENCODED__
+\.
+LOCK TABLE auth.identities IN SHARE MODE;
+WITH changed AS (
+    UPDATE auth.users u SET password_hash = (SELECT encoded FROM pg_temp.owner_replacement)
+    WHERE lower(u.email) = lower(:'owner') AND u.has_password
+      AND NOT EXISTS (
+          SELECT 1 FROM auth.identities i WHERE i.provider = 'google'
+          AND (i.user_id = u.id OR lower(i.email_at_link) = lower(:'owner'))
+      )
+    RETURNING u.id
+)
+SELECT CASE WHEN EXISTS (SELECT 1 FROM changed) THEN 'PASSWORD_UPDATED' ELSE 'RESET_NOT_APPLIED' END;
+COMMIT;
+"""
+
+
+def encoded_password(password: str) -> str:
+    """Use the system Argon2 library with the app's Argon2id parameters."""
+    from ctypes import CDLL, c_char_p, c_int, c_size_t, c_uint32, create_string_buffer
+
+    lib = CDLL("libargon2.so.1")
+    encode = lib.argon2id_hash_encoded
+    encode.argtypes = [
+        c_uint32, c_uint32, c_uint32, c_char_p, c_size_t, c_char_p, c_size_t,
+        c_size_t, c_char_p, c_size_t,
+    ]
+    encode.restype = c_int
+    verify = lib.argon2id_verify
+    verify.argtypes = [c_char_p, c_char_p, c_size_t]
+    verify.restype = c_int
+    salt = os.urandom(16)
+    raw = password.encode("utf-8")
+    out = create_string_buffer(256)
+    if encode(3, 65536, 4, raw, len(raw), salt, len(salt), 32, out, len(out)) != 0:
+        raise ValueError("hash failed")
+    if verify(out.value, raw, len(raw)) != 0:
+        raise ValueError("hash did not verify")
+    return out.value.decode("ascii")
+
+
+def replacement_sql(email: str) -> str:
+    # Fail before reading a password if the terminal can't disable echo.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        first = getpass.getpass(f"New Game Guide password for {email} (8–1024 characters): ")
+        if not 8 <= len(first) <= 1024 or first.isspace() or "\x00" in first:
+            raise ValueError("invalid length or contents")
+        if first != getpass.getpass("Repeat new Game Guide password: "):
+            raise ValueError("passwords did not match")
+    value = encoded_password(first)
+    if not re.fullmatch(r"\$argon2id\$v=19\$m=65536,t=3,p=4\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}", value):
+        raise ValueError("unexpected hash format")
+    return RESET_SQL.replace("__ENCODED__", value)
 
 
 def client_env(account: str | None = None) -> dict[str, str]:
@@ -108,7 +175,7 @@ def credentials(dsn: str) -> tuple[str, str]:
     return user, password
 
 
-def query(socket: Path, email: str, user: str, password: str) -> str:
+def query(socket: Path, email: str, user: str, password: str, statement: str = SQL) -> str:
     # Use a private, anonymous in-memory file. Never put the DSN or password
     # in argv, the process environment, shell history or error output.
     with tempfile.TemporaryFile(dir="/dev/shm") as pgpass:
@@ -119,13 +186,13 @@ def query(socket: Path, email: str, user: str, password: str) -> str:
         result = subprocess.run(
             ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", f"owner={email}",
              "-h", str(socket), "-U", user, "-d", DATABASE],
-            input=SQL, text=True, capture_output=True, check=True, timeout=30, pass_fds=(fd,),
+            input=statement, text=True, capture_output=True, check=True, timeout=30, pass_fds=(fd,),
             env={"PATH": os.environ["PATH"], "PGPASSFILE": f"/proc/self/fd/{fd}", "PGCONNECT_TIMEOUT": "12"},
         )
     return result.stdout.strip()
 
 
-def onboard(email: str, directory: Path) -> str:
+def onboard(email: str, directory: Path, statement: str) -> str:
     binary = directory / "proxy"
     with urllib.request.urlopen(PROXY, timeout=45) as download:
         data = download.read(80 * 1024 * 1024)
@@ -143,7 +210,7 @@ def onboard(email: str, directory: Path) -> str:
                 if (socket / ".s.PGSQL.5432").is_socket():
                     dsn = cloud("secrets", "versions", "access", "latest", "--secret=database-url", account=email)
                     user, password = credentials(dsn)
-                    return query(socket, email, user, password)
+                    return query(socket, email, user, password, statement)
                 if proxy.poll() is not None:
                     break
                 time.sleep(0.1)
@@ -157,15 +224,26 @@ def onboard(email: str, directory: Path) -> str:
 
 
 def main() -> int:
-    if sys.argv[1:] != ["--invite-if-missing"] or not sys.stdout.isatty() or os.environ.get("CI"):
-        print("Use --invite-if-missing only in a private Cloud Shell terminal.", file=sys.stderr)
+    reset = sys.argv[1:] == ["--reset-my-password"]
+    if (not reset and sys.argv[1:] != ["--invite-if-missing"]) or not sys.stdout.isatty() or os.environ.get("CI"):
+        print("Use --invite-if-missing or --reset-my-password in a private Cloud Shell.", file=sys.stderr)
+        return 2
+    if reset and not (sys.stdin.isatty() and sys.stderr.isatty()):
+        print("Password reset needs an interactive terminal.", file=sys.stderr)
         return 2
     stage = "OWNER_CHECK"
     try:
         email = owner_email()
+        stage = "NEW_PASSWORD"
+        statement = replacement_sql(email) if reset else SQL
         stage = "CLOUD_SQL"
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-            value = onboard(email, Path(directory))
+            value = onboard(email, Path(directory), statement)
+        if reset:
+            if value not in {"PASSWORD_UPDATED", "RESET_NOT_APPLIED"}:
+                raise ValueError("unexpected output")
+            print(value)
+            return 0 if value == "PASSWORD_UPDATED" else 1
         if value in {"GOOGLE_LINKED", "PASSWORD_ACCOUNT", "ACCOUNT_EXISTS", "RECENT_INVITE"}:
             print(value)
         elif re.fullmatch(r"[A-Za-z0-9_-]{43}", value):

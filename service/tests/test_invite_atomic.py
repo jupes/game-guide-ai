@@ -214,7 +214,8 @@ def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthSt
     import psycopg
     from psycopg import sql
 
-    from scripts.gcp.domain.owner_invite import SQL
+    from scripts.gcp.domain.owner_invite import RESET_SQL, SQL
+    from service.hashing import hash_password, verify_password
 
     def run_for(address: str) -> str:
         with psycopg.connect(store._dsn, autocommit=True) as conn:
@@ -230,6 +231,24 @@ def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthSt
             return result
 
     marker = uuid.uuid4().hex
+    def reset_for(address: str, digest: str) -> str:
+        # psql handles the embedded COPY block in Cloud Shell. Use psycopg's
+        # COPY protocol for the same statements on the migrated CI database.
+        before, rest = RESET_SQL.split("COPY owner_replacement FROM STDIN;")
+        after = rest.split("\\.", 1)[1]
+        with psycopg.connect(store._dsn, autocommit=True) as conn:
+            conn.execute(before)
+            with conn.cursor().copy("COPY owner_replacement FROM STDIN") as copy:
+                copy.write_row((digest,))
+            cursor = conn.execute(after.replace(":'owner'", sql.Literal(address).as_string(conn)))
+            while cursor.description is None:
+                assert cursor.nextset()
+            row = cursor.fetchone()
+            assert row is not None
+            while cursor.nextset():
+                pass
+            return row[0]
+
     email = f"owner-{marker}@example.org"
     other = f"linked-{marker}@example.org"
     token = run_for(email)
@@ -241,9 +260,16 @@ def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthSt
         assert run_for(email) == "RECENT_INVITE"
         user = store.redeem_invite(token, email, "fake-" + marker)
         assert user.role == "dm" and run_for(email.upper()) == "PASSWORD_ACCOUNT"
+        digest = hash_password("new-" + marker)
+        assert reset_for(other, digest) == "RESET_NOT_APPLIED"
+        assert reset_for(email.upper(), digest) == "PASSWORD_UPDATED"
+        recovered = store.get_credentials(email)
+        assert recovered and recovered[0] == user and verify_password(recovered[1], "new-" + marker)
         assert store.link_google(user.id, marker, other)
         assert run_for(other.upper()) == "GOOGLE_LINKED"
         assert run_for(email) == "PASSWORD_ACCOUNT"
+        assert reset_for(email, "unused") == "RESET_NOT_APPLIED"
+        assert store.get_credentials(email) == recovered
         assert store.get_user_by_email(email) == user
         with pytest.raises(InviteError):
             store.redeem_invite(token, other, "fake-" + marker)

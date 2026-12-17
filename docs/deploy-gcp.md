@@ -753,35 +753,17 @@ is then unreachable until step 3 deletes it.
 
 ## 11. A tester forgot their password
 
-**There is no password reset.** It needs outbound email, which the pilot does
-not have, and there is no admin reset command. Minting a second invite does not
-help on its own: signup rejects an email that already has an account
-(`EmailTaken`, 409). The invite remains unused, but it cannot create a second
-account with that email until the old account is deleted.
+There is no email-based password reset. A tester who already linked Google
+can use Google sign-in. A fresh invite cannot recover an existing account,
+because the app enforces unique login addresses. Preserve the account and
+its history during any recovery request. Deleting a user cascades to their
+conversations, messages and attachments.
 
-Recovery is **delete the account, then re-invite** — and it is destructive. Set
-the shell up as in §10 first; `$SVC_URL` matters here because `--base-url`
-otherwise defaults to `http://localhost:8000` and mints a link to nowhere.
-
-```bash
-# 1. Delete. This CASCADES: their conversations, messages and attachments go too.
-psql "$PROXY" -c "DELETE FROM auth.users WHERE lower(email) = lower('them@example.com');"
-
-# 2. Mint a fresh invite for the same person (--role dm to restore GM access).
-python -m service.admin_invites create --role player --base-url "$SVC_URL"
-```
-
-They sign up again with the same email — now unused — and start with empty
-history. Tell them that before you do it.
-
-No secret rotation and no drain here: this is a cooperative user, not an
-adversary with a live session, so there is nothing to race. If you are *not*
-sure the account is uncompromised, treat it as §10 instead.
-
-A tester who has **linked Google** (section 14) does not need this: they can sign in
-with Google instead of a reset. A tester who signed up **with Google** has no password
-to forget, so there is nothing to recover; if they lose that Google account, the
-recovery is this section (delete, then re-invite).
+Only the directly admitted project owner with an existing, unlinked password
+account can use the [private Cloud Shell recovery
+command](deploy-custom-domain.md#owner-password-recovery). Other accounts
+need separate operator review. If you suspect a compromised account, use
+the incident procedure in §10.
 
 ## 12. The job scheduler (DEFERRED — `1kg.9.5`)
 
@@ -1113,7 +1095,7 @@ start), and disable the old secret in the console.
 **Remove one tester's link** (they lost the Google account, or it is compromised; see
 also §10): `DELETE FROM auth.identities WHERE user_id = <id> AND provider = 'google';`
 There is no unlink in the app. A Google-only account (`has_password = false`) is then
-unreachable until you delete it and re-invite (§11).
+unreachable without a separate recovery procedure (§11).
 
 **Known limitation, until a follow-up lands.** A Google-only account has no password,
 so it cannot pass the re-authentication that a seat's Remove and a document's delete

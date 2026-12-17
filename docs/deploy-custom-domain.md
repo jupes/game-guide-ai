@@ -339,4 +339,30 @@ valid for 15 minutes. Anyone with the link and app access can redeem it.
 Keep it out of chat, recordings and logs. Open it in the browser already
 admitted to the domain. Use the password form to create the GM account,
 then link Google from Profile so actions requiring a password stay available.
-The helper never changes an account, links an identity or changes permissions.
+Invitation mode never changes an account, links an identity or changes permissions.
+
+## Owner password recovery
+
+Only for a forgotten Game Guide password, in the same private Cloud Shell
+with the same direct owner and IAP checks described above. In a reviewed
+checkout, run
+
+```bash
+python3 -I scripts/gcp/domain/owner_invite.py --reset-my-password
+```
+
+Use a new, unique app password at the two hidden prompts. The helper uses
+the system Argon2 library (`libargon2.so.1`) and verifies the new hash before
+opening the database connection. Only the hash is sent through the proxy.
+The SQL changes the existing account's password only when the signed-in
+Google address matches its login address ignoring case, the account already
+has a password, and neither the account nor the address has a Google link.
+There is no target email argument. Roles, workspace content and Google links
+are preserved. The operation leaves current signed sessions active. Use
+the [incident procedure](deploy-gcp.md#10-incident--a-leaked-invite-or-a-compromised-account)
+if access by another person is suspected.
+
+After `PASSWORD_UPDATED`, sign in with the email and new app password on
+[Realm Tavern](https://realmtavern.com/). Link Google under **Profile →
+Google account**. `RESET_NOT_APPLIED` means no matching unlinked password
+account was updated. Check the Google account selected in Cloud Shell.
