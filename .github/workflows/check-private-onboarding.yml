@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: f89fde6578b36cc47fd246dbbc28c42cd726e5b0
+          ref: 120e7c145e703e1e3bdd1cf1b3f22a198aa14ab0
           persist-credentials: false
       - name: Verify operator script and pinned Cloud SQL proxy download
         run: |
@@ -62,7 +62,21 @@ jobs:
           assert psql("SELECT count(*) FROM auth.invites WHERE role='dm' AND expires_at-created_at=interval '15 minutes';") == "1"
           psql("INSERT INTO auth.users(email, password_hash,role) VALUES ('PILOT@example.org','dummy','dm');")
           assert run(0) == "PASSWORD_ACCOUNT"
+          import getpass
+          fake = "sample-check-credential"
+          getpass.getpass = lambda prompt: fake
+          sql = helper.replacement_sql("pilot@example.org")
+          assert fake not in sql
+          def reset(email):
+              return helper.query(Path("127.0.0.1"), email, user, password, sql)
+          assert reset("someone-else@example.org") == "RESET_NOT_APPLIED"
+          assert reset("pilot@example.org") == "PASSWORD_UPDATED"
+          assert psql("SELECT count(*) FROM auth.users WHERE role='dm' AND email='PILOT@example.org' AND password_hash LIKE '$argon2id$%';") == "1"
+          assert psql("SELECT count(*) FROM auth.invites;") == "1"
+          print("Verified password change without a new account, role change or invite")
           psql("INSERT INTO auth.identities(provider, subject, user_id,email_at_link) SELECT 'google','subject',id,'pilot@example.org' FROM auth.users;")
           assert run(0) == "GOOGLE_LINKED"
+          assert reset("pilot@example.org") == "RESET_NOT_APPLIED"
+          print("Unrelated and linked account resets rejected")
           print("Concurrent issue, recent invite, existing password, linked account and psql handoff passed")
           PY
