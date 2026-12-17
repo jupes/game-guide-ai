@@ -20,9 +20,12 @@ def test_credentials_are_limited_to_the_app_socket():
 
 @pytest.mark.parametrize("missing", ["owner", "iap", "conditional", "other", "neither"])
 def test_require_project_owner_and_direct_iap_user(monkeypatch, missing):
-    def cloud(*args):
+    def cloud(*args, account=None):
+        if args[0] == "config":
+            return "{}"
         if args[0] == "auth":
             return "owner@example.org"
+        assert account == "owner@example.org"
         project = args[0] == "projects"
         role = "roles/owner" if project else "roles/iap.httpsResourceAccessor"
         binding = {"role": role, "members": ["user:owner@example.org"]}
@@ -38,6 +41,33 @@ def test_require_project_owner_and_direct_iap_user(monkeypatch, missing):
     else:
         with pytest.raises(ValueError):
             owner.owner_email()
+
+
+def test_proxy_and_gcloud_are_pinned_and_private(monkeypatch):
+    monkeypatch.setenv("CSQL_PROXY_ADDRESS", "0.0.0.0")
+    monkeypatch.setenv("CLOUDSDK_CORE_LOG_HTTP", "true")
+    env = owner.client_env("pilot@example.org")
+    assert env["CLOUDSDK_CORE_ACCOUNT"] == "pilot@example.org"
+    assert env["CLOUDSDK_CORE_LOG_HTTP"] == "false"
+    assert env["CLOUDSDK_CORE_DISABLE_FILE_LOGGING"] == "true"
+    assert not any(key.startswith("CSQL_PROXY_") for key in env)
+
+
+@pytest.mark.parametrize("key", [
+    "access_token", "access_token_file", "credential_file_override", "impersonate_service_account",
+])
+def test_reject_gcloud_overrides_before_iam_and_secret_reads(monkeypatch, key):
+    def cloud(*args):
+        assert args[0] == "config"
+        return json.dumps({"auth": {key: "override"}})
+
+    monkeypatch.setattr(owner, "cloud", cloud)
+    with pytest.raises(ValueError, match="override"):
+        owner.owner_email()
+    monkeypatch.setenv(f"CLOUDSDK_AUTH_{key.upper()}", "override")
+    monkeypatch.setattr(owner, "cloud", lambda *args: pytest.fail("gcloud ran with an override"))
+    with pytest.raises(ValueError, match="override"):
+        owner.owner_email()
 
 
 def test_private_invitation_output(monkeypatch, capsys):

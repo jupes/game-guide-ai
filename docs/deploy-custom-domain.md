@@ -325,7 +325,9 @@ compares the active address with the login email and Google email at link
 time, ignoring case. Other email addresses and aliases can have separate
 accounts. Stop if you want to recover an account under a different address.
 
-- `PASSWORD_ACCOUNT` means sign in with the existing password and link Google.
+- `PASSWORD_ACCOUNT` means sign in with the existing password. Check the
+  Google account section under Profile before linking. If another identity
+  is linked, leave it in place until you confirm which one you use.
 - `GOOGLE_LINKED` means check which Google identity the browser selected.
 - `ACCOUNT_EXISTS` means review sign-in options before trying again.
 - `RECENT_INVITE` means a live GM invite was issued in the last 15 minutes.

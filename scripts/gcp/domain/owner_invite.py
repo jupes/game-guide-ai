@@ -36,7 +36,7 @@ SET LOCAL statement_timeout = '8s';
 SET LOCAL search_path = pg_catalog;
 LOCK TABLE auth.invites IN SHARE ROW EXCLUSIVE MODE;
 WITH matched AS (
-    SELECT u.has_password, i.user_id IS NOT NULL AS linked
+    SELECT u.has_password, lower(i.email_at_link) = lower(:'owner') AS linked
     FROM auth.users u LEFT JOIN auth.identities i
       ON i.user_id = u.id AND i.provider = 'google'
     WHERE lower(u.email) = lower(:'owner') OR lower(i.email_at_link) = lower(:'owner')
@@ -59,14 +59,30 @@ COMMIT;
 """
 
 
-def cloud(*args: str) -> str:
+def client_env(account: str | None = None) -> dict[str, str]:
+    """Keep inherited proxy flags and client logging out of the credential path."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CSQL_PROXY_")}
+    env.update(CLOUDSDK_CORE_LOG_HTTP="false", CLOUDSDK_CORE_DISABLE_FILE_LOGGING="true")
+    if account:
+        env["CLOUDSDK_CORE_ACCOUNT"] = account
+    return env
+
+
+def cloud(*args: str, account: str | None = None) -> str:
     return subprocess.run(
         ["gcloud", *args, f"--project={PROJECT}", "--quiet"],
-        capture_output=True, text=True, check=True, timeout=45,
+        capture_output=True, text=True, check=True, timeout=45, env=client_env(account),
     ).stdout.strip()
 
 
 def owner_email() -> str:
+    # A configured account can differ from the principal used for API calls.
+    overrides = ("access_token", "access_token_file", "credential_file_override", "impersonate_service_account")
+    if any(os.environ.get(f"CLOUDSDK_AUTH_{key.upper()}") for key in overrides):
+        raise ValueError("credential override")
+    properties = json.loads(cloud("config", "list", "--format=json")).get("auth", {})
+    if any(properties.get(key) for key in overrides):
+        raise ValueError("credential override")
     email = cloud("auth", "list", "--filter=status:ACTIVE", "--format=value(account)")
     if not re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+", email):
         raise ValueError("active user")
@@ -76,7 +92,7 @@ def owner_email() -> str:
           "--service=realmtavern-backend"), "roles/iap.httpsResourceAccessor"),
     ]
     for args, role in policies:
-        bindings = json.loads(cloud(*args, "--format=json"))["bindings"]
+        bindings = json.loads(cloud(*args, "--format=json", account=email))["bindings"]
         if not any(b["role"] == role and "condition" not in b and f"user:{email}" in b["members"] for b in bindings):
             raise ValueError("direct owner and IAP access required")
     return email
@@ -119,13 +135,13 @@ def onboard(email: str, directory: Path) -> str:
     binary.chmod(0o700)
     with subprocess.Popen(
         [str(binary), "--gcloud-auth", "--unix-socket", str(directory), INSTANCE],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=client_env(email),
     ) as proxy:
         try:
             socket = directory / INSTANCE
             for _ in range(150):
                 if (socket / ".s.PGSQL.5432").is_socket():
-                    dsn = cloud("secrets", "versions", "access", "latest", "--secret=database-url")
+                    dsn = cloud("secrets", "versions", "access", "latest", "--secret=database-url", account=email)
                     user, password = credentials(dsn)
                     return query(socket, email, user, password)
                 if proxy.poll() is not None:

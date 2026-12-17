@@ -222,7 +222,9 @@ def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthSt
             cursor = conn.execute(statement)
             while cursor.description is None:
                 assert cursor.nextset()
-            result = cursor.fetchone()[0]
+            row = cursor.fetchone()
+            assert row is not None
+            result = row[0]
             while cursor.nextset():
                 pass
             return result
@@ -234,13 +236,14 @@ def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthSt
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
     try:
         invitation = store.get_invite(token)
-        assert invitation and invitation.role == "dm"
+        assert invitation and invitation.role == "dm" and invitation.created_at is not None
         assert invitation.expires_at - invitation.created_at == timedelta(minutes=15)
         assert run_for(email) == "RECENT_INVITE"
         user = store.redeem_invite(token, email, "fake-" + marker)
         assert user.role == "dm" and run_for(email.upper()) == "PASSWORD_ACCOUNT"
         assert store.link_google(user.id, marker, other)
-        assert run_for(other.upper()) == run_for(email) == "GOOGLE_LINKED"
+        assert run_for(other.upper()) == "GOOGLE_LINKED"
+        assert run_for(email) == "PASSWORD_ACCOUNT"
         assert store.get_user_by_email(email) == user
         with pytest.raises(InviteError):
             store.redeem_invite(token, other, "fake-" + marker)
