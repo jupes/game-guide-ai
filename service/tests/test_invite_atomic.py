@@ -204,3 +204,81 @@ def test_redeeming_creates_the_account_and_marks_the_invite_spent(
         assert store.get_credentials(f"absent-{marker}@example.com") is None
     finally:
         _cleanup(store, invite.token, [email])
+
+
+@needs_db
+def test_cloud_shell_owner_invite_preserves_existing_users(store: PostgresAuthStore) -> None:
+    """Execute the operator's SQL on the migrated schema, then redeem through the normal store."""
+    import re
+
+    import psycopg
+    from psycopg import sql
+
+    from scripts.gcp.domain.owner_invite import RESET_SQL, SQL
+    from service.hashing import hash_password, verify_password
+
+    def run_for(address: str) -> str:
+        with psycopg.connect(store._dsn, autocommit=True) as conn:
+            statement = SQL.replace(":'owner'", sql.Literal(address).as_string(conn))
+            cursor = conn.execute(statement)
+            while cursor.description is None:
+                assert cursor.nextset()
+            row = cursor.fetchone()
+            assert row is not None
+            result = row[0]
+            while cursor.nextset():
+                pass
+            return result
+
+    marker = uuid.uuid4().hex
+    def reset_for(address: str, digest: str) -> str:
+        # psql handles the embedded COPY block in Cloud Shell. Use psycopg's
+        # COPY protocol for the same statements on the migrated CI database.
+        before, rest = RESET_SQL.split("COPY owner_replacement FROM STDIN;")
+        after = rest.split("\\.", 1)[1]
+        with psycopg.connect(store._dsn, autocommit=True) as conn:
+            conn.execute(before)
+            with conn.cursor().copy("COPY owner_replacement FROM STDIN") as copy:
+                copy.write_row((digest,))
+            cursor = conn.execute(after.replace(":'owner'", sql.Literal(address).as_string(conn)))
+            while cursor.description is None:
+                assert cursor.nextset()
+            row = cursor.fetchone()
+            assert row is not None
+            while cursor.nextset():
+                pass
+            return row[0]
+
+    email = f"owner-{marker}@example.org"
+    other = f"linked-{marker}@example.org"
+    token = run_for(email)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
+    try:
+        invitation = store.get_invite(token)
+        assert invitation and invitation.role == "dm" and invitation.created_at is not None
+        assert invitation.expires_at - invitation.created_at == timedelta(minutes=15)
+        assert run_for(email) == "RECENT_INVITE"
+        user = store.redeem_invite(token, email, "fake-" + marker)
+        assert user.role == "dm" and run_for(email.upper()) == "PASSWORD_ACCOUNT"
+        digest = hash_password("new-" + marker)
+        assert reset_for(other, digest) == "RESET_NOT_APPLIED"
+        assert reset_for(email.upper(), digest) == "PASSWORD_UPDATED"
+        recovered = store.get_credentials(email)
+        assert recovered and recovered[0] == user and verify_password(recovered[1], "new-" + marker)
+        assert store.link_google(user.id, marker, other)
+        assert run_for(other.upper()) == "GOOGLE_LINKED"
+        assert run_for(email) == "PASSWORD_ACCOUNT"
+        assert reset_for(email, "unused") == "RESET_NOT_APPLIED"
+        assert store.get_credentials(email) == recovered
+        assert store.get_user_by_email(email) == user
+        # Another login may share the email captured when the owner linked Google.
+        # Recovery must touch neither account in this ambiguous case.
+        with psycopg.connect(store._dsn) as conn:
+            conn.execute("INSERT INTO auth.users(email,password_hash) VALUES (%s, 'unchanged')", (other,))
+        assert reset_for(other, digest) == "RESET_NOT_APPLIED"
+        unchanged = store.get_credentials(other)
+        assert unchanged and unchanged[1] == "unchanged"
+        with pytest.raises(InviteError):
+            store.redeem_invite(token, other, "fake-" + marker)
+    finally:
+        _cleanup(store, token, [email, other])
