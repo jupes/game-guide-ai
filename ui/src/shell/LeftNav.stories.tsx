@@ -1,5 +1,5 @@
 /**
- * LeftNav — mode chips, the conversation list, and the UserMenu.
+ * LeftNav — current channel, conversation list, and UserMenu.
  *
  * The conversation list is the part with states: it can be empty, it can be
  * long, one row can be selected, and one row can be in rename mode.
@@ -78,22 +78,21 @@ export const ChannelWithNoConversations: Story = {
   decorators: [withShell({ conversations: SAGE_THREAD, mode: 'rules' })],
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('button', { name: 'Rules' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
+    await expect(canvas.getByRole('heading', { name: 'Rules channel' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'New conversation' })).toBeEnabled()
     await expect(
       canvas.queryByRole('button', { name: /shield spell/ }),
     ).not.toBeInTheDocument()
   },
 }
 
-/** A player: the GM chip is not offered at all. */
+/** The player's current channel stays visible above the conversation list. */
 export const Player: Story = {
   decorators: [withShell({ conversations: SAGE_THREAD, selected: 0, role: 'player' })],
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.queryByRole('button', { name: 'GM' })).not.toBeInTheDocument()
+    await expect(canvas.getByRole('heading', { name: 'Sage channel' })).toBeVisible()
+    await expect(canvas.queryByRole('button', { name: /^(Sage|Spell|Rules|GM)$/ })).toBeNull()
   },
 }
 

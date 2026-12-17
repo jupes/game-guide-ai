@@ -2,7 +2,9 @@ import { StrictMode } from 'react'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ThemeProvider } from '../ds/theme'
 import type { Conversation as ServerConversation } from '../gm/contracts'
+import { AppHeader } from './AppHeader'
 import { AppNavProvider } from './AppNav'
 import { ChatPane } from './ChatPane'
 import { ConversationIndexProvider } from './conversationIndex'
@@ -19,6 +21,7 @@ const page = (items: unknown[], cursor: string | null = null): Response =>
   Response.json({ schema_version: 1, items, next_cursor: cursor })
 const nav = () => screen.getByRole('navigation', { name: 'Main navigation' })
 const button = (name: string) => within(nav()).getByRole('button', { name })
+const channel = (name: string) => within(screen.getByRole('navigation', { name: 'Channels' })).getByRole('button', { name })
 
 function user(id: string, role: UserRole = 'dm'): CurrentUserContextValue {
   return {
@@ -33,6 +36,7 @@ function IndexApp({ identity, store, fetchImpl, withChat = false }: {
   return <StrictMode><CurrentUserContext.Provider value={identity}>
     <AppNavProvider><ConversationStoreProvider store={store}>
       <ConversationIndexProvider fetchImpl={fetchImpl}>
+        <ThemeProvider><AppHeader showSettings={false} /></ThemeProvider>
         <LeftNav />
         {withChat && <ChatPane />}
       </ConversationIndexProvider>
@@ -75,7 +79,7 @@ describe('DM conversation index', () => {
     render(<IndexApp identity={user('ada')} store={store} fetchImpl={fetchImpl} />)
     await screen.findByRole('button', { name: 'Unsorted conversation' })
     expect(nav().innerHTML.replace(/_r_[^_]*_/g, 'generated')).toBe(markup)
-    await userEvent.click(button('Rules'))
+    await userEvent.click(channel('Rules'))
     expect(button('Known Rules')).toHaveAttribute('aria-pressed', 'true')
     expect(button('Unsorted conversation')).toBeVisible()
     expect(screen.queryByText('Local title')).toBeNull()
@@ -160,7 +164,7 @@ describe('DM conversation index', () => {
     const action = userEvent.setup()
     render(<IndexApp identity={user('ada')} store={new MemoryConversationStore()} fetchImpl={fetchImpl} withChat />)
     await screen.findByRole('group', { name: 'Other conversations' })
-    await action.click(button('Spell'))
+    await action.click(channel('Spell'))
     await action.click(button('An unclassified thread'))
     for (const question of ['First question', 'Second question', 'Third question']) {
       await action.type(screen.getByPlaceholderText('Ask…'), question)

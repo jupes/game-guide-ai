@@ -15,9 +15,9 @@ Landing ── "Enter the Tavern" ─▶ Workspace                    Profile (s
 
 - **Navigation** is `AppNavContext` (`src/shell/AppNav.tsx`): `screen`
   (`landing | workspace | profile`), `mode`, `conversationId`. No URL routing.
-- **Channel switching** lives in the **AppHeader** band (swe1.4), not the LeftNav; each
-  channel has a distinct accent color (swe1.3, `modes.ts` + `modeAccents.css`). The header
-  reserves an empty slot for future note-taking / GM-lore nav (swe1.5).
+- **Channel switching** lives in the **AppHeader** band at every workspace width.
+  LeftNav names the active channel above its conversations, including in the drawer.
+  Each channel has a distinct accent color (`modes.ts` + `modeAccents.css`).
 - **Model picker and theme toggle** (light Parchment / dark Tavern) sit at the right of
   the **AppHeader** band on the wide layout, and in the LeftNav drawer on the narrow one
   (below). The theme is persisted to `localStorage`.
@@ -29,7 +29,7 @@ Landing ── "Enter the Tavern" ─▶ Workspace                    Profile (s
     (focus moves in, Tab wraps, Escape and the scrim close it, the chrome and the chat
     are `inert` behind it). The model picker and theme toggle move into the drawer as a
     "Settings" group; the AppHeader keeps only the channels. The drawer closes on
-    navigation (a mode, a conversation, New conversation), never on a setting, and its
+    navigation (choosing or starting a conversation, opening a panel), never on a setting, and its
     open state is never stored anywhere.
   - **Below 600px** (`PHONE_MEDIA`, the bead's phone rule) every in-scope surface is one
     column with 44px targets: the auth screens stack, card actions span the card, and

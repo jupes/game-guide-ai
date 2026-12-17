@@ -47,11 +47,11 @@ function makeUserState(role: 'dm' | 'player' = 'player'): CurrentUserContextValu
   }
 }
 
-function renderLeftNav(navState: AppNavState, store = new MemoryConversationStore()) {
+function renderLeftNav(navState: AppNavState, store = new MemoryConversationStore(), role: 'dm' | 'player' = 'player') {
   return render(
     <ThemeProvider>
       <AppNavContext.Provider value={navState}>
-        <CurrentUserContext.Provider value={makeUserState()}>
+        <CurrentUserContext.Provider value={makeUserState(role)}>
           <ConversationStoreProvider store={store}>
             <LeftNav />
           </ConversationStoreProvider>
@@ -61,108 +61,18 @@ function renderLeftNav(navState: AppNavState, store = new MemoryConversationStor
   )
 }
 
-describe('LeftNav (#13)', () => {
-  // channel-chats CP-D: the GM channel is DM-only, so the mode list is
-  // role-aware — 4 labels for a dm, 3 for a player.
-  it('renders all 4 mode labels for a dm-role user', () => {
-    const navState = makeNavState()
-    const userState = makeUserState('dm')
-    render(
-      <ThemeProvider>
-        <AppNavContext.Provider value={navState}>
-          <CurrentUserContext.Provider value={userState}>
-            <ConversationStoreProvider store={new MemoryConversationStore()}>
-              <LeftNav />
-            </ConversationStoreProvider>
-          </CurrentUserContext.Provider>
-        </AppNavContext.Provider>
-      </ThemeProvider>,
-    )
-    expect(screen.getByText('Sage')).toBeInTheDocument()
-    expect(screen.getByText('Spell')).toBeInTheDocument()
-    expect(screen.getByText('Rules')).toBeInTheDocument()
-    expect(screen.getByText('GM')).toBeInTheDocument()
-  })
-
-  it('hides the GM mode chip from a player-role user', () => {
-    const navState = makeNavState()
-    const userState = makeUserState('player')
-    render(
-      <ThemeProvider>
-        <AppNavContext.Provider value={navState}>
-          <CurrentUserContext.Provider value={userState}>
-            <ConversationStoreProvider store={new MemoryConversationStore()}>
-              <LeftNav />
-            </ConversationStoreProvider>
-          </CurrentUserContext.Provider>
-        </AppNavContext.Provider>
-      </ThemeProvider>,
-    )
-    expect(screen.getByText('Sage')).toBeInTheDocument()
-    expect(screen.getByText('Spell')).toBeInTheDocument()
-    expect(screen.getByText('Rules')).toBeInTheDocument()
-    expect(screen.queryByText('GM')).not.toBeInTheDocument()
-  })
-
-  it('clicking the Spell chip calls setMode("spell")', async () => {
-    const setMode = vi.fn()
-    const navState = makeNavState({ setMode })
-    const userState = makeUserState()
-    render(
-      <ThemeProvider>
-        <AppNavContext.Provider value={navState}>
-          <CurrentUserContext.Provider value={userState}>
-            <ConversationStoreProvider store={new MemoryConversationStore()}>
-              <LeftNav />
-            </ConversationStoreProvider>
-          </CurrentUserContext.Provider>
-        </AppNavContext.Provider>
-      </ThemeProvider>,
-    )
-    await userEvent.click(screen.getByText('Spell'))
-    expect(setMode).toHaveBeenCalledWith('spell')
-  })
-
-  it('the Sage chip is marked selected when mode is sage', () => {
-    const navState = makeNavState({ mode: 'sage' })
-    const userState = makeUserState()
-    render(
-      <ThemeProvider>
-        <AppNavContext.Provider value={navState}>
-          <CurrentUserContext.Provider value={userState}>
-            <ConversationStoreProvider store={new MemoryConversationStore()}>
-              <LeftNav />
-            </ConversationStoreProvider>
-          </CurrentUserContext.Provider>
-        </AppNavContext.Provider>
-      </ThemeProvider>,
-    )
-    // The selected chip gets the chip--selected class
-    const sageChip = screen.getByText('Sage').closest('.chip')
-    expect(sageChip).toHaveClass('chip--selected')
-  })
-
-  // swe1.3 — each channel chip carries its distinct accent class so the
-  // selected fill / icon tint differs per mode.
-  it('applies each mode its accent modifier class', () => {
-    const navState = makeNavState({ mode: 'spell' })
-    render(
-      <ThemeProvider>
-        <AppNavContext.Provider value={navState}>
-          <CurrentUserContext.Provider value={makeUserState('dm')}>
-            <ConversationStoreProvider store={new MemoryConversationStore()}>
-              <LeftNav />
-            </ConversationStoreProvider>
-          </CurrentUserContext.Provider>
-        </AppNavContext.Provider>
-      </ThemeProvider>,
-    )
-    expect(screen.getByText('Sage').closest('.chip')).toHaveClass('mode-accent--verdigris')
-    const spellChip = screen.getByText('Spell').closest('.chip')
-    expect(spellChip).toHaveClass('mode-accent--arcane')
-    expect(spellChip).toHaveClass('chip--selected') // active mode fills with its accent
-    expect(screen.getByText('Rules').closest('.chip')).toHaveClass('mode-accent--gold')
-    expect(screen.getByText('GM').closest('.chip')).toHaveClass('mode-accent--ember')
+describe('LeftNav channel context', () => {
+  it.each([
+    ['sage', 'Sage', 'verdigris'],
+    ['spell', 'Spell', 'arcane'],
+    ['rules', 'Rules', 'gold'],
+    ['gm', 'GM', 'ember'],
+  ] as const)('names the active %s channel without adding a switch or a tab stop', (mode, label, accent) => {
+    renderLeftNav(makeNavState({ mode }), new MemoryConversationStore(), 'dm')
+    const heading = screen.getByRole('heading', { name: `${label} channel` })
+    expect(heading).toHaveAttribute('tabindex', '-1')
+    expect(heading).toHaveClass(`mode-accent--${accent}`)
+    expect(screen.queryByRole('button', { name: /^(Sage|Spell|Rules|GM)$/ })).toBeNull()
   })
 })
 
@@ -335,11 +245,10 @@ describe('TopBar theme ownership (eiio.3)', () => {
 
 describe('LeftNav onNavigate and settings (0rn, T-LN-1)', () => {
   function NavWithState({ onNavigate, store }: { onNavigate: () => void; store: MemoryConversationStore }) {
-    const [mode, setMode] = useState<AppNavState['mode']>('sage')
     const [conversationId, setConversationId] = useState<string | null>(null)
     return (
       <ThemeProvider>
-        <AppNavContext.Provider value={makeNavState({ mode, setMode, conversationId, setConversationId })}>
+        <AppNavContext.Provider value={makeNavState({ conversationId, setConversationId })}>
           <CurrentUserContext.Provider value={makeUserState('dm')}>
             <ConversationStoreProvider store={store}>
               <LeftNav onNavigate={onNavigate} settings={<div data-testid="nav-settings">settings</div>} />
@@ -366,9 +275,6 @@ describe('LeftNav onNavigate and settings (0rn, T-LN-1)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'New conversation' }))
     expect(onNavigate).toHaveBeenCalledTimes(2)
     expect(store.list('sage').some((c) => c.id !== existing.id)).toBe(true)
-
-    await userEvent.click(screen.getByRole('button', { name: 'Rules' }))
-    expect(onNavigate).toHaveBeenCalledTimes(3)
   })
 
   it('renders settings between the conversation list and the footer', () => {

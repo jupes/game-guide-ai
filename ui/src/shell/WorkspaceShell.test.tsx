@@ -289,6 +289,27 @@ describe('Escape precedence (T-WS-4, 4b, 4c, 5)', () => {
   })
 })
 
+describe('workspace channel selection', () => {
+  it.each([false, true])('switches only in the header and labels the current list (narrow: %s)', async (narrow) => {
+    await renderShell(narrow)
+    const header = screen.getByRole('navigation', { name: 'Channels' })
+    for (const name of ['Sage', 'Spell', 'Rules', 'GM']) {
+      expect(screen.getByRole('button', { name })).toBe(within(header).getByRole('button', { name }))
+    }
+    const spell = within(header).getByRole('button', { name: 'Spell' })
+    spell.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(spell).toHaveAttribute('aria-pressed', 'true')
+    expect(probe.nav?.mode).toBe('spell')
+    if (narrow) await openDrawer()
+    const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }))
+    expect(nav.getByRole('heading', { name: 'Spell channel' })).toBeVisible()
+    expect(nav.queryByRole('button', { name: /^(Sage|Spell|Rules|GM)$/ })).toBeNull()
+    expect(nav.getByRole('button', { name: 'New conversation' })).toBeEnabled()
+    expect(nav.queryByRole('button', { name: FIRST })).toBeNull()
+  })
+})
+
 describe('what closes the drawer: navigation only (T-WS-6, INF-8)', () => {
   it('picking a conversation closes it and opens that conversation', async () => {
     const { ids } = await renderShell(true)
@@ -296,14 +317,6 @@ describe('what closes the drawer: navigation only (T-WS-6, INF-8)', () => {
     await userEvent.click(within(drawer).getByRole('button', { name: SECOND }))
     expect(queryDialog()).toBeNull()
     expect(probe.nav?.conversationId).toBe(ids[1])
-  })
-
-  it('picking a mode closes it and switches the mode', async () => {
-    await renderShell(true)
-    const drawer = await openDrawer()
-    await userEvent.click(within(drawer).getByRole('button', { name: 'Spell' }))
-    expect(queryDialog()).toBeNull()
-    expect(probe.nav?.mode).toBe('spell')
   })
 
   it('New conversation closes it and selects the new conversation', async () => {

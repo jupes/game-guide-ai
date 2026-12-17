@@ -46,11 +46,10 @@ async function send(user: ReturnType<typeof userEvent.setup>, prompt: string): P
   await user.click(screen.getByRole('button', { name: 'Send message' }))
 }
 
-async function switchFromDrawer(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
-  await user.click(await screen.findByRole('button', { name: 'Open navigation' }))
-  const drawer = screen.getByRole('dialog', { name: 'Navigation' })
-  await user.click(within(drawer).getByRole('button', { name }))
-  expect(screen.queryByRole('dialog', { name: 'Navigation' })).toBeNull()
+async function switchFromHeader(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
+  const header = screen.getByRole('navigation', { name: 'Channels' })
+  await user.click(within(header).getByRole('button', { name }))
+  expect(within(header).getByRole('button', { name, pressed: true })).toBeVisible()
 }
 
 describe('channel selection and sends (I-15)', () => {
@@ -64,7 +63,7 @@ describe('channel selection and sends (I-15)', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('leaves Sage history behind and adopts the new Spell conversation from the phone drawer', async () => {
+  it('leaves Sage history behind and adopts the new Spell conversation from the phone header', async () => {
     const user = userEvent.setup()
     const store = new LocalStorageConversationStore(PLAYER)
     const sage = store.create('sage', 'Earlier Sage question')
@@ -75,7 +74,7 @@ describe('channel selection and sends (I-15)', () => {
     expect(turns[0]?.conversation_id).toBe(sage.id)
     const count = calls.length
 
-    await switchFromDrawer(user, 'Spell')
+    await switchFromHeader(user, 'Spell')
     expect(screen.queryByText('Answer in sage')).toBeNull()
     expect(store.list('spell')).toEqual([])
     await send(user, 'Ask Spell')
@@ -86,12 +85,12 @@ describe('channel selection and sends (I-15)', () => {
     expect(new LocalStorageConversationStore(PLAYER).list('spell')).toMatchObject([
       { id: 'cnv_new_spell', mode: 'spell', title: 'Ask Spell', boundPreference: 'auto' },
     ])
-    await switchFromDrawer(user, 'Sage')
+    await switchFromHeader(user, 'Sage')
     expect(screen.queryByText('Answer in spell')).toBeNull()
     expect(calls).toContain(`GET /conversations/${sage.id}/messages`)
   })
 
-  it('selects the latest destination row from both Landing and the drawer', async () => {
+  it('selects the latest destination row from both Landing and the header', async () => {
     const user = userEvent.setup()
     const store = new LocalStorageConversationStore(PLAYER)
     const older = store.create('spell', 'Older Spell question')
@@ -108,7 +107,7 @@ describe('channel selection and sends (I-15)', () => {
     await user.click(await screen.findByRole('button', { name: 'Sage' }))
     await send(user, 'A Sage turn')
     expect(await screen.findByText('Answer in sage')).toBeVisible()
-    await switchFromDrawer(user, 'Spell')
+    await switchFromHeader(user, 'Spell')
     await send(user, 'A Spell turn')
     expect(await screen.findByText('Answer in spell')).toBeVisible()
     expect(turns.map((turn) => turn.conversation_id)).toEqual([sage.id, newer.id])
@@ -117,8 +116,7 @@ describe('channel selection and sends (I-15)', () => {
     await user.click(await screen.findByRole('button', { name: 'Spell' }))
     await send(user, 'Return from Landing')
     expect(landing.turns[0]?.conversation_id).toBe(newer.id)
-    const header = screen.getByRole('navigation', { name: 'Channels' })
-    await user.click(within(header).getByRole('button', { name: 'Sage' }))
+    await switchFromHeader(user, 'Sage')
     await send(user, 'Return from the channel bar')
     expect(landing.turns[1]?.conversation_id).toBe(sage.id)
   })
@@ -132,7 +130,7 @@ describe('channel selection and sends (I-15)', () => {
     await user.click(await screen.findByRole('button', { name: 'Sage' }))
     await send(user, 'Unfinished Sage')
     expect(turns).toHaveLength(1)
-    await switchFromDrawer(user, 'Spell')
+    await switchFromHeader(user, 'Spell')
     expect(screen.queryByText('Unfinished Sage')).toBeNull()
     await act(async () => { finish(answer('sage', 'cnv_late_sage')) })
     expect(screen.queryByText('Answer in sage')).toBeNull()

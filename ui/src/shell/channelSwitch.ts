@@ -7,9 +7,9 @@ import { newestFirst, serverOnlyRows, useConversationIndex } from './conversatio
 import { useConversationStore } from './ConversationStoreContext'
 import { useCanvasActions } from './canvasContext'
 
-/** The drawer and Landing select the newest conversation in the destination.
+/** AppHeader and Landing select the newest conversation in the destination.
  * An empty destination is the unsent composer, with no placeholder row. */
-export function useChannelSwitch(): (mode: ChatMode, enterWorkspace?: boolean, onSwitched?: () => void) => void {
+export function useChannelSwitch(): (mode: ChatMode, enterWorkspace?: boolean) => void {
   const nav = useAppNav()
   const { selection, parkedConversation } = useCampaign()
   const { switchWithCanvas } = useCanvasActions()
@@ -17,11 +17,8 @@ export function useChannelSwitch(): (mode: ChatMode, enterWorkspace?: boolean, o
   const store = useConversationStore()
   const { rows } = useConversationIndex()
 
-  return (mode, enterWorkspace = false, onSwitched) => {
-    if (!enterWorkspace && nav.mode === mode) {
-      onSwitched?.()
-      return
-    }
+  return (mode, enterWorkspace = false) => {
+    if (!enterWorkspace && nav.mode === mode) return
     const switchNow = (): void => {
       let id: string | null
       if (mode === 'gm' && selection.kind !== 'none') {
@@ -34,7 +31,6 @@ export function useChannelSwitch(): (mode: ChatMode, enterWorkspace?: boolean, o
       if (enterWorkspace) nav.enterWorkspace(mode)
       else nav.setMode(mode)
       nav.setConversationId(id)
-      onSwitched?.()
     }
     if (nav.mode === 'gm' && mode !== 'gm') switchWithCanvas(switchNow)
     else switchNow()

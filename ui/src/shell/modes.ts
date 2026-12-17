@@ -1,8 +1,8 @@
 /**
  * modes — Single source of truth for chat-mode metadata.
  *
- * Consumed by Landing (entry chips), LeftNav (mode filter chips), and
- * ChatPane (per-mode empty-state prompt).
+ * Consumed by Landing (entry chips), AppHeader (channel switcher),
+ * LeftNav (current channel), and ChatPane (per-mode empty-state prompt).
  */
 
 import type { ChatMode } from './AppNav'

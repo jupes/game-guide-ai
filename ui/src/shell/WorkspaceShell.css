@@ -87,6 +87,14 @@
   outline-offset: -3px;
 }
 
+/* Live table controls must remain usable above the scrim. Anchor this drawer
+   to the body below the header so a wrapping Stop or reconnecting notice can
+   never cover the channel heading or the campaign controls. */
+.workspace-shell:has(.app-header__live :is(.reveal-indicator, .gm-audio-strip))
+  .workspace-shell__nav[data-open] {
+  position: absolute;
+}
+
 /* LeftNav fills the drawer and never shrinks below its content: `height:
    auto` overrides LeftNav's own `height: 100%`, which would otherwise become
    the flex basis and squeeze the conversation list to nothing. */

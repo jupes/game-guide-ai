@@ -6,9 +6,8 @@
  * LeftNav is mounted under the REAL AppNav, CurrentUser and campaign providers
  * with `fetch` replaced by a recorder that can hold an answer back and, like a
  * browser's, rejects with an AbortError once its signal aborts (pr178-mpost
- * N-2). The legacy-markup snapshot (T2-6) was recorded against LeftNav as it was BEFORE
- * this PR touched it, and its snapshot file changes only by 74j's GM entry button
- * (74j brief, Addendum 2 R-4).
+ * N-2). The snapshots (T2-6) cover the navigation landmark, with channel
+ * switching driven by the workspace header.
  */
 
 import * as React from 'react'
@@ -16,7 +15,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as api from '../api'
+import { ThemeProvider } from '../ds/theme'
 import { CampaignSchema } from '../gm/contracts'
+import { AppHeader } from './AppHeader'
 import { AppNavProvider, useAppNav, type AppNavState } from './AppNav'
 import { CurrentUserProvider, useCurrentUser, type CurrentUserContextValue } from './currentUser'
 import { ConversationStoreProvider } from './ConversationStoreContext'
@@ -107,6 +108,7 @@ async function mount({ campaign = 'cmp_A', route = defaultRoute, onNavigate }: M
             fetchImpl={server.fetchImpl}
             restore={campaign === null ? null : { campaignId: campaign, conversationId: null }}
           >
+            <ThemeProvider><AppHeader showSettings={false} /></ThemeProvider>
             <LeftNav onNavigate={onNavigate} />
             <Probe />
           </CampaignProvider>
@@ -129,8 +131,8 @@ async function mount({ campaign = 'cmp_A', route = defaultRoute, onNavigate }: M
 /** What a user of assistive technology meets, in document order. */
 function roleTree(): string {
   const nav = screen.getByRole('navigation', { name: 'Main navigation' })
-  const implicit: Record<string, string> = { NAV: 'navigation', P: 'paragraph', BUTTON: 'button', INPUT: 'textbox' }
-  return Array.from(nav.querySelectorAll<HTMLElement>('nav, p, button, input, [role]'))
+  const implicit: Record<string, string> = { NAV: 'navigation', H2: 'heading', P: 'paragraph', BUTTON: 'button', INPUT: 'textbox' }
+  return Array.from(nav.querySelectorAll<HTMLElement>('nav, h2, p, button, input, [role]'))
     .filter((el) => el.closest('[aria-hidden="true"]') === null)
     .map((el) => {
       const flags = ['aria-pressed', 'aria-disabled', 'disabled', 'aria-invalid']
@@ -168,16 +170,16 @@ afterEach(() => {
   window.history.replaceState(null, '', '/')
 })
 
-// ── T2-6: the legacy sidebar is untouched ─────────────────────────────────────
+// ── T2-6: conversations outside the campaign ─────────────────────────────────
 
 describe('legacy markup (T2-6)', () => {
-  it('GM with no campaign renders the sidebar exactly as before this PR', async () => {
+  it('GM with no campaign shows the legacy conversations', async () => {
     await mount({ campaign: null })
     expect(live.c.selection.kind).toBe('none')
     expect(roleTree()).toMatchSnapshot()
   })
 
-  it('every other channel renders the sidebar exactly as before this PR, a campaign selected or not', async () => {
+  it('other channels keep their own conversations while a campaign is selected', async () => {
     await mount()
     await waitFor(() => expect(live.c.selection.kind).toBe('selected'))
     for (const channel of ['Sage', 'Spell', 'Rules']) {
@@ -262,14 +264,14 @@ describe('the campaign line (section 7.7, critic 5)', () => {
   })
 
   it.each([['failed', { status: 503 }], ['unavailable', { status: 404 }]] as const)(
-    'when %s, Continue without a campaign clears it: the legacy GM list is back and focus is on the GM chip (T2-13)',
+    'when %s, Continue without a campaign restores the legacy list and focuses the GM heading (T2-13)',
     async (_state, answer) => {
       const onNavigate = vi.fn()
       await mount({ onNavigate, route: serve(({ url }) => (url === '/campaigns/cmp_A' ? answer : undefined)) })
       await userEvent.click(await screen.findByRole('button', { name: 'Continue without a campaign' }))
       expect(await screen.findByRole('button', { name: 'A legacy GM question about the heist' })).toBeInTheDocument()
       expect(live.c.selection.kind).toBe('none')
-      expect(screen.getByRole('button', { name: /GM$/ })).toHaveFocus()
+      expect(screen.getByRole('heading', { name: 'GM channel' })).toHaveFocus()
       expect(onNavigate).not.toHaveBeenCalled()
     },
   )

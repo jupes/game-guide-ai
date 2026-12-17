@@ -139,11 +139,11 @@ describe('a campaign deep link', () => {
     const server = boot('/workspace#campaign=cmp_A&conversation=cnv_1')
     await waitFor(() => expect(server.scoped()).toContain(TIMELINE))
     const before = server.calls.length
-    await userEvent.click(screen.getAllByRole('button', { name: 'Sage' })[0])
+    await userEvent.click(screen.getByRole('button', { name: 'Sage' }))
     await waitFor(() => expect(window.location.hash).toBe(''))
     await flush()
     expect(server.calls.slice(before).filter((c) => c.url.includes('cnv_1'))).toEqual([])
-    await userEvent.click(screen.getAllByRole('button', { name: 'GM' })[0])
+    await userEvent.click(screen.getByRole('button', { name: 'GM' }))
     await waitFor(() => expect(window.location.hash).toBe('#campaign=cmp_A&conversation=cnv_1'))
     await userEvent.click(screen.getAllByRole('button', { name: /open user menu/i })[0])
     await userEvent.click(screen.getAllByRole('button', { name: /profile/i })[0])

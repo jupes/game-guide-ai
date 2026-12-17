@@ -138,8 +138,7 @@ describe('App-flow smoke test (CP-F6.2)', () => {
     expect(screen.getByText('Ask the Sage…')).toBeInTheDocument()
 
     // Step 3: Switch to Spell mode via the header channel switcher.
-    // Both the AppHeader (swe1.4) and the LeftNav render a "Spell" chip, so
-    // scope the query to the header's "Channels" nav to avoid an ambiguous match.
+    // The header owns the workspace channel switcher.
     const channelBar = screen.getByRole('navigation', { name: 'Channels' })
     const spellChip = within(channelBar).getByRole('button', { name: 'Spell' })
     await userEvent.click(spellChip)

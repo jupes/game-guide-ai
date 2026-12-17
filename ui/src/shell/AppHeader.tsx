@@ -1,7 +1,7 @@
 /**
  * AppHeader — persistent channel switcher band (swe1.4).
  *
- * Sits under the TopBar so switching channels no longer depends on the LeftNav.
+ * The workspace's channel switcher sits under the TopBar at every width.
  * Renders the role-gated channels as accented filter chips using the shared switch,
  * with the shared theme control anchored at the right edge.
  *
@@ -134,7 +134,7 @@ export function AppHeader({
     const selected = strip?.querySelector<HTMLElement>('[aria-pressed="true"]')
     if (!strip || !selected) return
 
-    // A channel can change from the drawer or a deep link without giving its
+    // A channel can change through a deep link without giving its
     // header chip focus. Scroll only this strip so the workspace stays put.
     const showSelected = () => {
       if (strip.scrollWidth <= strip.clientWidth) return
