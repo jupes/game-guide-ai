@@ -9,6 +9,12 @@ import pytest
 from scripts.gcp.domain import owner_invite as owner
 
 
+@pytest.fixture(autouse=True)
+def clear_local_auth_overrides(monkeypatch):
+    for key in ("ACCESS_TOKEN", "ACCESS_TOKEN_FILE", "CREDENTIAL_FILE_OVERRIDE", "IMPERSONATE_SERVICE_ACCOUNT"):
+        monkeypatch.delenv(f"CLOUDSDK_AUTH_{key}", raising=False)
+
+
 def test_credentials_are_limited_to_the_app_socket():
     dsn = f"postgresql://operator:pass%3Aword@/game_guide_ai?host=/cloudsql/{owner.INSTANCE}"
     assert owner.credentials(dsn) == ("operator", "pass:word")
