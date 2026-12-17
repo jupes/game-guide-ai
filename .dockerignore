@@ -16,6 +16,10 @@ ingestion/ingest_books.py
 ingestion/qa_chunks.py
 
 # Other top-level dirs not needed at service runtime
+.git
+.env
+.tmp/
+.beads/
 vector-db/
 spikes/
 docs/
