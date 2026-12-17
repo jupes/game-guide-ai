@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: e87b2b84bf011a40ca7811f241e3f9d3eb3609ae
+          ref: f89fde6578b36cc47fd246dbbc28c42cd726e5b0
           persist-credentials: false
       - name: Verify operator script and pinned Cloud SQL proxy download
         run: |
