@@ -91,6 +91,7 @@ const selectionInstructions: Record<EditAction, string> = {
 
 export interface GmThreadProps {
   turns: readonly GmTurn[]
+  chatActions?: (turn: Extract<GmTurn, { kind: 'chat' }>, kind: 'prompt' | 'answer') => React.ReactNode
   campaignId?: string
   mediaScope?: AssistantLaneProps['mediaScope']
   /** CANVAS-3: Open in canvas. */
@@ -116,6 +117,7 @@ export interface GmThreadProps {
 
 export function GmThread({
   turns,
+  chatActions,
   campaignId,
   mediaScope,
   onOpenDocument,
@@ -190,13 +192,15 @@ export function GmThread({
         ) : (
           <div
             key={turn.key}
-            className="gm-thread__exchange"
+            className={turn.kind === 'chat' && chatActions ? 'gm-thread__exchange chat-action-host' : 'gm-thread__exchange'}
             tabIndex={-1}
             ref={index === 0 ? firstExchangeRef : index === anchorIndex ? nextAnchorRef : undefined}
           >
             <Narration turn={turn} />
+            {turn.kind === 'chat' && chatActions?.(turn, 'prompt')}
             <Outcome turn={turn} onOpenDocument={onOpenDocument} onEditStatus={onEditStatus} editAgain={editAgain}
               onRetryEdit={onRetryEdit} toolLaneProps={toolLaneProps} campaignId={campaignId} mediaScope={mediaScope} />
+            {turn.kind === 'chat' && chatActions?.(turn, 'answer')}
           </div>
         ),
       )}

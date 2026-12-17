@@ -18,10 +18,13 @@ import { ThemeProvider } from '../ds/theme'
 import { ChatPane } from './ChatPane'
 import type { ChatPaneProps } from './ChatPane'
 import type { ChatMode, ChatResponse, StoredMessage, TimelinePageResult } from '../api'
-import type { Exchange, LoadHistoryFn, PostFn } from '../useChat'
+import type { Exchange } from '../chatMessages'
+import type { LoadHistoryFn, PostFn } from '../useChat'
 import { HYDRATE_TARGET, MAX_PAGES_PER_READ } from '../gm/gmTimeline'
 import type { LoadTimelinePageFn } from '../gm/gmTimeline'
-import { CREATIVE_ANSWER, QUIET_SESSION, chatEntry, manyChatEntries, pagedTimeline } from '../gm/threadFixtures'
+import {
+  CREATIVE_ANSWER, END_DIVIDER_ENTRY, QUIET_SESSION, chatEntry, manyChatEntries, pagedTimeline, toolEntry,
+} from '../gm/threadFixtures'
 
 // Review M-3: what the Export button hands to the download, without a download.
 const exportChat = vi.hoisted(() => vi.fn<(exchanges: Exchange[]) => void>())
@@ -197,6 +200,68 @@ function precedes(a: Node, b: Node): boolean {
 const STORED_PROMPT = 'Who holds the lighthouse key?'
 const storedThread = (): LoadTimelinePageFn =>
   pagedTimeline([[chatEntry({ entry_id: 'ent_old', prompt: STORED_PROMPT })]])
+
+describe('ChatPane (GM) — actions on stored chat entries', () => {
+  it('allows copying another channel’s answer without offering to replay it as GM', async () => {
+    const loadTimeline = pagedTimeline([[chatEntry({ prompt: STORED_PROMPT, mode: 'sage' })]])
+    render(<Pane nav={{ conversationId: 'cnv_mixed' }} loadTimeline={loadTimeline} />)
+    expect(await screen.findByRole('button', { name: 'Copy answer' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Edit prompt' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Regenerate answer' })).toBeNull()
+  })
+
+  it('copies and regenerates the saved answer without hiding tools or session boundaries', async () => {
+    const user = userEvent.setup()
+    const post = vi.fn<PostFn>().mockResolvedValue({
+      kind: 'ok', response: { answer: 'A retired sailor.', sources: [], answerable: false },
+    })
+    const loadTimeline = pagedTimeline([[
+      END_DIVIDER_ENTRY, toolEntry({ brief: 'Marsh sentry' }), chatEntry({ prompt: STORED_PROMPT }),
+    ]])
+    render(<Pane nav={{ conversationId: 'cnv_actions' }} post={post} loadTimeline={loadTimeline} />)
+    expect(await screen.findByText(STORED_PROMPT)).toBeInTheDocument()
+    const transcript = screen.getByRole('region', { name: 'Conversation' })
+    const assertTimeline = () => {
+      expect(transcript).toHaveTextContent('Marsh sentry')
+      expect(transcript).toHaveTextContent('Session ended')
+      expect(screen.getAllByText(STORED_PROMPT)).toHaveLength(1)
+    }
+    assertTimeline()
+    await user.click(screen.getByRole('button', { name: 'Copy answer' }))
+    expect(await navigator.clipboard.readText()).toBe(CREATIVE_ANSWER.text)
+    await user.click(screen.getByRole('button', { name: 'Regenerate answer' }))
+    expect(await screen.findByText('A retired sailor.')).toBeInTheDocument()
+    expect(screen.queryByText('drowned guardian')).toBeNull()
+    assertTimeline()
+    await user.click(screen.getByRole('button', { name: 'Previous answer' }))
+    expect(screen.getByText('drowned guardian')).toBeInTheDocument()
+    expect(screen.queryByText('A retired sailor.')).toBeNull()
+    assertTimeline()
+    await user.click(screen.getByRole('button', { name: 'Next answer' }))
+    expect(screen.getByText('A retired sailor.')).toBeInTheDocument()
+    assertTimeline()
+    expect(post.mock.calls).toEqual([[STORED_PROMPT, 'gm', 'cnv_actions', 'auto']])
+  })
+
+  it('can revisit the stored GM prompt after sending an edit', async () => {
+    const post = vi.fn<PostFn>().mockResolvedValue({
+      kind: 'ok', response: { answer: 'At the docks.', sources: [], answerable: true },
+    })
+    render(<Pane nav={{ conversationId: 'cnv_edit' }} post={post} loadTimeline={storedThread()} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit prompt' }))
+    const editor = screen.getByRole('textbox', { name: 'Edited prompt' })
+    expect(editor).toHaveValue(STORED_PROMPT)
+    fireEvent.change(editor, { target: { value: 'Where is the key?' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Send edit' }))
+    expect(await screen.findByText('At the docks.')).toBeInTheDocument()
+    expect(screen.queryByText(STORED_PROMPT)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Previous prompt' }))
+    expect(screen.getByText(STORED_PROMPT)).toBeInTheDocument()
+    expect(screen.getByText('drowned guardian')).toBeInTheDocument()
+    expect(screen.queryByText('At the docks.')).toBeNull()
+    expect(post.mock.calls).toEqual([['Where is the key?', 'gm', 'cnv_edit', 'auto']])
+  })
+})
 
 describe('ChatPane (GM) — stored history and turns sent since', () => {
   it('draws the stored history above a turn sent after it opened (review M-4)', async () => {

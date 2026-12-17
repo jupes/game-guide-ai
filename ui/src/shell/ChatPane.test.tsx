@@ -715,6 +715,114 @@ function storedTurn(id: number, prompt: string, reply: string): StoredMessage[] 
   ]
 }
 
+describe('ChatPane — message actions', () => {
+  const original = 'Take the **north** road.\n\n- Cross the bridge'
+  const answer = (text: string): ChatResult => ({
+    kind: 'ok', response: { answer: text, sources: [], answerable: true },
+  })
+
+  async function openThread(post: PostFn) {
+    const store = new MemoryConversationStore()
+    store.adopt('conv-bound', 'sage', 'Which road?', 'traveller')
+    const loadHistory: LoadHistoryFn = async () => ({
+      kind: 'ok',
+      messages: [
+        ...storedTurn(1, 'Which road?', original),
+        ...storedTurn(3, 'How far north?', 'Three miles.'),
+      ],
+    })
+    const { container } = render(
+      <Wrapper store={store} navState={{ conversationId: 'conv-bound' }} post={post}
+        loadHistory={loadHistory} getAttachments={async () => ({ kind: 'ok', attachments: [] })} />,
+    )
+    await screen.findByText('Three miles.')
+    return container
+  }
+
+  it('copies the original markdown by keyboard and uses the pane’s one announcer', async () => {
+    const user = userEvent.setup()
+    const post = vi.fn<PostFn>()
+    const container = await openThread(post)
+    const announcer = screen.getByRole('status')
+    screen.getAllByRole('button', { name: 'Copy answer' })[0].focus()
+    await user.keyboard('{Enter}')
+    expect(await navigator.clipboard.readText()).toBe(original)
+    expect(post).not.toHaveBeenCalled()
+    expect(queryAllLiveRegions(container)).toEqual([announcer])
+    expect(announcer).toHaveTextContent(/copied/i)
+  })
+
+  it('regenerates in the bound conversation and restores the original follow-up on switching back', async () => {
+    const user = userEvent.setup()
+    const post = vi.fn<PostFn>().mockResolvedValue(answer('Go the other way.'))
+    await openThread(post)
+    await user.click(screen.getAllByRole('button', { name: 'Regenerate answer' })[0])
+    expect(await screen.findByText('Go the other way.')).toBeInTheDocument()
+    expect(post.mock.calls).toEqual([['Which road?', 'sage', 'conv-bound', 'traveller']])
+    expect(screen.queryByText('Cross the bridge')).toBeNull()
+    expect(screen.queryByText('How far north?')).toBeNull()
+    expect(screen.queryByText('Three miles.')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Previous answer' }))
+    expect(screen.getByText('Cross the bridge')).toBeInTheDocument()
+    expect(screen.getByText('Three miles.')).toBeInTheDocument()
+    expect(screen.queryByText('Go the other way.')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Next answer' }))
+    expect(screen.getByText('Go the other way.')).toBeInTheDocument()
+    expect(screen.queryByText('Three miles.')).toBeNull()
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('edits in place without consuming the composer draft and keeps follow-ups on their own branches', async () => {
+    const user = userEvent.setup()
+    const post = vi.fn<PostFn>()
+      .mockResolvedValueOnce(answer('Take the ferry.'))
+      .mockResolvedValueOnce(answer('At noon.'))
+    await openThread(post)
+    const composer = screen.getByPlaceholderText('Ask…')
+    fireEvent.change(composer, { target: { value: 'When does it leave?' } })
+    await user.click(screen.getAllByRole('button', { name: 'Edit prompt' })[0])
+    const editor = screen.getByRole('textbox', { name: 'Edited prompt' })
+    expect(editor).toHaveValue('Which road?')
+    fireEvent.change(editor, { target: { value: 'Which boat?' } })
+    await user.click(screen.getByRole('button', { name: 'Send edit' }))
+    expect(await screen.findByText('Take the ferry.')).toBeInTheDocument()
+    expect(screen.queryByText('Which road?')).toBeNull()
+    expect(screen.queryByText('How far north?')).toBeNull()
+    expect(composer).toHaveValue('When does it leave?')
+
+    await user.click(composer)
+    await user.keyboard('{Enter}')
+    expect(await screen.findByText('At noon.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Previous prompt' }))
+    expect(screen.getByText('Which road?')).toBeInTheDocument()
+    expect(screen.getByText('Three miles.')).toBeInTheDocument()
+    expect(screen.queryByText('At noon.')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Next prompt' }))
+    expect(screen.getByText('Which boat?')).toBeInTheDocument()
+    expect(screen.getByText('At noon.')).toBeInTheDocument()
+    expect(screen.queryByText('Three miles.')).toBeNull()
+    expect(post.mock.calls).toEqual([
+      ['Which boat?', 'sage', 'conv-bound', 'traveller'],
+      ['When does it leave?', 'sage', 'conv-bound', 'traveller'],
+    ])
+  })
+
+  it('reports throttling on regeneration and leaves the original answer and follow-up recoverable', async () => {
+    const post = vi.fn<PostFn>().mockResolvedValue({ kind: 'error', outcome: 'throttled', message: 'Daily limit reached.' })
+    const container = await openThread(post)
+    const announcer = screen.getByRole('status')
+    await userEvent.click(screen.getAllByRole('button', { name: 'Regenerate answer' })[0])
+    expect(await screen.findByText('Daily limit reached.')).toBeInTheDocument()
+    expect(queryAllLiveRegions(container)).toEqual([announcer])
+    expect(announcer).toHaveTextContent('Answer failed')
+    await userEvent.click(screen.getByRole('button', { name: 'Previous answer' }))
+    expect(screen.getByText('Cross the bridge')).toBeInTheDocument()
+    expect(screen.getByText('Three miles.')).toBeInTheDocument()
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+})
+
 function StatefulNavWrapper({
   loadHistory,
   post,
@@ -1181,6 +1289,27 @@ describe('ChatPane (#21)', () => {
     expect(screen.getByText('A small green menace.')).toBeInTheDocument()
     // The mode empty-state must not show under recalled history.
     expect(screen.queryByText('Ask the Sage…')).not.toBeInTheDocument()
+  })
+
+  it('omits unlinked replies at the history limit and after a completed turn', async () => {
+    const row = { mode: 'sage', created_at: '2026-07-08T12:00:00Z' } as const
+    const loadHistory: LoadHistoryFn = async () => ({
+      kind: 'ok',
+      messages: [
+        { ...row, id: 1, role: 'assistant', content: 'Outside the window' },
+        { ...row, id: 2, role: 'user', content: 'Which road?' },
+        { ...row, id: 3, role: 'assistant', content: 'The north road.' },
+        { ...row, id: 4, role: 'assistant', content: 'Unlinked reply' },
+        { ...row, id: 5, role: 'user', content: 'How far?' },
+      ],
+    })
+    render(<Wrapper navState={{ conversationId: 'conv-1' }} loadHistory={loadHistory} />)
+
+    expect(await screen.findByText('The north road.')).toBeInTheDocument()
+    expect(screen.getByText('Which road?')).toBeInTheDocument()
+    expect(screen.getByText('How far?')).toBeInTheDocument()
+    expect(screen.queryByText('Outside the window')).toBeNull()
+    expect(screen.queryByText('Unlinked reply')).toBeNull()
   })
 
   it('shows a notice when history recall fails, composer still usable', async () => {
