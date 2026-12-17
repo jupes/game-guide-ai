@@ -157,14 +157,14 @@ describe('MemoryConversationStore', () => {
     const conv = store.create('sage')
 
     store.recordFirstPrompt(conv.id, '  What is a basilisk and how does its gaze work?  ')
-    expect(store.get(conv.id)?.title).toBe('What is a basilisk and how does its ga')
+    expect(store.get(conv.id)?.title).toBe('What is a basilisk and how does its gaze')
 
     store.rename(conv.id, '  Basilisk lore  ')
     expect(store.get(conv.id)?.title).toBe('Basilisk lore')
 
     store.recordFirstPrompt(conv.id, 'This later prompt must not replace the fallback')
     store.rename(conv.id, '   ')
-    expect(store.get(conv.id)?.title).toBe('What is a basilisk and how does its ga')
+    expect(store.get(conv.id)?.title).toBe('What is a basilisk and how does its gaze')
   })
 
   it('rename updates the title', () => {

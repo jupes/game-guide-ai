@@ -208,6 +208,23 @@ LLM_MAX_OUTPUT_TOKENS: int = _output_tokens("RAG_LLM_MAX_OUTPUT_TOKENS", 2_000)
 # the DB, just unloaded. 50 ≈ 25 exchanges — beyond what a Q&A thread scrolls.
 HISTORY_LIMIT: int = _int("RAG_HISTORY_LIMIT", 50)
 
+# Max prior complete turns replayed as conversation memory in one answer; 0
+# disables memory entirely. Stays 0 until the launch gates in the memory plan
+# pass (ownership, deletion, injection suite, tracing suppression, retention).
+HISTORY_WINDOW: int = _int("RAG_HISTORY_WINDOW", 0)
+
+# Hard cap on estimated tokens of replayed memory turns. A turn that would
+# cross the remaining budget is dropped rather than truncated.
+HISTORY_TOKEN_BUDGET: int = _int("RAG_HISTORY_TOKEN_BUDGET", 2000)
+
+# Max recent complete turns read from the store before budgeting, bounding the
+# rows fetched even when a larger history exists.
+HISTORY_QUERY_CAP: int = _int("RAG_HISTORY_QUERY_CAP", 12)
+
+# Cap on prior-turn text appended to a detected follow-up's search query, so
+# continuity helps retrieval without drowning the current prompt.
+HISTORY_RETRIEVAL_HINT_CHARS: int = _int("RAG_HISTORY_RETRIEVAL_HINT_CHARS", 400)
+
 # --- File attachments (service; swe1.6) ------------------------------------
 
 # Max size (bytes) of an uploaded attachment's decoded content. base64 in the

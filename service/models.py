@@ -264,9 +264,11 @@ class AttachmentsResponse(BaseModel):
 def _validate_email(v: str) -> str:
     """Light structural check — the invite link is the real trust anchor, so we
     don't verify deliverability, just reject the obviously-not-an-email. Avoids a
-    hard `email-validator` dependency for the pilot."""
+    hard `email-validator` dependency for the pilot. Control characters and
+    non-space whitespace are refused because NUL cannot be stored in PostgreSQL
+    text, and a line break or tab in a login id is never a real address."""
     v = v.strip()
-    if "@" not in v or v.startswith("@") or v.endswith("@") or " " in v:
+    if "@" not in v or v.startswith("@") or v.endswith("@") or " " in v or not v.isprintable():
         raise ValueError("must be a valid email address")
     return v
 

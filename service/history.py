@@ -196,7 +196,8 @@ class InMemoryMessageStore:
     def recent(self, conversation_id: str, limit: int) -> list[StoredMessage]:
         with self._lock:
             rows = [r for r in self._rows if r.conversation_id == conversation_id]
-        return [_to_message(r) for r in rows[-limit:]]
+        # -0 slices from the start (every row), while SQL LIMIT 0 returns none.
+        return [_to_message(r) for r in rows[-limit:]] if limit > 0 else []
 
     def append_attachment(
         self, conversation_id: str, filename: str, content_type: str, extracted_text: str,

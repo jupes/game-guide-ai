@@ -22,6 +22,8 @@ ingestion/metrics_summary.json
 coverage.xml
 htmlcov/
 ui/coverage/
+# Hypothesis's local example database (property-based tests).
+.hypothesis/
 
 # Local Python virtualenvs (pollute pytest collection if not excluded)
 .venv/

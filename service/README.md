@@ -74,6 +74,11 @@ START → preflight ──(empty prompt)─────────────�
 
 `mode` defaults to `sage`; `conversation_id` is optional — when present, the turn is
 persisted and any stored attachments of that conversation are injected as extra context.
+When `RAG_HISTORY_WINDOW` > 0, recent complete turns of the same conversation and mode are
+replayed to the model as untrusted continuity context, under the turn window and
+`RAG_HISTORY_TOKEN_BUDGET` token cap; stored text is escaped and the system prompt marks it
+untrusted. A detected follow-up also gets a bounded hint from the previous turn appended to
+its retrieval query (never to the displayed question). Memory is off by default.
 
 ```json
 {
@@ -217,6 +222,10 @@ fails CI if either front end is missing one; see also the proxy invariant in
 | `RAG_LLM_REQUEST_TIMEOUT_S` | `60` | per-attempt provider request timeout (agent-forge-harness-ihz); must be finite and > 0 |
 | `RAG_LLM_CONNECT_TIMEOUT_S` | `5` | per-attempt provider connect timeout; must be finite and > 0 |
 | `RAG_HISTORY_LIMIT` | `50` | messages returned per conversation |
+| `RAG_HISTORY_WINDOW` | `0` | prior complete turns replayed as memory; 0 disables memory |
+| `RAG_HISTORY_TOKEN_BUDGET` | `2000` | hard cap on estimated tokens of replayed memory turns |
+| `RAG_HISTORY_QUERY_CAP` | `12` | max complete turns read from the store before budgeting |
+| `RAG_HISTORY_RETRIEVAL_HINT_CHARS` | `400` | cap on prior-turn text added to a follow-up's search query |
 | `RAG_ATTACHMENT_MAX_BYTES` | `2000000` | max decoded upload size |
 | `RAG_ATTACHMENT_MAX_CHARS` | `6000` | max attachment chars injected into the prompt |
 | `RAG_RERANK` | `0` | gated cross-encoder rerank (needs `pip install '.[rerank]'`) |

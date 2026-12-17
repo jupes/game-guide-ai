@@ -16,15 +16,16 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 import openai
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 # Env-overridable tuning knobs live in the single top-level config module.
 # DEFAULT_MODEL is re-exported here for `from .generate import DEFAULT_MODEL`.
 from config import ATTACHMENT_MAX_CHARS, CONTEXT_TOP_N, DEFAULT_MODEL, SNIPPET_MAX
-from ingestion.retrieval import RetrievalResult
+from ingestion.retrieval import RetrievalResult, RetrievedChunk
 
 from . import provider_deadline
 from .attachments import cap_text
+from .memory import MEMORY_POLICY, MemoryEnvelope, render_memory_block
 from .models import ResponsePreferences, Source, SpellContent, StatBlockContent, Suggestion, SuggestionStyle
 from .response_preferences import prompt_suffix
 
@@ -304,17 +305,44 @@ def context_texts(result: RetrievalResult, top_n: int = CONTEXT_TOP_N) -> list[s
     return [result.text_for(c).strip() for c in result.chunks[:top_n]]
 
 
+def _source_key(c: RetrievedChunk) -> str:
+    return c.entity_name or c.section or c.chunk_id
+
+
+def _source_numbers(result: RetrievalResult, top_n: int) -> list[int]:
+    """The 1-based source number for each chunk in `result.chunks[:top_n]`.
+
+    Shared by `build_context` and `build_sources` (via `_source_key`) so the
+    numbers the model sees cannot drift from the reader's source list. Chunks
+    sharing a source reuse the number of the first one.
+    """
+    by_key: dict[str, int] = {}
+    numbers: list[int] = []
+    for c in result.chunks[:top_n]:
+        key = _source_key(c)
+        if key not in by_key:
+            by_key[key] = len(by_key) + 1
+        numbers.append(by_key[key])
+    return numbers
+
+
 def build_context(result: RetrievalResult, top_n: int = CONTEXT_TOP_N) -> str:
-    """Numbered source blocks with FULL chunk text, for the LLM context."""
+    """Numbered source blocks with FULL chunk text, for the LLM context. The
+    number is the 1-based position of the chunk's source in `build_sources`:
+    the reader's source list is deduplicated and numbered by position, so
+    numbering chunks instead would make inline citations point at nothing or
+    the wrong source. Chunks sharing a source share a number and all keep
+    their text."""
     blocks: list[str] = []
+    numbers = _source_numbers(result, top_n)
     # strict=False is the intent, not an oversight: context_texts() returns only
     # the first `top_n` chunks' text, so the zip truncates result.chunks to the
     # context window on purpose.
-    for i, (c, text) in enumerate(
-        zip(result.chunks, context_texts(result, top_n), strict=False), start=1,
+    for c, text, n in zip(
+        result.chunks, context_texts(result, top_n), numbers, strict=False,
     ):
         label = c.entity_name or c.section or c.chapter or c.content_type
-        blocks.append(f"[{i}] ({label}): {text}")
+        blocks.append(f"[{n}] ({label}): {text}")
     return "\n\n".join(blocks)
 
 
@@ -325,9 +353,10 @@ def assemble_context(
 ) -> str:
     """The exact string sent to the LLM as "Sources:" — corpus chunks via
     `build_context`, plus an uploaded attachment (if any) appended as its own
-    numbered source continuing the [1..N] sequence (swe1.6 / 08il). Extracted
-    (D2, agent-forge-harness-b8o.1) from `generate_node`'s inline block so both
-    the graph and the eval capture harness build the identical string the LLM
+    numbered source continuing the sequence of source numbers (swe1.6 / 08il):
+    one past the deduplicated sources, which is where `cite_node` lists it
+    for the reader. Extracted (D2, agent-forge-harness-b8o.1) from
+    `generate_node`'s inline block so both the graph and the eval capture harness build the identical string the LLM
     actually saw — see `service/tests/test_generate_context_assembly.py` for
     the characterization tests proving this is behavior-preserving.
 
@@ -339,7 +368,7 @@ def assemble_context(
         return context
     capped = cap_text(attachment_context, ATTACHMENT_MAX_CHARS)
     label = attachment_label or "your attachment"
-    n = len(context_texts(result, top_n)) + 1
+    n = len(build_sources(result, top_n)) + 1
     attachment_block = f"[{n}] (Attachment — {label}): {capped}"
     return f"{context}\n\n{attachment_block}" if context else attachment_block
 
@@ -363,7 +392,7 @@ def build_sources(result: RetrievalResult, top_n: int = CONTEXT_TOP_N) -> list[S
     seen: set[str] = set()
     sources: list[Source] = []
     for c in result.chunks[:top_n]:
-        key = c.entity_name or c.section or c.chunk_id
+        key = _source_key(c)
         if key in seen:
             continue
         seen.add(key)
@@ -594,11 +623,36 @@ def generate_stat_block(
     return parse_stat_block(result.text)
 
 
+def assemble_generation_prompt(
+    question: str, context: str, *, mode: str = "sage",
+    preferences: ResponsePreferences | None = None,
+    memory: MemoryEnvelope | None = None,
+) -> list[BaseMessage]:
+    """Build the exact messages sent to the answer model.
+
+    Pure so callers can inspect what the model saw. With no memory (or an empty
+    envelope) this returns the original two messages byte-for-byte; with memory
+    it adds the untrusted-memory block between the policy-bearing system prompt
+    and the unchanged grounded question, so the current question stays last and
+    authoritative. Memory is never added to the persona when disabled.
+    """
+    system = PERSONA_PROMPTS.get(mode, PERSONA_PROMPTS["sage"]) + prompt_suffix(preferences)
+    user_content = GROUNDED_TEMPLATE.format(context=context, question=question)
+    if memory is None or not memory.recent_turns:
+        return [SystemMessage(content=system), HumanMessage(content=user_content)]
+    return [
+        SystemMessage(content=system + MEMORY_POLICY),
+        HumanMessage(content=render_memory_block(memory)),
+        HumanMessage(content=user_content),
+    ]
+
+
 def generate_answer(
     question: str, context: str, *, mode: str = "sage",
     model: str = DEFAULT_MODEL, client: LLMClient,
     config: Any | None = None, observer: AttemptObserver | None = None,
     preferences: ResponsePreferences | None = None,
+    memory: MemoryEnvelope | None = None,
 ) -> str:
     """Call gpt-4o-mini with a per-mode system prompt + grounded user message.
 
@@ -608,15 +662,18 @@ def generate_answer(
     which would skip the factory's timeouts, attempt deadline and retry
     settings (agent-forge-harness-7gf). The model receives the graph's
     RunnableConfig, which can include a Langfuse callback for a local synthetic eval.
+    `memory` is optional recent-turn continuity context; when absent the
+    prompt assembly is byte-identical to the stateless call.
     """
     # Defensive: callers reach here only past the grounding gate (non-empty
     # context). An empty context or question is a programming error, not input.
     if not context.strip() or not question.strip():
         raise ValueError("generate_answer requires non-empty question and context")
-    system = PERSONA_PROMPTS.get(mode, PERSONA_PROMPTS["sage"]) + prompt_suffix(preferences)
-    user_content = GROUNDED_TEMPLATE.format(context=context, question=question)
+    messages = assemble_generation_prompt(
+        question, context, mode=mode, preferences=preferences, memory=memory,
+    )
     result = generate_result(
-        [SystemMessage(content=system), HumanMessage(content=user_content)],
+        messages,
         alias=model, client=client, config=config, observer=observer,
     )
     return result.text

@@ -22,6 +22,7 @@ from .attachments import cap_text
 from .db import Database
 from .evidence import RetrievalStageError
 from .history import MessageStore
+from .memory import MemoryEnvelope, budget_memory, build_retrieval_query, complete_turns
 from .metrics import BooleanMetricPoint, MetricLabels, MetricsSink, record_response_preferences, record_safely
 from .model_catalog import (
     CATALOG,
@@ -239,6 +240,60 @@ def _fetch_attachment_context(
     context = cap_text("\n\n".join(a.extracted_text for a in attachments), max(0, config.ATTACHMENT_MAX_CHARS))
     label = ", ".join(a.filename for a in attachments)
     return context, label
+
+
+def _fetch_memory(
+    store: MessageStore | None,
+    requested_conversation_id: str | None,
+    conversation_id: str,
+    req: ChatRequest,
+) -> tuple[MemoryEnvelope | None, str | None]:
+    """Best-effort recent-turn memory for one turn, plus a follow-up retrieval query.
+
+    Scoping: only the conversation that authorize_conversation just claimed
+    for this session's user is read, and only complete turns of the request's
+    own mode are replayed — a GM turn never reaches Sage/Rules/Spell or vice
+    versa. A request that carried no conversation id was minted fresh this
+    turn, so there is nothing to read and the store is not touched. A read
+    failure (for example store.recent() raising ValueError on a legacy row
+    with an unknown mode) answers the turn statelessly instead of failing it.
+
+    The retrieval hint comes from the newest complete turn even when the token
+    budget excluded it from memory: the hint has its own character cap. Returns
+    (None, None) when there are no turns to replay or hint from.
+    """
+    if (
+        config.HISTORY_WINDOW <= 0
+        or store is None
+        or requested_conversation_id is None
+    ):
+        return None, None
+    try:
+        limit = 2 * max(config.HISTORY_QUERY_CAP, config.HISTORY_WINDOW)
+        messages = store.recent(conversation_id, limit)
+        turns = complete_turns(messages, mode=req.mode.value, current_prompt=req.prompt)
+        if not turns:
+            return None, None
+        envelope = budget_memory(
+            turns,
+            window=config.HISTORY_WINDOW,
+            token_budget=config.HISTORY_TOKEN_BUDGET,
+        )
+        memory = envelope if envelope.recent_turns else None
+        query = build_retrieval_query(
+            req.prompt,
+            turns[-1],
+            hint_chars=config.HISTORY_RETRIEVAL_HINT_CHARS,
+        )
+        retrieval_query = None if query == req.prompt else query
+        log.debug(
+            "conversation memory read (turns=%d, estimated_tokens=%d)",
+            len(envelope.recent_turns), envelope.estimated_tokens,
+        )
+        return memory, retrieval_query
+    except Exception as exc:
+        log.warning("conversation memory read failed (error=%s)", type(exc).__name__)
+        return None, None
 
 
 #: Marks a 429 as the CHAT limiter's, the way AUTH_THROTTLE_HEADER does for auth.
@@ -573,7 +628,16 @@ def _answer_turn(
         attachment_context, attachment_label = _fetch_attachment_context(
             store, conversation_id,
         )
-        options = {} if req.preferences == DEFAULT_RESPONSE_PREFERENCES else {"preferences": req.preferences}
+        memory, retrieval_query = _fetch_memory(
+            store, req.conversation_id, conversation_id, req,
+        )
+        options: dict[str, Any] = (
+            {} if req.preferences == DEFAULT_RESPONSE_PREFERENCES else {"preferences": req.preferences}
+        )
+        if memory is not None:
+            options["memory"] = memory
+        if retrieval_query is not None:
+            options["retrieval_query"] = retrieval_query
         resp = svc.answer(
             req.prompt, mode=req.mode.value, conversation_id=conversation_id,
             attachment_context=attachment_context, attachment_label=attachment_label,
